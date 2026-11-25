@@ -142,7 +142,7 @@ Implement `IOpenTelemetryTagsProvider` on a message contract to attach business 
 
 ### Job State Tracking (`Flowly.Jobs/`)
 
-SQL Server, PostgreSQL or SQLite via EF Core. Tables: `Job`, `JobAliveStatus`, `CustomJobState`, `JobType`. Lifecycle: `Created → Started → Completed / Failed`; `Job.RetryAttempt` tracks the current retry. `JobMaintenanceBackgroundService` fails a `Started` job with no sign of life for 30 minutes (the later of `Started` and the alive signal sent every 30 seconds while the handler runs; a job waiting for a delayed retry is reported alive until its scheduled time), never because it runs long. Details: `docs/ai/CONTEXT.md` ("Hung job detection"). Requires `.AddSqlServerJobStateTracking()`, `.AddPostgresJobStateTracking()` or the SQLite equivalent.
+SQL Server, PostgreSQL or SQLite via EF Core. Tables: `Job`, `JobAliveStatus`, `CustomJobState`, `JobType`. Lifecycle: `Created → Started → Completed / Failed`; `Job.RetryAttempt` tracks the current retry. `JobMaintenanceBackgroundService` fails a `Started` job with no sign of life for 30 minutes (the later of `Started` and the alive signal sent every 30 seconds while the handler runs; a job waiting for a delayed retry is reported alive until its scheduled time), not because it runs long (the broker's limit for an unacknowledged delivery still applies). Details: `docs/ai/CONTEXT.md` ("Hung job detection"). Requires `.AddSqlServerJobStateTracking()`, `.AddPostgresJobStateTracking()` or the SQLite equivalent.
 
 ### Dead Letter Tracking (`Flowly.DeadLetters/`)
 
