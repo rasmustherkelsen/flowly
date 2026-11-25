@@ -729,6 +729,8 @@ The single process handles regular messages, runs job handlers, and writes job s
 
 **Custom state** — `SaveState` snapshots arbitrary JSON into the job record at any point during handler execution. The data survives restarts and is queryable via `IJobTrackingService`.
 
+**Database outages** — a database that becomes unavailable while `JobTracker` runs does not stop it: the recurring job scheduler and the maintenance of old and hung jobs log the failure and continue when the database is back. State transitions that arrive in the meantime are dead-lettered. See [Database and broker outages](../README.md#database-and-broker-outages).
+
 ---
 
 ## Next steps

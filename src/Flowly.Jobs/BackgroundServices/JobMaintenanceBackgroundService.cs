@@ -1,36 +1,94 @@
 using Flowly.Jobs.Repositories;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Flowly.Jobs.BackgroundServices;
 
-internal class JobMaintenanceBackgroundService(IServiceScopeFactory serviceScopeFactory, IOptions<JobStateTrackingOptions> options) : BackgroundService
+internal class JobMaintenanceBackgroundService(
+    IServiceScopeFactory serviceScopeFactory,
+    IOptions<JobStateTrackingOptions> options,
+    ILogger<JobMaintenanceBackgroundService> logger) : BackgroundService
 {
     internal static readonly TimeSpan HungJobThreshold = TimeSpan.FromHours(3);
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
 
+    internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    private RepeatedFailureLog MaintenanceFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance");
+
+    private RepeatedFailureLog HungJobsFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: failing hung jobs");
+
+    private RepeatedFailureLog CompletedJobsFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: deleting completed jobs");
+
+    private RepeatedFailureLog FailedJobsFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: deleting failed jobs");
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(Interval);
+        using var timer = new PeriodicTimer(Interval, TimeProvider);
 
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            await using var scope = serviceScopeFactory.CreateAsyncScope();
-            await PerformMaintenance(scope.ServiceProvider.GetRequiredService<IJobStateRepository>());
+            await Try(RunMaintenance, MaintenanceFailureLog, stoppingToken);
         }
     }
 
-    internal async Task PerformMaintenance(IJobStateRepository repository)
+    private async Task RunMaintenance(CancellationToken stoppingToken)
     {
-        var opts = options.Value;
+        await using var scope = serviceScopeFactory.CreateAsyncScope();
+        await PerformMaintenance(scope.ServiceProvider.GetRequiredService<IJobStateRepository>(), stoppingToken);
+
+        MaintenanceFailureLog.Succeeded();
+    }
+
+    internal async Task PerformMaintenance(IJobStateRepository repository, CancellationToken stoppingToken = default)
+    {
+        await Try(cancellationToken => FailHungJobs(repository, cancellationToken), HungJobsFailureLog, stoppingToken);
+        await Try(cancellationToken => DeleteCompletedJobs(repository, cancellationToken), CompletedJobsFailureLog, stoppingToken);
+        await Try(cancellationToken => DeleteFailedJobs(repository, cancellationToken), FailedJobsFailureLog, stoppingToken);
+    }
+
+    private async Task FailHungJobs(IJobStateRepository repository, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
 
         await repository.FailUncompletedJobsOlderThan(HungJobThreshold);
 
-        if (opts.DeleteCompletedJobsAfter.HasValue)
-            await repository.RemoveCompletedJobsOlderThan(opts.DeleteCompletedJobsAfter.Value);
+        HungJobsFailureLog.Succeeded();
+    }
 
-        if (opts.DeleteFailedJobsAfter.HasValue)
-            await repository.RemoveFailedJobsOlderThan(opts.DeleteFailedJobsAfter.Value);
+    private async Task DeleteCompletedJobs(IJobStateRepository repository, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (options.Value.DeleteCompletedJobsAfter is { } deleteCompletedJobsAfter)
+            await repository.RemoveCompletedJobsOlderThan(deleteCompletedJobsAfter);
+
+        CompletedJobsFailureLog.Succeeded();
+    }
+
+    private async Task DeleteFailedJobs(IJobStateRepository repository, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (options.Value.DeleteFailedJobsAfter is { } deleteFailedJobsAfter)
+            await repository.RemoveFailedJobsOlderThan(deleteFailedJobsAfter);
+
+        FailedJobsFailureLog.Succeeded();
+    }
+
+    private static async Task Try(Func<CancellationToken, Task> action, RepeatedFailureLog failureLog, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await action(stoppingToken);
+        }
+        catch (Exception exception)
+        {
+            stoppingToken.ThrowIfCancellationRequested();
+
+            failureLog.Failed(exception);
+        }
     }
 }

@@ -417,6 +417,8 @@ public class NightlyCleanupJob : RecurringJobHandler
 - CRON expressions: 5-field (standard) or 6-field (with seconds, via Cronos library)
 - Register: `.AddRecurringJob<NightlyCleanupJob>()`
 - Scheduling: `RecurringJobSchedulerBackgroundService` polls every 5 seconds, calls `IsDue()`, and submits via message queue
+- Outages: no exception leaves the scheduler's loop. Reading the jobs and submitting each job are caught separately, so one job that cannot be submitted (broker failure, CRON expression that does not parse) does not block the others. Due runs are derived from the job row, so missed ticks of an outage collapse into one run at the first successful read. `RecurringJobSubmissionHold` keeps a job whose submission failed, or that was submitted before a database outage, from being submitted again for one minute unless its `Started`/`Completed` changed; a failure is ambiguous because the trigger may have reached the broker. It is in memory, per scheduler instance, and does nothing without failures. Failures are logged through `RepeatedFailureLog` (error with the exception first, a one-line warning at most every 5 minutes, one line on recovery). `JobMaintenanceBackgroundService` (every minute) catches and logs each of its steps separately the same way
+- The internal job state handlers have no retry policy: a state message handled while the database is unavailable is dead-lettered, and a recurring job whose `Completed` update is lost stays `Started`, which `IsDue()` treats as running until the handler's service restarts and resets the row
 - Execution uses session-based (`ExecutionLane`) processing to prevent parallel runs
 - Recurring jobs do NOT support retry or dead letter tracking — the scheduler re-triggers on the next CRON tick
 
