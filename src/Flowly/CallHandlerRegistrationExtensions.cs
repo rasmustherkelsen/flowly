@@ -10,6 +10,8 @@ using Flowly.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Flowly;
 
@@ -137,9 +139,29 @@ public static class CallHandlerRegistrationExtensions
         where TReturn : class
     {
         services.TryAddSingleton<IPendingCallRegistry<TReturn>, PendingCallRegistry<TReturn>>();
-        services.AddSingleton(new CallReturnQueueSettings<TReturn>(returnQueueName, providerName));
-        services.AddHostedService<CallReturnQueueBackgroundService<TReturn>>();
+
+        if (IsReturnQueueRegistered<TReturn>(services, returnQueueName, providerName))
+            return;
+
+        var settings = new CallReturnQueueSettings<TReturn>(returnQueueName, providerName);
+        services.AddSingleton(settings);
+        services.AddSingleton<IHostedService>(serviceProvider => new CallReturnQueueBackgroundService<TReturn>(
+            serviceProvider.GetRequiredService<IMessageBusClientRegistry>(),
+            settings,
+            serviceProvider.GetRequiredService<IPendingCallRegistry<TReturn>>(),
+            serviceProvider.GetRequiredService<ICallerInstrumentation>(),
+            serviceProvider.GetRequiredService<ILogger<CallReturnQueueBackgroundService<TReturn>>>()));
     }
+
+    private static bool IsReturnQueueRegistered<TReturn>(IServiceCollection services, string returnQueueName, string providerName)
+        where TReturn : class
+        => services
+            .Where(service => service.ServiceType == typeof(CallReturnQueueSettings<TReturn>))
+            .Select(service => service.ImplementationInstance)
+            .OfType<CallReturnQueueSettings<TReturn>>()
+            .Any(settings =>
+                string.Equals(settings.ReturnQueueName, returnQueueName, StringComparison.Ordinal) &&
+                string.Equals(settings.ProviderName, providerName, StringComparison.OrdinalIgnoreCase));
 
     private static void RegisterCallSubmitter<TMessage, TReturn>(
         IServiceCollection services,
