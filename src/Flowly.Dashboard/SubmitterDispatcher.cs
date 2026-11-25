@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Schema;
 using System.Text.Json.Serialization.Metadata;
@@ -11,7 +10,7 @@ namespace Flowly.Dashboard;
 /// <summary>
 ///     Builds the submitter lookup table from <see cref="FlowlySubmitterManifest" /> and
 ///     dispatches runtime submit requests to <see cref="IMessageSender" />, <see cref="IEventSender" />,
-///     or <see cref="IMessageCaller" />.
+///     <see cref="IMessageCaller" /> or <see cref="IJobMessageSender" />.
 /// </summary>
 public sealed class SubmitterDispatcher
 {
@@ -43,7 +42,8 @@ public sealed class SubmitterDispatcher
     public IReadOnlyList<SubmitterInfo> Submitters => _submitters;
 
     /// <summary>
-    ///     Deserialises the payload and dispatches the message to the appropriate sender.
+    ///     Deserialises the payload and dispatches the message to the appropriate sender. An exception thrown by the sender
+    ///     reaches the caller unchanged.
     /// </summary>
     /// <param name="typeName">The simple type name of the message (e.g. <c>OrderPlaced</c>).</param>
     /// <param name="payload">The raw JSON payload to deserialise.</param>
@@ -54,6 +54,11 @@ public sealed class SubmitterDispatcher
     ///     <see cref="SubmitterKind.Job" /> submitters (the <see cref="Flowly.Jobs.Model.JobId" />);
     ///     <see langword="null" /> for fire-and-forget kinds.
     /// </returns>
+    /// <exception cref="KeyNotFoundException">No submitter is registered for <paramref name="typeName" />.</exception>
+    /// <exception cref="InvalidOperationException">
+    ///     <paramref name="payload" /> deserialises to <see langword="null" />, the submitter kind is not supported, or a
+    ///     <see cref="SubmitterKind.Call" /> message type does not implement <see cref="IReturns{TReturn}" />.
+    /// </exception>
     public async Task<string?> Dispatch(
         string typeName,
         string payload,
@@ -66,86 +71,48 @@ public sealed class SubmitterDispatcher
         var message = JsonSerializer.Deserialize(payload, info.MessageType, JsonOptions)
             ?? throw new InvalidOperationException($"Failed to deserialise payload for '{typeName}'.");
 
-        return info.Kind switch
+        SubmitMethod submit = info.Kind switch
         {
-            SubmitterKind.Message => await DispatchMessage(info.MessageType, message, serviceProvider, cancellationToken),
-            SubmitterKind.Event   => await DispatchEvent(info.MessageType, message, serviceProvider, cancellationToken),
-            SubmitterKind.Call    => await DispatchCall(info.MessageType, message, serviceProvider, cancellationToken),
-            SubmitterKind.Job     => await DispatchJob(info.MessageType, message, serviceProvider, cancellationToken),
+            SubmitterKind.Message => CloseOver(SendMessage<object>, info.MessageType),
+            SubmitterKind.Event   => CloseOver(RaiseEvent<object>, info.MessageType),
+            SubmitterKind.Call    => CloseOver(Call<IReturns<object>, object>, info.MessageType, GetReturnType(info.MessageType)),
+            SubmitterKind.Job     => CloseOver(QueueJob<IJobMessage>, info.MessageType),
             _                     => throw new InvalidOperationException($"Unknown submitter kind '{info.Kind}'.")
         };
+
+        return await submit(message, serviceProvider, cancellationToken);
     }
 
-    private static async Task<string?> DispatchMessage(
-        Type messageType,
-        object message,
-        IServiceProvider serviceProvider,
-        CancellationToken cancellationToken)
+    private static async Task<string?> SendMessage<TMessage>(object message, IServiceProvider serviceProvider, CancellationToken cancellationToken)
     {
-        var sender = serviceProvider.GetRequiredService<IMessageSender>();
-        var method = typeof(IMessageSender)
-            .GetMethod(nameof(IMessageSender.Send))!
-            .MakeGenericMethod(messageType);
-
-        await (Task)method.Invoke(sender, [message, cancellationToken])!;
+        await serviceProvider.GetRequiredService<IMessageSender>().Send((TMessage)message, cancellationToken);
         return null;
     }
 
-    private static async Task<string?> DispatchEvent(
-        Type eventType,
-        object message,
-        IServiceProvider serviceProvider,
-        CancellationToken cancellationToken)
+    private static async Task<string?> RaiseEvent<TEvent>(object message, IServiceProvider serviceProvider, CancellationToken cancellationToken)
     {
-        var sender = serviceProvider.GetRequiredService<IEventSender>();
-        var method = typeof(IEventSender)
-            .GetMethod(nameof(IEventSender.RaiseEvent))!
-            .MakeGenericMethod(eventType);
-
-        await (Task)method.Invoke(sender, [message, cancellationToken])!;
+        await serviceProvider.GetRequiredService<IEventSender>().RaiseEvent((TEvent)message, cancellationToken);
         return null;
     }
 
-    private static async Task<string?> DispatchCall(
-        Type messageType,
-        object message,
-        IServiceProvider serviceProvider,
-        CancellationToken cancellationToken)
-    {
-        var returnType = GetReturnType(messageType);
-        var caller = serviceProvider.GetRequiredService<IMessageCaller>();
-        var method = typeof(IMessageCaller)
-            .GetMethod(nameof(IMessageCaller.Call))!
-            .MakeGenericMethod(messageType, returnType);
+    private static async Task<string?> Call<TMessage, TReturn>(object message, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+        where TMessage : class, IReturns<TReturn>
+        where TReturn : class
+        => SerializeResult(await serviceProvider.GetRequiredService<IMessageCaller>().Call<TMessage, TReturn>((TMessage)message, cancellationToken));
 
-        var task = (Task)method.Invoke(caller, [message, cancellationToken])!;
-        await task;
+    private static async Task<string?> QueueJob<TMessage>(object message, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+        where TMessage : IJobMessage
+        => SerializeResult(await serviceProvider.GetRequiredService<IJobMessageSender>().QueueJob((TMessage)message, cancellationToken));
 
-        var resultProperty = task.GetType().GetProperty(nameof(Task<object>.Result))!;
-        var result = resultProperty.GetValue(task);
+    private static string? SerializeResult(object? result) => result is null ? null : JsonSerializer.Serialize(result, JsonOptions);
 
-        return result is null ? null : JsonSerializer.Serialize(result, JsonOptions);
-    }
-
-    private static async Task<string?> DispatchJob(
-        Type messageType,
-        object message,
-        IServiceProvider serviceProvider,
-        CancellationToken cancellationToken)
-    {
-        var sender = serviceProvider.GetRequiredService<IJobMessageSender>();
-        var method = typeof(IJobMessageSender)
-            .GetMethod(nameof(IJobMessageSender.QueueJob))!
-            .MakeGenericMethod(messageType);
-
-        var task = (Task)method.Invoke(sender, [message, cancellationToken])!;
-        await task;
-
-        var resultProperty = task.GetType().GetProperty(nameof(Task<object>.Result))!;
-        var jobId = resultProperty.GetValue(task);
-
-        return jobId is null ? null : JsonSerializer.Serialize(jobId, JsonOptions);
-    }
+    /// <summary>
+    ///     Rebinds a generic submit method to type arguments only known at runtime. The method is passed as a delegate closed
+    ///     over placeholder types rather than looked up by name, so the compiler checks its signature and the sender call
+    ///     inside it, and invoking the returned delegate does not wrap exceptions.
+    /// </summary>
+    private static SubmitMethod CloseOver(SubmitMethod submitMethod, params Type[] typeArguments)
+        => submitMethod.Method.GetGenericMethodDefinition().MakeGenericMethod(typeArguments).CreateDelegate<SubmitMethod>();
 
     private static Type GetReturnType(Type messageType)
     {
@@ -156,6 +123,8 @@ public sealed class SubmitterDispatcher
             ?? throw new InvalidOperationException(
                 $"Call message type '{messageType.Name}' does not implement IReturns<TReturn>.");
     }
+
+    private delegate Task<string?> SubmitMethod(object message, IServiceProvider serviceProvider, CancellationToken cancellationToken);
 }
 
 /// <summary>
