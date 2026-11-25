@@ -674,11 +674,53 @@ public class EventHandlerBackgroundServiceTests
             handler.ThrowOnNext = outcome == "success" ? null : new InvalidOperationException("boom");
             await backgroundService.StartAsync(CancellationToken.None);
             var processor = await client.ProcessorCreated;
+            await processor.Started;
             using var spanScenario = new SpanScenario(spanAvailability);
 
             await processor.FireProcessMessage(new FakeReceivedMessage<TestEvent>(new TestEvent("order-1")));
 
             spanScenario.AssertOutcome("flowly.event.handle order-placed", outcome);
+            await backgroundService.StopAsync(CancellationToken.None);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task OfANonRetryableFailure_IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability)
+        {
+            var flowlyOptions = new FlowlyOptions();
+            flowlyOptions.NonRetryable<InvalidOperationException>();
+            using var eventHandlerInstrumentation = new EventHandlerInstrumentation();
+            var (backgroundService, client, handler) = Build(maxRetries: 1, flowlyOptions: flowlyOptions, instrumentation: eventHandlerInstrumentation);
+            handler.ThrowOnNext = new InvalidOperationException("boom");
+            await backgroundService.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestEvent>(new TestEvent("order-1")));
+
+            spanScenario.AssertOutcome("flowly.event.handle order-placed", "failed");
+            await backgroundService.StopAsync(CancellationToken.None);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task OfACorruptBody_IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability)
+        {
+            using var eventHandlerInstrumentation = new EventHandlerInstrumentation();
+            var (backgroundService, client, _) = Build(instrumentation: eventHandlerInstrumentation);
+            await backgroundService.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new ThrowingReceivedMessage<TestEvent>());
+
+            spanScenario.AssertOutcome("flowly.event.handle order-placed", "failed");
             await backgroundService.StopAsync(CancellationToken.None);
         }
 
@@ -691,6 +733,7 @@ public class EventHandlerBackgroundServiceTests
             handler.OnHandle = () => userActivity.Start();
             await backgroundService.StartAsync(CancellationToken.None);
             var processor = await client.ProcessorCreated;
+            await processor.Started;
             using var spanScenario = new SpanScenario(SpanAvailability.Started);
 
             await processor.FireProcessMessage(new FakeReceivedMessage<TestEvent>(new TestEvent("order-1")));

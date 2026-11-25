@@ -19,7 +19,7 @@ internal sealed class RecordingHandlerInstrumentation : IHandlerInstrumentation
 
     public bool IsEnabled => false;
 
-    public IHandlerInstrumentation? SpanSource { get; set; }
+    public IHandlerInstrumentation? Inner { get; set; }
 
     public long FailedCount => Interlocked.Read(ref _failedCount);
 
@@ -56,7 +56,7 @@ internal sealed class RecordingHandlerInstrumentation : IHandlerInstrumentation
     public Activity? StartHandling(string handlerName, string queueName, string messagingSystem, MessageProperties messageProperties, ActivityContext parentContext = default) => null;
 
     public Activity? StartHandling(string handlerName, string queueName, string messagingSystem, MessageProperties messageProperties, IEnumerable<ActivityLink> links)
-        => SpanSource?.StartHandling(handlerName, queueName, messagingSystem, messageProperties, links);
+        => Inner?.StartHandling(handlerName, queueName, messagingSystem, messageProperties, links);
 
     public void RecordReceived(string handlerName, string queueName, long count = 1)
     {
@@ -66,14 +66,23 @@ internal sealed class RecordingHandlerInstrumentation : IHandlerInstrumentation
         }
     }
 
-    public void RecordSucceeded(string handlerName, string queueName, double durationMs, long count = 1) => _successes.Writer.TryWrite(count);
+    public void RecordSucceeded(string handlerName, string queueName, double durationMs, long count = 1)
+    {
+        Inner?.RecordSucceeded(handlerName, queueName, durationMs, count);
+        _successes.Writer.TryWrite(count);
+    }
 
     public void RecordFailed(string handlerName, string queueName, long count = 1) => Interlocked.Add(ref _failedCount, count);
 
-    public void RecordRetried(string handlerName, string queueName, long count = 1) => Interlocked.Add(ref _retriedCount, count);
+    public void RecordRetried(string handlerName, string queueName, long count = 1)
+    {
+        Inner?.RecordRetried(handlerName, queueName, count);
+        Interlocked.Add(ref _retriedCount, count);
+    }
 
     public void RecordHalted(string handlerName, string queueName, string reason)
     {
+        Inner?.RecordHalted(handlerName, queueName, reason);
         Interlocked.Increment(ref _haltCount);
         _halts.Writer.TryWrite(reason);
     }

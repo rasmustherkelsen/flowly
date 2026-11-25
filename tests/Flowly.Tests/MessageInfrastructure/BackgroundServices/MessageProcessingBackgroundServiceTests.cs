@@ -575,6 +575,25 @@ public class MessageProcessingBackgroundServiceTests
         [InlineData(SpanAvailability.Started)]
         [InlineData(SpanAvailability.NoListener)]
         [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task OfANonRetryableFailure_IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability)
+        {
+            var flowlyOptions = new FlowlyOptions();
+            flowlyOptions.NonRetryable<InvalidOperationException>();
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var (messageProcessingBackgroundService, client) = BuildWithSteps([], [typeof(ThrowingStep)], maxRetries: 1, instrumentation: handlerInstrumentation, flowlyOptions: flowlyOptions);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello")));
+
+            spanScenario.AssertOutcome("flowly.handle test-queue", "failed");
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
         public async Task OfACorruptBody_IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability)
         {
             using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));

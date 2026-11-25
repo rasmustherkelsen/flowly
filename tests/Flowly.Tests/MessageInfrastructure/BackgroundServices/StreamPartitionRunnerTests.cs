@@ -552,7 +552,7 @@ public class StreamPartitionRunnerTests
             using var spanScenario = new SpanScenario(spanAvailability);
             using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
             var harness = Create(onHandle: (_, _) => outcome == "halted" ? throw new InvalidOperationException("permanent failure") : Task.CompletedTask);
-            harness.Instrumentation.SpanSource = handlerInstrumentation;
+            harness.Instrumentation.Inner = handlerInstrumentation;
             var runTask = harness.Start();
 
             await harness.Processor.Deliver(new FakeReceivedMessage("a"));
@@ -582,7 +582,7 @@ public class StreamPartitionRunnerTests
                     retryOutcomes.Add(Activity.Current?.GetTagItem("outcome"));
                     return Task.CompletedTask;
                 });
-            harness.Instrumentation.SpanSource = handlerInstrumentation;
+            harness.Instrumentation.Inner = handlerInstrumentation;
             var runTask = harness.Start();
 
             await harness.Processor.Deliver(new FakeReceivedMessage("a"));
