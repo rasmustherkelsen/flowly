@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
-using Flowly.InMemory;
+using Flowly.Dashboard.Tests.Helpers;
 using Flowly.Jobs;
 using Flowly.MessageInfrastructure.Registration;
 using Microsoft.AspNetCore.Builder;
@@ -83,33 +83,17 @@ public class SubmitterRegistrationOrderTests
     }
 
     private static WebApplication CreateApp(bool recorderFirst, Action<IFlowlyBuilder> addRecorder, Action<IFlowlyBuilder> addSubmitter)
-    {
-        var builder = WebApplication.CreateBuilder();
-        builder.WebHost.UseTestServer();
-        builder.Services.AddFlowlyDashboard();
-        builder.AddFlowly(
-            options => options.InstanceName = "dashboard",
-            flowlyBuilder =>
+        => DashboardTestApp.Create(flowlyBuilder =>
+        {
+            foreach (var register in recorderFirst ? new[] { addRecorder, addSubmitter } : [addSubmitter, addRecorder])
             {
-                flowlyBuilder.UseInMemory();
-
-                foreach (var register in recorderFirst ? new[] { addRecorder, addSubmitter } : [addSubmitter, addRecorder])
-                {
-                    register(flowlyBuilder);
-                }
-            });
-
-        var app = builder.Build();
-        app.UseFlowlyDashboard();
-
-        return app;
-    }
+                register(flowlyBuilder);
+            }
+        });
 
     private static void AssertOffersOnly<TMessage>(WebApplication app, SubmitterKind submitterKind)
     {
-        var submitter = Assert.Single(
-            app.Services.GetRequiredService<SubmitterDispatcher>().Submitters,
-            submitterInfo => !submitterInfo.QueueOrTopicName.StartsWith("flowlysys-"));
+        var submitter = Assert.Single(app.Services.GetRequiredService<SubmitterDispatcher>().Submitters);
 
         Assert.Equal(typeof(TMessage), submitter.MessageType);
         Assert.Equal(submitterKind, submitter.Kind);

@@ -3,6 +3,7 @@ using System.Text.Json.Schema;
 using System.Text.Json.Serialization.Metadata;
 using Flowly.Jobs;
 using Flowly.MessageInfrastructure.Registration;
+using Flowly.MessageInfrastructure.SendSteps;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Flowly.Dashboard;
@@ -23,7 +24,7 @@ public sealed class SubmitterDispatcher
 
     /// <summary>
     ///     Initialises the dispatcher and generates a JSON schema for each registered submitter type, except
-    ///     <see cref="SubmitterKind.Stream" /> submitters, which the dashboard does not offer.
+    ///     <see cref="SubmitterKind.Stream" /> submitters and Flowly's internal messages, which the dashboard does not offer.
     /// </summary>
     /// <param name="manifest">The submitter manifest populated during application configuration.</param>
     public SubmitterDispatcher(FlowlySubmitterManifest manifest)
@@ -42,11 +43,13 @@ public sealed class SubmitterDispatcher
 
     /// <summary>
     ///     All submittable message types with their resolved metadata and JSON schema. Message stream submitters
-    ///     (<see cref="SubmitterKind.Stream" />, registered with <c>AddMessageRecorder&lt;T&gt;</c>) are not included.
+    ///     (<see cref="SubmitterKind.Stream" />, registered with <c>AddMessageRecorder&lt;T&gt;</c>) and Flowly's internal
+    ///     messages are not included.
     /// </summary>
     public IReadOnlyList<SubmitterInfo> Submitters => _submitters;
 
-    internal static bool IsOffered(DeferredSubmitterRegistration deferredSubmitterRegistration) => deferredSubmitterRegistration.Kind is not SubmitterKind.Stream;
+    internal static bool IsOffered(DeferredSubmitterRegistration deferredSubmitterRegistration)
+        => deferredSubmitterRegistration.Kind is not SubmitterKind.Stream && !typeof(IFlowlySystemMessage).IsAssignableFrom(deferredSubmitterRegistration.MessageType);
 
     /// <summary>
     ///     Deserialises the payload and dispatches the message to the appropriate sender. An exception thrown by the sender
@@ -63,7 +66,7 @@ public sealed class SubmitterDispatcher
     /// </returns>
     /// <exception cref="KeyNotFoundException">
     ///     No message, event, call or job submitter is registered for <paramref name="typeName" />; a
-    ///     <see cref="SubmitterKind.Stream" /> submitter does not count.
+    ///     <see cref="SubmitterKind.Stream" /> submitter or an internal Flowly message does not count.
     /// </exception>
     /// <exception cref="JsonException"><paramref name="payload" /> is not valid JSON or does not fit the message type.</exception>
     /// <exception cref="InvalidOperationException">
