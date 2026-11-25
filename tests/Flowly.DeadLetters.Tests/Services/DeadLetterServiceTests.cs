@@ -8,6 +8,8 @@ using Flowly.DeadLetters.Tests.Helpers;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.Transport;
 using Microsoft.EntityFrameworkCore;
+using Flowly.Tests.Fakes;
+using Flowly.DeadLetters.Tests.Telemetry;
 
 namespace Flowly.DeadLetters.Tests.Services;
 
@@ -662,6 +664,54 @@ public class DeadLetterServiceTests
 
             var sent = messageBusClient.GetSender("test-queue").SentRawMessages[0];
             Assert.Empty(sent.ApplicationProperties);
+        }
+    }
+
+    [Collection(TelemetryTestCollection.Name)]
+    public class SpanOutcome
+    {
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task OfARequeue_IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var deadLetterOperationInstrumentation = new DeadLetterOperationInstrumentation();
+            var repository = new FakeDeadLetterRepository();
+            repository.Add(BuildDeadLetter("msg-1"));
+            var deadLetterService = new DeadLetterService(
+                repository,
+                new FakeMessageBusClientRegistry(new FakeMessageBusClient()),
+                [new DeadLetterIngestionSettings("test-queue", "azure-service-bus")],
+                [],
+                deadLetterOperationInstrumentation);
+
+            await deadLetterService.Requeue("msg-1");
+
+            spanScenario.AssertOutcome("flowly.deadletter.requeue test-queue", "success");
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task OfADiscard_IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var deadLetterOperationInstrumentation = new DeadLetterOperationInstrumentation();
+            var repository = new FakeDeadLetterRepository();
+            repository.Add(BuildDeadLetter("msg-1"));
+            var deadLetterService = new DeadLetterService(
+                repository,
+                new FakeMessageBusClientRegistry(new FakeMessageBusClient()),
+                [new DeadLetterIngestionSettings("test-queue", "azure-service-bus")],
+                [],
+                deadLetterOperationInstrumentation);
+
+            await deadLetterService.Discard("msg-1");
+
+            spanScenario.AssertOutcome("flowly.deadletter.discard test-queue", "success");
         }
     }
 

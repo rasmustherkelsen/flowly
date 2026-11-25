@@ -12,6 +12,8 @@ using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Flowly.Tests.Fakes;
+using Flowly.Jobs.Tests.Telemetry;
 
 namespace Flowly.Jobs.Tests.BackgroundServices;
 
@@ -200,6 +202,59 @@ public class RecurringJobHandlerBackgroundServiceTests
 
         private static IReceivedMessage MakeReceivedMessage(Guid jobId) =>
             new FakeReceivedMessage(new MessageProperties(jobId.ToString(), string.Empty));
+    }
+
+    [Collection(TelemetryTestCollection.Name)]
+    public class SpanOutcome
+    {
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task OfASucceededJob_IsSetOnlyOnTheSpanStartedForTheJob(SpanAvailability spanAvailability)
+        {
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var processor = await StartService(handlerInstrumentation);
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.SimulateMessage(new FakeReceivedMessage(new MessageProperties(Guid.NewGuid().ToString(), string.Empty)));
+
+            spanScenario.AssertOutcome("flowly.handle flowlysys-recurring-jobs", "success");
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task OfAFailedJob_IsNotSetOnTheActivityThatIsCurrentWhenTheErrorIsHandled(SpanAvailability spanAvailability)
+        {
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var processor = await StartService(handlerInstrumentation);
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.SimulateError(new ErrorDetails(new JobException(new JobId(Guid.NewGuid()), new Exception("cause")), "endpoint"));
+
+            SpanScenario.AssertUntouched(Activity.Current!);
+        }
+
+        private static async Task<FakeExecutionLaneProcessor> StartService(IHandlerInstrumentation handlerInstrumentation)
+        {
+            var processor = new FakeExecutionLaneProcessor();
+            var services = new ServiceCollection();
+            services.AddSingleton<IMessageSender>(new FakeMessageSender());
+            services.AddSingleton<CapturingRecurringJobHandler>();
+            var service = new TestableService(
+                new FakeMessageBusClientRegistry(new FakeMessageBusClientWithLaneProcessor(processor)),
+                services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
+                MakeSettings(),
+                new KebabCaseTopologyNameResolver(),
+                NullLogger<RecurringJobHandlerBackgroundService<CapturingRecurringJobHandler>>.Instance,
+                handlerInstrumentation);
+
+            await service.ExecuteAsync(CancellationToken.None);
+
+            return processor;
+        }
     }
 
     public class HandleError

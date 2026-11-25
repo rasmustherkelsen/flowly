@@ -67,6 +67,7 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
 
         if (IsBodyCorrupt(receivedMessage, out var deserializationException))
         {
+            activity.MarkFailed();
             handlerInstrumentation.RecordFailed(handlerSettings.HandlerName, handlerSettings.QueueName);
             _logger.LogError(deserializationException, "{HandlerName} message body deserialization failed, dead-lettering poison message", handlerSettings.HandlerName);
             await receivedMessage.DeadLetter($"Deserialization failed: {deserializationException!.Message}", cancellationToken);
@@ -89,6 +90,7 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
 
         if (handlingException == null)
         {
+            activity.MarkSucceeded();
             handlerInstrumentation.RecordSucceeded(handlerSettings.HandlerName, handlerSettings.QueueName, sw.Elapsed.TotalMilliseconds);
             _logger.LogInformation("{HandlerName} handled message", handlerSettings.HandlerName);
             if (!handlerSettings.ReadAndDelete)
@@ -98,6 +100,7 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
 
         if (nonRetryableExceptionClassifier.IsNonRetryable(handlingException))
         {
+            activity.MarkFailed();
             handlerInstrumentation.RecordFailed(handlerSettings.HandlerName, handlerSettings.QueueName);
             await strategy.OnRetriesExhausted(receivedMessage, handlingException, scope.ServiceProvider, cancellationToken);
             _logger.LogError(handlingException, "{HandlerName} message was rejected and not retried", handlerSettings.HandlerName);
@@ -108,6 +111,7 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
         if (currentRetry < handlerSettings.MaxRetries)
         {
             await RepublishForRetry(receivedMessage, currentRetry + 1, cancellationToken);
+            activity.MarkRetried();
             handlerInstrumentation.RecordRetried(handlerSettings.HandlerName, handlerSettings.QueueName);
             _logger.LogWarning("{HandlerName} message handling failed, retrying (attempt {Next}/{Max})",
                 handlerSettings.HandlerName, currentRetry + 1, handlerSettings.MaxRetries);
@@ -116,6 +120,7 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
             return;
         }
 
+        activity.MarkFailed();
         handlerInstrumentation.RecordFailed(handlerSettings.HandlerName, handlerSettings.QueueName);
         await strategy.OnRetriesExhausted(receivedMessage, handlingException, scope.ServiceProvider, cancellationToken);
         _logger.LogError(handlingException, "{HandlerName} message handling failed after {MaxRetries} retries", handlerSettings.HandlerName, handlerSettings.MaxRetries);

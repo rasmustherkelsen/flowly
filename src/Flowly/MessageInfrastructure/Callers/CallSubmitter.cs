@@ -57,12 +57,14 @@ internal class CallSubmitter<TMessage, TReturn>(
 
             var response = await responseTask;
 
+            activity.MarkSucceeded();
             callerInstrumentation.RecordSucceeded(callQueueName, sw.Elapsed.TotalMilliseconds);
 
             return response;
         }
         catch
         {
+            activity.MarkFailed();
             callerInstrumentation.RecordFailed(callQueueName);
             throw;
         }

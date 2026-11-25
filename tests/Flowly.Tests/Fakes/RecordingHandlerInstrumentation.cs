@@ -19,6 +19,8 @@ internal sealed class RecordingHandlerInstrumentation : IHandlerInstrumentation
 
     public bool IsEnabled => false;
 
+    public IHandlerInstrumentation? SpanSource { get; set; }
+
     public long FailedCount => Interlocked.Read(ref _failedCount);
 
     public long HaltCount => Interlocked.Read(ref _haltCount);
@@ -53,7 +55,8 @@ internal sealed class RecordingHandlerInstrumentation : IHandlerInstrumentation
 
     public Activity? StartHandling(string handlerName, string queueName, string messagingSystem, MessageProperties messageProperties, ActivityContext parentContext = default) => null;
 
-    public Activity? StartHandling(string handlerName, string queueName, string messagingSystem, MessageProperties messageProperties, IEnumerable<ActivityLink> links) => null;
+    public Activity? StartHandling(string handlerName, string queueName, string messagingSystem, MessageProperties messageProperties, IEnumerable<ActivityLink> links)
+        => SpanSource?.StartHandling(handlerName, queueName, messagingSystem, messageProperties, links);
 
     public void RecordReceived(string handlerName, string queueName, long count = 1)
     {

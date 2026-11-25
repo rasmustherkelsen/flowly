@@ -5,6 +5,8 @@ using Flowly.MessageInfrastructure.SendSteps;
 using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
+using Flowly.Tests.Fakes;
+using Flowly.Tests.MessageInfrastructure.Telemetry;
 
 namespace Flowly.Tests.MessageInfrastructure.Callers;
 
@@ -327,6 +329,29 @@ public class CallSubmitterTests
                 registry,
                 instrumentation,
                 sendStepRunner);
+        }
+    }
+
+    [Collection(TelemetryTestCollection.Name)]
+    public class SpanOutcome
+    {
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        public async Task IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability, string outcome)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var callerInstrumentation = new CallerInstrumentation();
+            IMessageBusSender sender = outcome == "failed" ? new ThrowingSender(new InvalidOperationException("boom")) : new CapturingSender();
+            var callSubmitter = CreateSubmitter(callerInstrumentation, sender);
+
+            await Record.ExceptionAsync(() => callSubmitter.Submit(new PingMessage("hi"), CancellationToken.None));
+
+            spanScenario.AssertOutcome("flowly.call ping", outcome);
         }
     }
 

@@ -36,10 +36,12 @@ internal class EventSubmitter<TEvent>(
             var publisher = await eventCapableClient.CreateEventPublisher(topicName);
             await publisher.SendMessage(@event, new MessageProperties(messageId, string.Empty) { CustomProperties = customProperties ?? CustomMessageProperties.Empty },
                 cancellationToken);
+            activity.MarkSucceeded();
             publisherInstrumentation.RecordRaised(topicName, sw.Elapsed.TotalMilliseconds);
         }
         catch
         {
+            activity.MarkFailed();
             publisherInstrumentation.RecordFailed(topicName);
             throw;
         }

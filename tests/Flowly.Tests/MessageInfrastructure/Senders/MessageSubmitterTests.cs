@@ -6,6 +6,7 @@ using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Tests.Fakes;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
+using Flowly.Tests.MessageInfrastructure.Telemetry;
 
 namespace Flowly.Tests.MessageInfrastructure.Senders;
 
@@ -488,6 +489,34 @@ public class MessageSubmitterTests
                 "primary",
                 instrumentation,
                 CreateSendStepRunner(serviceProvider, stepTypes));
+    }
+
+    [Collection(TelemetryTestCollection.Name)]
+    public class SpanOutcome
+    {
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        public async Task IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability, string outcome)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var submitterInstrumentation = new SubmitterInstrumentation();
+            IMessageBusSender sender = outcome == "failed" ? new ThrowingSender(new InvalidOperationException("boom")) : new CapturingSender();
+            var messageSubmitter = new MessageSubmitter<OrderPlaced>(
+                new SingleClientRegistry(new FakeMessageBusClient(sender), "primary"),
+                "order-placed",
+                "primary",
+                submitterInstrumentation,
+                SendStepRunner.None);
+
+            await Record.ExceptionAsync(() => messageSubmitter.Submit(new OrderPlaced("x")));
+
+            spanScenario.AssertOutcome("flowly.send order-placed", outcome);
+        }
     }
 
     private record OrderPlaced(string OrderId);

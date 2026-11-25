@@ -63,10 +63,12 @@ internal class CallMessageHandlingStrategy<TMessage, TReturn>(
                 new MessageProperties(messageId, receivedMessage.Properties.CorrelationId),
                 cancellationToken);
 
+            activity.MarkSucceeded();
             handlerInstrumentation.RecordResponseSent(handlerSettings.QueueName, sw.Elapsed.TotalMilliseconds);
         }
         catch
         {
+            activity.MarkFailed();
             handlerInstrumentation.RecordResponseFailed(handlerSettings.QueueName);
             throw;
         }

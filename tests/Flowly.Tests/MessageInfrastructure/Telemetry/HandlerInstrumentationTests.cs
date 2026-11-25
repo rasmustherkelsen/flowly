@@ -111,28 +111,6 @@ public class HandlerInstrumentationTests
         }
 
         [Fact]
-        public void RecordHalted_SetsErrorStatusAndHaltedEventOnCurrentActivity()
-        {
-            using var activityListener = new ActivityListener
-            {
-                ShouldListenTo = source => source.Name == FlowlyInstrumentationConstants.ActivitySourceName,
-                Sample = (ref _) => ActivitySamplingResult.AllData
-            };
-            ActivitySource.AddActivityListener(activityListener);
-
-            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
-            using var activity = handlerInstrumentation.StartHandling("MyHandler", "my-queue", "rabbitmq", MessageProperties.Empty);
-
-            handlerInstrumentation.RecordHalted("MyHandler", "my-queue", "boom");
-
-            Assert.NotNull(activity);
-            Assert.Equal(ActivityStatusCode.Error, activity.Status);
-            Assert.Equal("halted", activity.GetTagItem("outcome"));
-            var haltedEvent = Assert.Single(activity.Events, e => e.Name == "flowly.stream.halted");
-            Assert.Contains(haltedEvent.Tags, tag => tag.Key == "reason" && Equals(tag.Value, "boom"));
-        }
-
-        [Fact]
         public void RecordReceived_WithCount_IncrementsCounterByCount()
         {
             using var meterListener = new MeterListener();

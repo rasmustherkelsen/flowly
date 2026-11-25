@@ -38,10 +38,12 @@ internal class MessageSubmitter<TMessage>(
             var sender = await CreateSender(client);
             await sender.SendMessage(message, new MessageProperties(messageId, string.Empty, PartitionKey: partitionKey) { CustomProperties = customProperties ?? CustomMessageProperties.Empty },
                 cancellationToken);
+            activity.MarkSucceeded();
             submitterInstrumentation.RecordSent(queueName, sw.Elapsed.TotalMilliseconds);
         }
         catch
         {
+            activity.MarkFailed();
             submitterInstrumentation.RecordFailed(queueName);
             throw;
         }

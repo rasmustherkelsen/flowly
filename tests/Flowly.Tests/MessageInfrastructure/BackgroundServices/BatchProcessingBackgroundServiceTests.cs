@@ -5,6 +5,8 @@ using Flowly.MessageInfrastructure.Model;
 using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
 using Microsoft.Extensions.Logging.Abstractions;
+using Flowly.Tests.Fakes;
+using Flowly.Tests.MessageInfrastructure.Telemetry;
 
 namespace Flowly.Tests.MessageInfrastructure.BackgroundServices;
 
@@ -302,6 +304,64 @@ public class BatchProcessingBackgroundServiceTests
         }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
+    public class SpanOutcome
+    {
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.Started, "retry")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.NoListener, "retry")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "retry")]
+        public async Task IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability, string outcome)
+        {
+            await HandleOneBatch(spanAvailability, outcome, maxRetries: outcome == "retry" ? 1 : 0, outcome == "success" ? new RecordingBatchHandler() : new ThrowingBatchHandler());
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        public async Task WithRetryPolicyAndNoRetriesLeft_IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability, string outcome)
+        {
+            await HandleOneBatch(spanAvailability, outcome, maxRetries: 1, outcome == "success" ? new RecordingBatchHandler() : new ThrowingBatchHandler(), retryCount: 1);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        public async Task WhenTheHandlerLeavesItsOwnActivityCurrent_IsSetOnTheFlowlySpan(int maxRetries)
+        {
+            var userActivity = new Activity("user");
+
+            await HandleOneBatch(SpanAvailability.Started, "success", maxRetries, new ActivityStartingBatchHandler(userActivity));
+
+            SpanScenario.AssertUntouched(userActivity);
+        }
+
+        private static async Task HandleOneBatch(SpanAvailability spanAvailability, string outcome, int maxRetries, BatchMessageHandler<TestMessage> handler, int retryCount = 0)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var messages = new[] { new FakeReceivedMessage<TestMessage>(new TestMessage("a"), MessageProperties.Empty with { RetryCount = retryCount }) };
+            var (batchProcessingBackgroundService, _, receiver) = Build(maxRetries: maxRetries, messages: messages, handler: handler, instrumentation: handlerInstrumentation);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            await batchProcessingBackgroundService.StartAsync(cts.Token);
+            await receiver.BatchCompleted.WaitAsync(cts.Token);
+            await batchProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            spanScenario.AssertOutcome("flowly.handle batch-queue", outcome);
+        }
+    }
+
     private sealed class LinkCapturingHandlerInstrumentation : IHandlerInstrumentation
     {
         public List<ActivityLink>? CapturedLinks { get; private set; }
@@ -347,6 +407,15 @@ public class BatchProcessingBackgroundServiceTests
         {
             HandleCallCount++;
             ReceivedMessages.AddRange(ctx.Messages);
+            return Task.CompletedTask;
+        }
+    }
+
+    private class ActivityStartingBatchHandler(Activity activity) : BatchMessageHandler<TestMessage>
+    {
+        public override Task Handle(IBatchMessageContext<TestMessage> ctx)
+        {
+            activity.Start();
             return Task.CompletedTask;
         }
     }

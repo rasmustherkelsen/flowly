@@ -9,6 +9,7 @@ using Flowly.MessageInfrastructure.SendSteps;
 using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
+using Flowly.Tests.Fakes;
 
 namespace Flowly.Jobs.Tests.Senders;
 
@@ -371,6 +372,26 @@ public class JobSubmitterTests
             Assert.NotEqual(Guid.Empty, jobId.InnerId);
             Assert.Same(callerActivity, currentWhileSending);
             Assert.Null(callerActivity.GetTagItem("order.id"));
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        public async Task Outcome_IsSetOnlyOnTheSpanStartedForTheJobMessage(SpanAvailability spanAvailability, string outcome)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var submitterInstrumentation = new SubmitterInstrumentation();
+            var jobSubmitter = CreateInstrumentedSubmitter<SomeJobMessage>(
+                submitterInstrumentation,
+                new FakeMessageBusClient(outcome == "failed" ? new CallbackSender(() => throw new InvalidOperationException("boom")) : null));
+
+            await Record.ExceptionAsync(() => jobSubmitter.SubmitJob(new SomeJobMessage()));
+
+            spanScenario.AssertOutcome("flowly.send some-job-queue", outcome);
         }
 
         private static ActivityListener StartListening(List<Activity> stoppedActivities)

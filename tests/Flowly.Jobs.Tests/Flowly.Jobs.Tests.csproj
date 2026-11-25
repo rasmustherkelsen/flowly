@@ -30,6 +30,10 @@
     </ItemGroup>
 
     <ItemGroup>
+        <Compile Include="..\Flowly.Tests\Fakes\SpanScenario.cs" Link="Fakes\SpanScenario.cs" />
+    </ItemGroup>
+
+    <ItemGroup>
         <Using Include="Xunit" />
     </ItemGroup>
 

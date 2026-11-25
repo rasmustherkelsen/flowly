@@ -1,6 +1,7 @@
 using Flowly.DeadLetters;
 using Flowly.DeadLetters.Repositories;
 using Flowly.DeadLetters.Telemetry;
+using Flowly.MessageInfrastructure.Telemetry;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -106,6 +107,7 @@ internal class DeadLetterCleanupBackgroundService(
         var originalContext = DeadLetterPropertiesConverter.ParseActivityContext(deadLetter.MessageProperties);
         using var activity = operationInstrumentation.StartDiscard(deadLetter.QueueName, deadLetter.MessageId, originalContext);
 
+        activity.MarkSucceeded();
         operationInstrumentation.RecordDiscarded(deadLetter.QueueName, DeadLetterDiscardReason.Expired);
     }
 }

@@ -50,9 +50,9 @@ internal class BatchProcessingBackgroundService<TMessage>(
                 using var activity = handlerInstrumentation.StartHandling(handlerName, handlerSettings.QueueName, messagingSystem, receivedMessages.First().Properties, links);
 
                 if (handlerSettings.MaxRetries == 0)
-                    await HandleAtMostOnce(messageHandler, handlerName, receivedMessages, receiver, sw, stoppingToken);
+                    await HandleAtMostOnce(messageHandler, handlerName, receivedMessages, receiver, activity, sw, stoppingToken);
                 else
-                    await HandleWithRetry(messageHandler, handlerName, receivedMessages, receiver, sw, stoppingToken);
+                    await HandleWithRetry(messageHandler, handlerName, receivedMessages, receiver, activity, sw, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -69,6 +69,7 @@ internal class BatchProcessingBackgroundService<TMessage>(
         string handlerName,
         IReadOnlyCollection<IReceivedMessage<TMessage>> receivedMessages,
         IMessageBusReceiver receiver,
+        Activity? activity,
         Stopwatch sw,
         CancellationToken cancellationToken)
     {
@@ -77,11 +78,13 @@ internal class BatchProcessingBackgroundService<TMessage>(
         try
         {
             await messageHandler.Handle(new BatchMessageContext<TMessage>(receivedMessages.Select(rm => rm.Body).ToList(), cancellationToken, receivedMessages.Select(rm => rm.Properties).ToList()));
+            activity.MarkSucceeded();
             handlerInstrumentation.RecordSucceeded(handlerName, handlerSettings.QueueName, sw.Elapsed.TotalMilliseconds, receivedMessages.Count);
             logger.LogInformation("{MessageHandlerName} completed {ReceivedMessagesCount} messages", handlerName, receivedMessages.Count);
         }
         catch (Exception e)
         {
+            activity.MarkFailed();
             handlerInstrumentation.RecordFailed(handlerName, handlerSettings.QueueName, receivedMessages.Count);
             logger.LogError(e, "{MessageHandlerName} failed processing {ReceivedMessagesCount} messages (at-most-once — messages will not be redelivered)", handlerName, receivedMessages.Count);
         }
@@ -92,6 +95,7 @@ internal class BatchProcessingBackgroundService<TMessage>(
         string handlerName,
         IReadOnlyCollection<IReceivedMessage<TMessage>> receivedMessages,
         IMessageBusReceiver receiver,
+        Activity? activity,
         Stopwatch sw,
         CancellationToken cancellationToken)
     {
@@ -99,6 +103,7 @@ internal class BatchProcessingBackgroundService<TMessage>(
         {
             await messageHandler.Handle(new BatchMessageContext<TMessage>(receivedMessages.Select(rm => rm.Body).ToList(), cancellationToken, receivedMessages.Select(rm => rm.Properties).ToList()));
             await receiver.CompleteMessages(receivedMessages, cancellationToken);
+            activity.MarkSucceeded();
             handlerInstrumentation.RecordSucceeded(handlerName, handlerSettings.QueueName, sw.Elapsed.TotalMilliseconds, receivedMessages.Count);
             logger.LogInformation("{MessageHandlerName} completed {ReceivedMessagesCount} messages", handlerName, receivedMessages.Count);
         }
@@ -109,12 +114,14 @@ internal class BatchProcessingBackgroundService<TMessage>(
             if (currentRetry < handlerSettings.MaxRetries)
             {
                 await RepublishBatchForRetry(receivedMessages, currentRetry + 1, cancellationToken);
+                activity.MarkRetried();
                 handlerInstrumentation.RecordRetried(handlerName, handlerSettings.QueueName, receivedMessages.Count);
                 logger.LogWarning(e, "{MessageHandlerName} batch handling failed, retrying {Count} messages (attempt {Next}/{Max})",
                     handlerName, receivedMessages.Count, currentRetry + 1, handlerSettings.MaxRetries);
             }
             else
             {
+                activity.MarkFailed();
                 handlerInstrumentation.RecordFailed(handlerName, handlerSettings.QueueName, receivedMessages.Count);
                 logger.LogError(e, "{MessageHandlerName} batch handling failed after {MaxRetries} retries, discarding {Count} messages",
                     handlerName, handlerSettings.MaxRetries, receivedMessages.Count);

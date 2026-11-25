@@ -90,6 +90,7 @@ internal class RecurringJobHandlerBackgroundService<TRecurringJobHandler> : Back
 
         await messageSender.Send(new FlowlysysUpdateJobStateMessage(jobId, JobState.Completed, DateTime.UtcNow), cancellationToken);
 
+        activity.MarkSucceeded();
         _handlerInstrumentation.RecordSucceeded(_handlerName, _recurringJobQueueName, sw.Elapsed.TotalMilliseconds);
     }
 

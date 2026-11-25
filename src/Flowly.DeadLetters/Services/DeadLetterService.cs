@@ -4,6 +4,7 @@ using Flowly.DeadLetters.BackgroundServices;
 using Flowly.DeadLetters.Repositories;
 using Flowly.DeadLetters.Telemetry;
 using Flowly.MessageInfrastructure.Registration;
+using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
 
 namespace Flowly.DeadLetters.Services;
@@ -71,6 +72,7 @@ internal class DeadLetterService(
             throw;
         }
 
+        activity.MarkSucceeded();
         instrumentation.RecordRequeued(deadLetter.QueueName);
     }
 
@@ -91,6 +93,7 @@ internal class DeadLetterService(
             if (!await repository.DeletePending(messageId, cancellationToken))
                 throw new DeadLetterStatusConflictException($"Dead letter '{messageId}' is no longer pending and cannot be discarded.");
 
+            activity.MarkSucceeded();
             instrumentation.RecordDiscarded(deadLetter.QueueName, DeadLetterDiscardReason.UserInitiated);
         }
         catch

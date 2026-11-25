@@ -194,18 +194,19 @@ internal sealed class StreamPartitionRunner<TMessage, THandler>(
 
         if (!progress.Handled)
         {
-            var handlerHalted = await RunWithRetries(() => HandleBatch(batch, stoppingToken), handlerFailed: true, "handling", batch.Count, stoppingToken);
+            var handlerHalted = await RunWithRetries(activity, () => HandleBatch(batch, stoppingToken), handlerFailed: true, "handling", batch.Count, stoppingToken);
             if (handlerHalted is not null) return handlerHalted;
 
             progress.Handled = true;
         }
 
-        var completionHalted = await RunWithRetries(() => CompleteBatch(batch, progress, stoppingToken), handlerFailed: false, "completion", batch.Count, stoppingToken);
+        var completionHalted = await RunWithRetries(activity, () => CompleteBatch(batch, progress, stoppingToken), handlerFailed: false, "completion", batch.Count, stoppingToken);
         if (completionHalted is not null) return completionHalted;
 
-        var checkpointHalted = await RunWithRetries(() => SaveCheckpointIfPresent(batch, stoppingToken), handlerFailed: false, "checkpoint save", batch.Count, stoppingToken);
+        var checkpointHalted = await RunWithRetries(activity, () => SaveCheckpointIfPresent(batch, stoppingToken), handlerFailed: false, "checkpoint save", batch.Count, stoppingToken);
         if (checkpointHalted is not null) return checkpointHalted;
 
+        activity.MarkSucceeded();
         handlerInstrumentation.RecordSucceeded(handlerName, queueName, sw.Elapsed.TotalMilliseconds, batch.Count);
         logger.LogInformation("{HandlerName} completed {Count} stream messages (partition {Partition})", handlerName, batch.Count, partition);
         return null;
@@ -228,7 +229,7 @@ internal sealed class StreamPartitionRunner<TMessage, THandler>(
         }
     }
 
-    private async Task<Task?> RunWithRetries(Func<Task> step, bool handlerFailed, string stepDescription, int batchCount, CancellationToken stoppingToken)
+    private async Task<Task?> RunWithRetries(Activity? activity, Func<Task> step, bool handlerFailed, string stepDescription, int batchCount, CancellationToken stoppingToken)
     {
         for (var attempt = 0;; attempt++)
         {
@@ -245,6 +246,7 @@ internal sealed class StreamPartitionRunner<TMessage, THandler>(
             {
                 if (attempt < maxRetries)
                 {
+                    activity.MarkRetried();
                     handlerInstrumentation.RecordRetried(handlerName, queueName, batchCount);
                     logger.LogWarning(e, "{HandlerName} stream batch {Step} failed, retrying in-process (attempt {Next}/{Max}) — messages are not re-published",
                         handlerName, stepDescription, attempt + 1, maxRetries);
@@ -260,6 +262,7 @@ internal sealed class StreamPartitionRunner<TMessage, THandler>(
                     : new StreamBatchAcknowledgementException($"The handler succeeded but the batch {stepDescription} failed: {e.Message}", e);
 
                 var resumed = MarkHalted(failure);
+                activity.MarkHalted(failure.Message);
                 handlerInstrumentation.RecordHalted(handlerName, queueName, failure.Message);
 
                 if (handlerFailed)
