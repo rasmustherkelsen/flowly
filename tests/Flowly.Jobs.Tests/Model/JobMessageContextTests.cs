@@ -21,6 +21,56 @@ public class JobMessageContextTests
         }
     }
 
+    public class JobIdProperty
+    {
+        [Fact]
+        public void ReturnsConstructorJobIdThroughJobMessageContextInterface()
+        {
+            var jobId = new JobId();
+            IJobMessageContext<SampleJobMessage> jobMessageContext =
+                new JobMessageContext<SampleJobMessage>(jobId, new SampleJobMessage("x"), new FakeMessageSender(), CancellationToken.None);
+
+            Assert.Same(jobId, jobMessageContext.JobId);
+        }
+    }
+
+    public class Properties
+    {
+        [Fact]
+        public void ReturnsConstructorPropertiesIncludingCustomPropertiesThroughJobMessageContextInterface()
+        {
+            var messageProperties = new MessageProperties("message-id", string.Empty, RetryCount: 2)
+            {
+                CustomProperties = new Dictionary<string, string> { ["tenant"] = "contoso" }
+            };
+            IJobMessageContext<SampleJobMessage> jobMessageContext =
+                new JobMessageContext<SampleJobMessage>(new JobId(), new SampleJobMessage("x"), new FakeMessageSender(), CancellationToken.None, messageProperties);
+
+            Assert.Same(messageProperties, jobMessageContext.Properties);
+            Assert.Equal("contoso", jobMessageContext.Properties.CustomProperties["tenant"]);
+        }
+
+        [Fact]
+        public void ReturnsSameInstanceThroughMessageContextInterface()
+        {
+            var messageProperties = new MessageProperties("message-id", string.Empty);
+            var jobMessageContext =
+                new JobMessageContext<SampleJobMessage>(new JobId(), new SampleJobMessage("x"), new FakeMessageSender(), CancellationToken.None, messageProperties);
+
+            Assert.Same(messageProperties, ((IMessageContext<SampleJobMessage>)jobMessageContext).Properties);
+            Assert.Same(messageProperties, ((IJobMessageContext<SampleJobMessage>)jobMessageContext).Properties);
+        }
+
+        [Fact]
+        public void WithoutConstructorProperties_ReturnsEmptyMessageProperties()
+        {
+            IJobMessageContext<SampleJobMessage> jobMessageContext =
+                new JobMessageContext<SampleJobMessage>(new JobId(), new SampleJobMessage("x"), new FakeMessageSender(), CancellationToken.None);
+
+            Assert.Same(MessageProperties.Empty, jobMessageContext.Properties);
+        }
+    }
+
     public class CancellationTokenProperty
     {
         [Fact]

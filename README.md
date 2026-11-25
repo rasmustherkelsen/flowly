@@ -371,7 +371,7 @@ await sender.Send(
     customProperties: new Dictionary<string, string> { ["tenant"] = "contoso" });
 ```
 
-The receiver reads them from `MessageProperties.CustomProperties`, which is never `null` (empty when the message carries none). `IMessageContext<T>` (message, call and job handlers), `IEventContext<T>` and a handler step's context expose a `Properties` value; `IBatchMessageContext<T>` and `IMessageStreamContext<T>` expose `Properties` as a list with one entry per message, in the order of `Messages`:
+The receiver reads them from `MessageProperties.CustomProperties`, which is never `null` (empty when the message carries none). `IMessageContext<T>` (message and call handlers), `IJobMessageContext<T>` (job handlers), `IEventContext<T>` and a handler step's context expose a `Properties` value; `IBatchMessageContext<T>` and `IMessageStreamContext<T>` expose `Properties` as a list with one entry per message, in the order of `Messages`:
 
 ```csharp
 public class OrderCreatedHandler : MessageHandler<OrderCreated>
@@ -1326,6 +1326,18 @@ public class ProcessReportJobHandler : JobHandler<ProcessReportJob>
     }
 }
 ```
+
+`IJobMessageContext<T>` gives the handler:
+
+| Member | Description |
+|---|---|
+| `Message` | The job message |
+| `JobId` | The identifier of the job instance (`Flowly.Jobs.Model.JobId`), equal to the one `QueueJob` returned to the sender and unchanged across retries |
+| `Properties` | The transport-level `MessageProperties` of the delivery, including `RetryCount` and the `CustomProperties` passed to `QueueJob` (see [Custom message properties](#custom-message-properties)) |
+| `CancellationToken` | Signals that processing should stop |
+| `SaveState(state)` | Persists custom JSON state with the job record |
+
+`JobId` and `Properties` are default interface members, so your own implementation of `IJobMessageContext<T>` (for example a test double) compiles without them. `Properties` is then `MessageProperties.Empty`, and reading `JobId` throws `NotSupportedException` until you implement it.
 
 Register:
 

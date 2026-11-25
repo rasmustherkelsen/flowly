@@ -14,6 +14,8 @@ internal class JobMessageContext<T>(
 
     public T Message => message;
 
+    public JobId JobId => jobId;
+
     public CancellationToken CancellationToken => cancellationToken;
 
     public MessageProperties Properties { get; } = properties ?? MessageProperties.Empty;

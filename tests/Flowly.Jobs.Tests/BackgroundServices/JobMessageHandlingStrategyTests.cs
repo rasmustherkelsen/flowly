@@ -63,6 +63,32 @@ public class JobMessageHandlingStrategyTests
         }
 
         [Fact]
+        public async Task PassesJobIdAndPropertiesToHandler()
+        {
+            var jobId = Guid.NewGuid();
+            var capturingJobHandler = new CapturingJobHandler();
+
+            var serviceProvider = BuildServiceProvider(new FakeMessageSender(), capturingJobHandler);
+            var jobMessageHandlingStrategy = new JobMessageHandlingStrategy<TestJobMessage>(
+                serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+                HandlerStepRunner.None);
+
+            var receivedMessage = new FakeReceivedMessage<TestJobMessage>(
+                new TestJobMessage("import"),
+                new MessageProperties(jobId.ToString(), string.Empty, RetryCount: 3)
+                {
+                    CustomProperties = new Dictionary<string, string> { ["tenant"] = "contoso" }
+                });
+
+            await jobMessageHandlingStrategy.HandleMessage(receivedMessage, serviceProvider, CancellationToken.None);
+
+            Assert.NotNull(capturingJobHandler.ReceivedContext);
+            Assert.Equal(new JobId(jobId), capturingJobHandler.ReceivedContext!.JobId);
+            Assert.Equal("contoso", capturingJobHandler.ReceivedContext.Properties.CustomProperties["tenant"]);
+            Assert.Equal(3, capturingJobHandler.ReceivedContext.Properties.RetryCount);
+        }
+
+        [Fact]
         public async Task PassesRetryCountFromPropertiesToStartedUpdateJobState()
         {
             var fakeMessageSender = new FakeMessageSender();

@@ -34,6 +34,8 @@ public class ProcessReportJobHandler : JobHandler<ProcessReportJob>
 }
 ```
 
+The context also exposes `ctx.JobId` (the id `QueueJob` returned, unchanged across retries) and `ctx.Properties` (the transport-level `MessageProperties`, including the `CustomProperties` passed to `QueueJob`).
+
 ### Register and submit
 
 ```csharp
@@ -47,7 +49,7 @@ builder.AddFlowly(configure => configure
 ```csharp
 public class ReportController(IJobMessageSender jobSender)
 {
-    public Task<Guid> StartReport(DateOnly period, CancellationToken ct)
+    public Task<JobId> StartReport(DateOnly period, CancellationToken ct)
         => jobSender.QueueJob(new ProcessReportJob(Guid.NewGuid(), period), ct);
 }
 ```

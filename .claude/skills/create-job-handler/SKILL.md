@@ -145,6 +145,8 @@ Rules:
 - Use primary constructor when injecting dependencies.
 - `IJobMessageContext<T>` provides:
   - `messageContext.Message` — the job message payload
+  - `messageContext.JobId` — the `JobId` (`Flowly.Jobs.Model`) that `QueueJob` returned to the sender, unchanged across retries
+  - `messageContext.Properties` — the transport-level `MessageProperties`, e.g. `messageContext.Properties.RetryCount` and the (unauthenticated) `messageContext.Properties.CustomProperties` passed to `QueueJob`
   - `messageContext.SaveState(object state)` — persist arbitrary JSON state visible in the Dashboard
   - `messageContext.CancellationToken`
 - Apply `[RetryPolicy(maxRetries: 3, delaySeconds: 60)]` on the class to retry on failure.

@@ -331,7 +331,7 @@ internal class ProcessJobHandler(ILogger<ProcessJobHandler> logger) : JobHandler
 }
 ```
 
-`SaveState` persists arbitrary JSON alongside the job record so progress (or any intermediate result) survives restarts and is visible to external observers.
+`SaveState` persists arbitrary JSON alongside the job record so progress (or any intermediate result) survives restarts and is visible to external observers. The context also exposes `messageContext.JobId`, the id that `QueueJob` returned to the sender, and `messageContext.Properties`, the transport-level message properties including any `customProperties` passed to `QueueJob`.
 
 Update `Receiver/FlowlyConfiguration.cs` to register the job handler alongside the existing message handler:
 

@@ -168,10 +168,14 @@ public class MyJobHandler : JobHandler<MyJobMessage>
 {
     public override async Task Handle(IJobMessageContext<MyJobMessage> ctx)
     {
-        await ctx.SaveState(new { Progress = 50 }); // persist custom JSON state
+        var jobId = ctx.JobId;                                  // the JobId QueueJob returned; same across retries
+        var customProperties = ctx.Properties.CustomProperties; // set through QueueJob's customProperties
+        await ctx.SaveState(new { Progress = 50 });             // persist custom JSON state
     }
 }
 ```
+
+`IJobMessageContext<T>` has `Message`, `JobId`, `Properties` (`MessageProperties`), `CancellationToken` and `SaveState`. `JobId` and `Properties` are default interface members, so implementations outside Flowly that do not declare them keep compiling: `Properties` defaults to `MessageProperties.Empty`, `JobId` throws `NotSupportedException` (an empty or random id would be silently wrong). `JobMessageContext<T>`, the context Flowly passes to handlers, implements both with the real values.
 
 Register: `.AddJobHandler<MyJobMessage, MyJobHandler>()`
 
@@ -305,7 +309,7 @@ Every sender (`Send`, `Record`, `RaiseEvent`, `Call`, `QueueJob`) takes an optio
 
 #### Custom message properties
 
-Application-defined string key/value pairs that travel with a message, set through the `customProperties` parameter of `IMessageSender.Send`, `IMessageRecorder.Record`, `IEventSender.RaiseEvent`, `IMessageCaller.Call` and `IJobMessageSender.QueueJob`, and read on the receiving side from `MessageProperties.CustomProperties` (an `init` property of the record, defaulting to `CustomMessageProperties.Empty`, never `null`; the positional constructor is unchanged). Design decided with the maintainer: optional trailing parameter (not an ambient scope), strings only, receiver reads it on `MessageProperties` (so `IReceivedMessage.Properties`, the handler contexts and `HandlerStepContext.Properties` all see it). Handler contexts expose it as `Properties`: `IMessageContext<T>` (also call and job handlers; `JobMessageContext`), `IEventContext<T>`, and, as a list parallel to `Messages`, `IBatchMessageContext<T>` and `IMessageStreamContext<T>` (built from `receivedMessage.Properties` in `StandardMessageHandlingStrategy`, `CallMessageHandlingStrategy`, `JobMessageHandlingStrategy`, `EventHandlerBackgroundService`, `BatchProcessingBackgroundService` and `StreamPartitionRunner`).
+Application-defined string key/value pairs that travel with a message, set through the `customProperties` parameter of `IMessageSender.Send`, `IMessageRecorder.Record`, `IEventSender.RaiseEvent`, `IMessageCaller.Call` and `IJobMessageSender.QueueJob`, and read on the receiving side from `MessageProperties.CustomProperties` (an `init` property of the record, defaulting to `CustomMessageProperties.Empty`, never `null`; the positional constructor is unchanged). Design decided with the maintainer: optional trailing parameter (not an ambient scope), strings only, receiver reads it on `MessageProperties` (so `IReceivedMessage.Properties`, the handler contexts and `HandlerStepContext.Properties` all see it). Handler contexts expose it as `Properties`: `IMessageContext<T>` (message and call handlers), `IJobMessageContext<T>` (job handlers), `IEventContext<T>`, and, as a list parallel to `Messages`, `IBatchMessageContext<T>` and `IMessageStreamContext<T>` (built from `receivedMessage.Properties` in `StandardMessageHandlingStrategy`, `CallMessageHandlingStrategy`, `JobMessageHandlingStrategy`, `EventHandlerBackgroundService`, `BatchProcessingBackgroundService` and `StreamPartitionRunner`).
 
 - **Rules live in `Flowly.Transport.CustomMessageProperties`** (public, because `Flowly.AzureServiceBus` has no `InternalsVisibleTo`): `IsReserved(key)`, `Validate(properties, paramName)` and `Read(nativeProperties)`. Reserved: the `flowly-` prefix (`FlowlyMessageProperties.ReservedPrefix`, case-insensitive), `traceparent` and `tracestate`. The submitters (`MessageSubmitter`, `EventSubmitter`, `CallSubmitter`, `JobSubmitter`) call `Validate` first, before the send steps run and before anything is sent; a reserved or empty key or a `null` value throws `ArgumentException` naming the `customProperties` parameter.
 - **Sending**: each transport's `IMessageBusSender` writes `MessageProperties.CustomProperties` as RabbitMQ headers (`RabbitMqMessageBusSender`, `RabbitMqEventPublisher`), Service Bus `ApplicationProperties` (`MessageBusSender.CommonSend`), Event Hubs `EventData.Properties` (`EventHubsStreamSender`) or the InMemory envelope `ApplicationProperties` (`InMemoryMessageBusSender.BuildEnvelope`). InMemory's own keys are `flowly-` prefixed (`InMemoryConstants.CorrelationIdKey`, `SessionIdKey`, `ReplyToKey`) so a custom key cannot collide with them.

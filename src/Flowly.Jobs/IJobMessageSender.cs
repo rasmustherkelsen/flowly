@@ -12,14 +12,15 @@ public interface IJobMessageSender
     /// <summary>
     ///     Enqueues a job message of type <typeparamref name="TMessage" /> and returns the <see cref="JobId" /> assigned
     ///     to the new job instance. The job is created in the <c>Created</c> state in the tracking database and
-    ///     transitions to <c>Started</c> when the <see cref="JobHandler{TMessage}" /> picks it up.
+    ///     transitions to <c>Started</c> when the <see cref="JobHandler{TMessage}" /> picks it up. The handler reads the same
+    ///     identifier from <see cref="IJobMessageContext{T}.JobId" />.
     /// </summary>
     /// <param name="message">The job message to enqueue. Must implement <see cref="IJobMessage" />.</param>
     /// <param name="cancellationToken">A cancellation token that can be used to cancel the send operation.</param>
     /// <param name="customProperties">
     ///     Optional application-defined string key/value pairs delivered with the job message and readable by the handler in
-    ///     <see cref="MessageProperties.CustomProperties" />. Keys starting with <c>flowly-</c> and the keys
-    ///     <c>traceparent</c> and <c>tracestate</c> are reserved. The values are not authenticated.
+    ///     the <see cref="MessageProperties.CustomProperties" /> of <see cref="IJobMessageContext{T}.Properties" />. Keys starting
+    ///     with <c>flowly-</c> and the keys <c>traceparent</c> and <c>tracestate</c> are reserved. The values are not authenticated.
     /// </param>
     /// <typeparam name="TMessage">The job message type. Must implement <see cref="IJobMessage" />.</typeparam>
     /// <returns>
