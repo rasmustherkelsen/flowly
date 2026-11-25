@@ -54,6 +54,10 @@ public class ReportController(IJobMessageSender jobSender)
 }
 ```
 
+## Hung jobs
+
+Flowly sends an alive signal every 30 seconds while a job handler runs. A `Started` job with no sign of life for 30 minutes (neither a start nor an alive signal) is marked `Failed` with the fault reason `Hung job`; a job whose alive signals arrive is never failed, however long it runs. A job waiting for a delayed `[RetryPolicy]` retry is reported alive until the time the retry is scheduled for, so the delay may exceed 30 minutes. A job that was marked as hung but starts again or completes after all is corrected. Keep the clocks of the job and tracking services synchronized.
+
 ## Recurring Jobs
 
 ```csharp

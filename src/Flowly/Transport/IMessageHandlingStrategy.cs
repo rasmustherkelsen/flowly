@@ -26,6 +26,22 @@ public interface IMessageHandlingStrategy<TMessage> where TMessage : class
     Task HandleMessage(IReceivedMessage<TMessage> receivedMessage, IServiceProvider serviceProvider, CancellationToken cancellationToken);
 
     /// <summary>
+    ///     Called by the background service after a failed message has been re-published for a retry, before the original
+    ///     message is completed. It is not called when the message succeeds, is rejected or has exhausted its retries.
+    ///     Implementations can use it to record that the message is waiting (job handlers report the job alive until the
+    ///     scheduled time, so that it is not taken for hung while it waits). The retry is already on its way: an exception
+    ///     from this method is logged and otherwise ignored, because failing here would deliver the message twice. The
+    ///     default implementation does nothing.
+    /// </summary>
+    /// <param name="receivedMessage">The message that failed and is going to be retried.</param>
+    /// <param name="scheduledTime">The time at which the retry is scheduled to become available on the queue.</param>
+    /// <param name="serviceProvider">A scoped <see cref="IServiceProvider" /> for this message's processing scope.</param>
+    /// <param name="cancellationToken">A cancellation token that can be used to abort the operation.</param>
+    /// <returns>A <see cref="Task" /> that completes when the strategy has reacted to the scheduled retry.</returns>
+    Task OnRetryScheduled(IReceivedMessage<TMessage> receivedMessage, DateTimeOffset scheduledTime, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+        => Task.CompletedTask;
+
+    /// <summary>
     ///     Called by the background service after all retry attempts have been exhausted, or immediately when the failure
     ///     is non-retryable (a <see cref="MessageRejectedException" /> or an exception type registered with
     ///     <see cref="FlowlyOptions.NonRetryable{TException}" />). Implementations should perform

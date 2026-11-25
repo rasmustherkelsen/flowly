@@ -1369,7 +1369,15 @@ Created → Started → Completed
                  → Failed
 ```
 
-During retries the job remains in `Started`. The `RetryAttempt` field on the job record increments with each attempt. A heartbeat signal is sent every 30 seconds while the handler runs; jobs with no heartbeat for >30 minutes are automatically marked `Failed`.
+During retries the job remains in `Started`. The `RetryAttempt` field on the job record increments with each attempt.
+
+**Hung jobs.** While a handler runs, Flowly sends an alive signal every 30 seconds. Once a minute the service with job state tracking looks for `Started` jobs that have shown no sign of life for 30 minutes and marks them `Failed` with the fault reason `Hung job`:
+
+- A sign of life is the start of the current attempt or an alive signal, whichever is later. A job may run for as long as it needs: it is never failed while its alive signals arrive.
+- A failed attempt that waits for a delayed retry is reported alive until the time the retry is scheduled for, so a `[RetryPolicy]` delay may be longer than 30 minutes. The 30 minutes count from the scheduled time, and the retry must be picked up within them.
+- `Created` jobs and recurring jobs are not checked.
+
+Marking a job as hung only changes its record. It does not stop a handler that is still running, and the record corrects itself when the job starts again or completes. Until then a working job can be shown as `Failed` when its alive signals did not reach the database for 30 minutes: the job service could not reach the broker, the retry waited longer than that in a backlog, or the job state tracking service was down and checks for hung jobs before it has worked through the waiting messages. An alive signal alone does not turn a `Failed` job back into `Started`. The timestamps come from the machines that run the handlers and are compared with the clock of the tracking service, so keep the clocks synchronized.
 
 ### Enable job state persistence
 

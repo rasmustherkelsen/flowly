@@ -431,9 +431,11 @@ Apply `[RetryPolicy(maxRetries, delaySeconds)]` to any `MessageHandler<T>`, `Job
 - The original message is explicitly completed (ACKed)
 - On final failure (retries exhausted): normal handlers dead-letter the message; job handlers send `JobFailed` and complete the message
 
-**Job retry state:** The `Job` DB row stays in `Started` during retries. The `RetryAttempt` column is updated on each attempt. On exhaustion, the job transitions to `Failed`.
+**Job retry state:** The `Job` DB row stays in `Started` during retries. The `RetryAttempt` column is updated on each attempt. On exhaustion, the job transitions to `Failed`. While a job waits for its retry it is reported alive until the scheduled time (see "Hung job detection").
 
-Retry logic lives in the Flowly core layer (`ServiceBusMessageHandlerBackgroundServiceBase`) and is transport-agnostic. The transport is responsible for honoring `ScheduledEnqueueTime` on send (ASB: `ServiceBusMessage.ScheduledEnqueueTime`).
+**Retry hook:** after republishing, `MessageProcessingBackgroundService` calls `IMessageHandlingStrategy<T>.OnRetryScheduled(receivedMessage, scheduledTime, ...)`, a default interface method that does nothing unless the strategy implements it (only `JobMessageHandlingStrategy` does). It is not called on success, rejection or exhausted retries. An exception from it is logged and ignored, because the retry is already published and failing would deliver the message twice.
+
+Retry logic lives in the Flowly core layer (`MessageProcessingBackgroundService`) and is transport-agnostic. The transport is responsible for honoring `ScheduledEnqueueTime` on send (ASB: `ServiceBusMessage.ScheduledEnqueueTime`).
 
 ### Handler Steps and Send Steps
 
@@ -552,7 +554,7 @@ builder.AddSqlServerJobStateTracking("JobsDb", configure: options =>
 });
 ```
 
-When `DeleteCompletedJobsAfter` or `DeleteFailedJobsAfter` is set, the `RemoveOldJobsRecurringJob` maintenance job will delete jobs based on their `Completed` timestamp. If not set, jobs are kept indefinitely.
+When `DeleteCompletedJobsAfter` or `DeleteFailedJobsAfter` is set, the job maintenance background service deletes jobs based on their `Completed` timestamp. If not set, jobs are kept indefinitely.
 
 **For read-only API services** that need to query job state but do not process jobs, use the lightweight client:
 
@@ -579,7 +581,7 @@ var recurring = await jobTrackingService.GetRecurringJobs(ct); // recurring jobs
 | Table | Purpose |
 |---|---|
 | `Job` | Core job record (state, timestamps, fault reason, retry attempt, CRON info) |
-| `JobAliveStatus` | Heartbeat for hung-job detection |
+| `JobAliveStatus` | Last alive timestamp of a job, used for hung job detection |
 | `CustomJobState` | Arbitrary JSON progress data |
 | `JobType` | Lookup table for job type names |
 
@@ -587,9 +589,17 @@ var recurring = await jobTrackingService.GetRecurringJobs(ct); // recurring jobs
 
 **`Job.RetryAttempt`:** Updated to the current retry count when `UpdateJobState(Started)` is processed.
 
-**Maintenance (auto-registered recurring jobs):**
-- `RemoveOldJobsRecurringJob` — purges completed/failed jobs per `JobStateTrackingOptions` (based on `Completed` timestamp)
-- `FailHungJobsRecurringJob` — marks jobs as failed if no heartbeat for >30 min
+**Maintenance:** `JobMaintenanceBackgroundService`, a hosted service registered by job state tracking (not a recurring job, no queue of its own), runs every minute and
+- fails hung jobs (see below),
+- deletes completed and failed jobs per `JobStateTrackingOptions` (based on `Completed` timestamp).
+
+**Hung job detection:** `JobStateRepository.FailHungJobs` fails a `Started`, non-recurring job (fault reason `Hung job`) when the later of `Job.Started` and `JobAliveStatus.LastAliveTimestamp` is more than 30 minutes old (`JobMaintenanceBackgroundService.HungJobThreshold`), in one `ExecuteUpdateAsync`. `Created` jobs are never touched, and a job without a `JobAliveStatus` row is judged by `Started` alone.
+- *Alive signal:* `JobMessageHandlingStrategy` sends `FlowlysysJobIsAliveMessage` every 30 seconds while the handler runs (first one after 30 seconds). A send failure is logged and the next signal is sent as usual; it neither ends the signal nor fails the job.
+- *Delayed retry:* a job waiting for a `[RetryPolicy]` delay is `Started` and runs nowhere, so `OnRetryScheduled` sends one alive message stamped with the scheduled time of the retry. A future alive timestamp keeps the job from being failed until 30 minutes after that time.
+- *Ordering:* alive messages can arrive in any order and even before the message that creates the job row, so `JobAliveStatusRepository` inserts a missing row and only ever moves `LastAliveTimestamp` forward.
+- *Self-correction:* `Failed` by hung job detection only changes the record. A later `Started` or `Completed` update overwrites it (`Completed` clears the fault reason); an alive message does not.
+- *Remaining window:* a working job is shown as `Failed` until it starts again or completes when its alive signals did not reach the database for 30 minutes: the broker was unreachable for the job service, a retry waited more than 30 minutes in a backlog after its scheduled time, or the tracking service was down that long and its first maintenance run (one minute after start) came before it had processed the waiting messages.
+- *Clocks:* timestamps are stamped by the machines that run the handlers and compared with the clock of the tracking service, so clocks must be synchronized to well within 30 minutes. A handler clock that runs ahead delays the detection by the difference.
 
 ---
 

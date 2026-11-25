@@ -149,7 +149,8 @@ Rules:
   - `messageContext.Properties` — the transport-level `MessageProperties`, e.g. `messageContext.Properties.RetryCount` and the (unauthenticated) `messageContext.Properties.CustomProperties` passed to `QueueJob`
   - `messageContext.SaveState(object state)` — persist arbitrary JSON state visible in the Dashboard
   - `messageContext.CancellationToken`
-- Apply `[RetryPolicy(maxRetries: 3, delaySeconds: 60)]` on the class to retry on failure.
+- Apply `[RetryPolicy(maxRetries: 3, delaySeconds: 60)]` on the class to retry on failure. The delay may be long: a job waiting for its retry is not considered hung.
+- A handler may run as long as it needs. Flowly sends an alive signal every 30 seconds while it runs; only a started job with no sign of life for 30 minutes is marked `Failed` (fault reason `Hung job`).
 - Apply `[MaxConcurrentCalls(n)]` to allow parallel processing.
 - **Job handlers do NOT support dead letter tracking** — the job DB record is the failure artifact. Do not chain `.WithDeadLetterTracking()` on the registration.
 
