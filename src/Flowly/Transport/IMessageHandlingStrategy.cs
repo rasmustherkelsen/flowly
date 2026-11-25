@@ -26,14 +26,15 @@ public interface IMessageHandlingStrategy<TMessage> where TMessage : class
     Task HandleMessage(IReceivedMessage<TMessage> receivedMessage, IServiceProvider serviceProvider, CancellationToken cancellationToken);
 
     /// <summary>
-    ///     Called by the background service after a failed message has been re-published for a retry, before the original
-    ///     message is completed. It is not called when the message succeeds, is rejected or has exhausted its retries.
+    ///     Called by the background service after a failed message has been re-published for a retry and the original message
+    ///     has been completed, so a slow implementation cannot cause the original to be delivered again. It is not called when
+    ///     the message succeeds, is rejected or has exhausted its retries, and a process that ends in between never calls it.
     ///     Implementations can use it to record that the message is waiting (job handlers report the job alive until the
-    ///     scheduled time, so that it is not taken for hung while it waits). The retry is already on its way: an exception
-    ///     from this method is logged and otherwise ignored, because failing here would deliver the message twice. The
-    ///     default implementation does nothing.
+    ///     scheduled time, so that it is not taken for hung while it waits). An exception from this method, including a
+    ///     cancellation, is logged and otherwise ignored, because the delivery has already been handled. Do not complete or
+    ///     dead-letter the message here. The default implementation does nothing.
     /// </summary>
-    /// <param name="receivedMessage">The message that failed and is going to be retried.</param>
+    /// <param name="receivedMessage">The message that failed, has been completed and is going to be retried.</param>
     /// <param name="scheduledTime">The time at which the retry is scheduled to become available on the queue.</param>
     /// <param name="serviceProvider">A scoped <see cref="IServiceProvider" /> for this message's processing scope.</param>
     /// <param name="cancellationToken">A cancellation token that can be used to abort the operation.</param>

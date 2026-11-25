@@ -108,12 +108,13 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
         if (currentRetry < handlerSettings.MaxRetries)
         {
             var scheduledTime = await RepublishForRetry(receivedMessage, currentRetry + 1, cancellationToken);
-            await NotifyRetryScheduled(receivedMessage, scheduledTime, scope.ServiceProvider, cancellationToken);
             handlerInstrumentation.RecordRetried(handlerSettings.HandlerName, handlerSettings.QueueName);
             _logger.LogWarning("{HandlerName} message handling failed, retrying (attempt {Next}/{Max})",
                 handlerSettings.HandlerName, currentRetry + 1, handlerSettings.MaxRetries);
             if (!handlerSettings.ReadAndDelete)
                 await receivedMessage.Complete(cancellationToken);
+
+            await NotifyRetryScheduled(receivedMessage, scheduledTime, scope.ServiceProvider, cancellationToken);
             return;
         }
 
