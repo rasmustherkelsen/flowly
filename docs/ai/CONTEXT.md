@@ -506,7 +506,7 @@ Flowly emits nothing unless `FlowlyOptions.EnableTelemetry` is `true`.
 
 ### Custom OpenTelemetry Tags on Message Spans
 
-Implement `IOpenTelemetryTagsProvider` on a message contract to attach business-level tags to the Flowly OTel spans for that message. Flowly calls `GetOpenTelemetryTags()` and sets each key-value pair on the active `Activity` — both on the producer (`flowly.send` / `flowly.event.raise`) and consumer (`flowly.handle`) span.
+Implement `IOpenTelemetryTagsProvider` on a message contract to attach business-level tags to the Flowly OTel spans for that message. Flowly calls `GetOpenTelemetryTags()` and sets each key-value pair on the active `Activity` — both on the producer (`flowly.send` / `flowly.event.raise` / `flowly.call`) and consumer (`flowly.handle` / `flowly.event.handle`) span.
 
 ```csharp
 public record SubmitOrderMessage(string OrderId, string CustomerId) : IOpenTelemetryTagsProvider
@@ -521,7 +521,9 @@ public record SubmitOrderMessage(string OrderId, string CustomerId) : IOpenTelem
 
 Tags appear in Jaeger (and any OTel backend) and can be used as search filters. High-cardinality values like IDs are suitable for trace tags but **not** for metrics labels (would explode cardinality).
 
-This is opt-in and transport-agnostic. Supported on `MessageHandler<T>`, `EventHandlerBase<TEvent>`, `IMessageSender`, and `IEventSender`. Not applied to `BatchMessageHandler<T>` (ambiguous cardinality across a batch) or job handlers (user can call `Activity.Current?.SetTag()` inside `ExecuteJob`).
+This is opt-in and transport-agnostic. Applied on the sending side by every sender (`IMessageSender`, `IMessageRecorder`, `IEventSender`, `IMessageCaller` and `IJobMessageSender.QueueJob`) and on the receiving side for `MessageHandler<T>`, `JobHandler<T>`, `CallHandler<T, TReturn>` (the response message's tags go on the `flowly.call.reply` span) and `EventHandlerBase<TEvent>`. Not applied on the receiving side to `BatchMessageHandler<T>` and `MessageStreamHandler<T>` (ambiguous cardinality across a batch); `RecurringJobHandler` has no message contract.
+
+`JobSubmitter` uses the same `ISubmitterInstrumentation` as `MessageSubmitter`: the `flowly.send {queueName}` span (message id = `JobId`) and the `flowly.message.submitter.*` metrics cover sending the job message only. The internal `FlowlysysCreateJobStateMessage` is sent before that span starts and gets its own `flowly.send` span through `IMessageSender`, so it is a sibling under the caller's activity and never carries the job's custom tags; a failure to send it is not counted as a failed job send. The transports stamp `Activity.Current` on the job message, so the job handler's `flowly.handle` span is a child of that span.
 
 ---
 

@@ -4,6 +4,7 @@ using Flowly.MessageInfrastructure;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.MessageInfrastructure.Senders;
 using Flowly.MessageInfrastructure.SendSteps;
+using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -57,6 +58,21 @@ public class SubmitterRegistrationExtensionsTests
         }
 
         [Fact]
+        public async Task RegisteredJobSubmitterUsesSubmitterInstrumentationFromTheContainer()
+        {
+            var builder = CreateBuilder(new FakeMessageBusClient());
+            builder.Services.AddSingleton<IMessageSender>(new FakeMessageSender());
+            builder.Services.AddSingleton<ISendStepRunner>(SendStepRunner.None);
+
+            builder.AddJobSubmitter<SomeJobMessage>();
+
+            using var serviceProvider = builder.Services.BuildServiceProvider();
+            await serviceProvider.GetRequiredService<IJobSubmitter<SomeJobMessage>>().SubmitJob(new SomeJobMessage());
+            var fakeSubmitterInstrumentation = (FakeSubmitterInstrumentation)serviceProvider.GetRequiredService<ISubmitterInstrumentation>();
+            Assert.Equal("some-job", Assert.Single(fakeSubmitterInstrumentation.Started).QueueName);
+        }
+
+        [Fact]
         public void WithStreamOnlyProvider_ThrowsDescriptiveError()
         {
             var builder = CreateBuilder(new FakeStreamOnlyClient());
@@ -74,6 +90,7 @@ public class SubmitterRegistrationExtensionsTests
         var registry = new MessageBusClientRegistry();
         registry.Register("primary", client, null);
         services.AddSingleton<IMessageBusClientRegistry>(registry);
+        services.AddSingleton<ISubmitterInstrumentation>(new FakeSubmitterInstrumentation());
 
         return new StubFlowlyBuilder(services);
     }

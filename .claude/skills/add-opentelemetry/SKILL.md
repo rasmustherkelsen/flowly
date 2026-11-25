@@ -240,6 +240,7 @@ Run the project(s) and confirm Flowly's instrumentation is active:
 
 - Meter name `"Flowly"` — metrics like `flowly.message.handler.received`, `flowly.message.handler.duration`, `flowly.event.handler.*`, `flowly.deadletter.pending`, `flowly.deadletter.requeued`, `flowly.deadletter.discarded`, `flowly.job.failed`/`flowly.job.running`, and for message stream handlers `flowly.message.stream.partition.state` (gauge, `0` running / `1` waiting / `2` halted per owned partition) and `flowly.message.stream.partition.transitions`, and on RabbitMQ partitioned streams `flowly.message.stream.partition.dropped` (counter of messages dropped while a partition has no processing loop) and `flowly.message.stream.partition.stand_downs` (counter of cool-downs an instance took after repeated failed recreations) (full list in the root `README.md` OpenTelemetry section)
 - Spans named `flowly.handle {queueName}` with kind `Consumer`, carrying `handler`, `messaging.system`, `messaging.destination.name` attributes
+- Spans named `flowly.send {queueName}` with kind `Producer` for sent messages and for jobs queued with `IJobMessageSender.QueueJob`; the matching `flowly.handle` span is a child of it
 - Dead letter management spans: `flowly.deadletter.requeue {queueName}` and `flowly.deadletter.discard {queueName}` (kind `Internal`), each carrying an `ActivityLink` to the original message's trace when available
 
 Use whichever exporter was configured (console, OTLP collector, or Aspire dashboard) to confirm data is flowing after sending or handling a message.
@@ -261,7 +262,7 @@ public record SubmitOrderMessage(string OrderId, string CustomerId) : IOpenTelem
 }
 ```
 
-Flowly sets these tags on both the producer (`flowly.send`) and consumer (`flowly.handle`) span automatically. No extra wiring needed — just implement the interface on the message contract. Tags appear in Jaeger and are searchable via the tag filter.
+Flowly sets these tags on both the producer (`flowly.send`) and consumer (`flowly.handle`) span automatically, for job messages too (batch and stream handlers get no custom tags on the consumer span). No extra wiring needed — just implement the interface on the message contract. Tags appear in Jaeger and are searchable via the tag filter.
 
 ## Final step — Verify the build
 

@@ -54,6 +54,10 @@ public class ReportController(IJobMessageSender jobSender)
 }
 ```
 
+### Tracing
+
+With telemetry enabled, `QueueJob` starts a `flowly.send {queueName}` producer span for the job message (`messaging.message.id` is the `JobId`) and records the `flowly.message.submitter.*` metrics. The job handler's `flowly.handle {queueName}` span is its child. A job message that implements `IOpenTelemetryTagsProvider` gets its custom tags on both spans.
+
 ## Recurring Jobs
 
 ```csharp

@@ -2,7 +2,7 @@ using Flowly.Transport;
 
 namespace Flowly.Jobs.Tests.Fakes;
 
-internal class FakeMessageBusClient : IMessageBusClient
+internal class FakeMessageBusClient(IMessageBusSender? messageBusSender = null) : IMessageBusClient
 {
     private readonly Dictionary<string, FakeMessageBusSender> _senders = [];
 
@@ -12,6 +12,9 @@ internal class FakeMessageBusClient : IMessageBusClient
 
     public Task<IMessageBusSender> CreateMessageBusSender(string queueName)
     {
+        if (messageBusSender != null)
+            return Task.FromResult(messageBusSender);
+
         var sender = new FakeMessageBusSender();
         _senders[queueName] = sender;
         return Task.FromResult<IMessageBusSender>(sender);

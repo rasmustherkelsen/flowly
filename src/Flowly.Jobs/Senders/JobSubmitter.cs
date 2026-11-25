@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.MessageInfrastructure.SendSteps;
+using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
 
 namespace Flowly.Jobs.Senders;
@@ -11,6 +13,7 @@ internal class JobSubmitter<TMessage>(
     string queueName,
     string providerName,
     IMessageSender messageSender,
+    ISubmitterInstrumentation submitterInstrumentation,
     ISendStepRunner sendStepRunner) : IJobSubmitter<TMessage> where TMessage : IJobMessage
 {
     public async Task<JobId> SubmitJob(TMessage message, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? customProperties = null)
@@ -33,12 +36,29 @@ internal class JobSubmitter<TMessage>(
 
         await messageSender.Send(createJobState, cancellationToken);
 
-        var client = clientRegistry.GetClient(providerName);
-        var messageBusSender = await client.CreateMessageBusSender(queueName);
-
-        await messageBusSender.SendMessage(message, new MessageProperties(jobId.InnerId.ToString(), string.Empty) { CustomProperties = customProperties ?? CustomMessageProperties.Empty },
-            cancellationToken);
+        await SendJobMessage(message, jobId.InnerId.ToString(), cancellationToken, customProperties);
 
         return jobId;
+    }
+
+    private async Task SendJobMessage(TMessage message, string messageId, CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? customProperties)
+    {
+        var sw = Stopwatch.StartNew();
+        var client = clientRegistry.GetClient(providerName);
+        using var activity = submitterInstrumentation.StartSending(queueName, client.MessagingSystem, messageId);
+        activity.ApplyTagsFrom(message);
+
+        try
+        {
+            var messageBusSender = await client.CreateMessageBusSender(queueName);
+            await messageBusSender.SendMessage(message, new MessageProperties(messageId, string.Empty) { CustomProperties = customProperties ?? CustomMessageProperties.Empty },
+                cancellationToken);
+            submitterInstrumentation.RecordSent(queueName, sw.Elapsed.TotalMilliseconds);
+        }
+        catch
+        {
+            submitterInstrumentation.RecordFailed(queueName);
+            throw;
+        }
     }
 }

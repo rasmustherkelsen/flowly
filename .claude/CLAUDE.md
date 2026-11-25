@@ -138,7 +138,7 @@ Decided designs live in `.claude/rules/message-streaming-conventions.md` (transp
 
 ### Custom OTel Tags
 
-Implement `IOpenTelemetryTagsProvider` on a message contract to attach business tags (e.g. `order.id`) to Flowly's OTel spans; `GetOpenTelemetryTags()` pairs are set on both the producer and consumer `Activity`.
+Implement `IOpenTelemetryTagsProvider` on a message contract to attach business tags (e.g. `order.id`) to Flowly's OTel spans; `GetOpenTelemetryTags()` pairs are set on both the producer and consumer `Activity` (jobs included; batch and stream handlers get none on the consumer side).
 
 ### Job State Tracking (`Flowly.Jobs/`)
 

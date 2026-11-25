@@ -37,7 +37,7 @@ All metrics use the meter name `"Flowly"`.
 | `flowly.message.handler.failed` | Counter | Messages that failed processing |
 | `flowly.message.handler.retried` | Counter | Messages scheduled for retry |
 | `flowly.message.handler.duration` | Histogram (ms) | Processing time per message |
-| `flowly.message.submitter.sent` | Counter | Messages sent by submitters |
+| `flowly.message.submitter.sent` | Counter | Messages sent by submitters, including job messages queued with `QueueJob` |
 | `flowly.message.handler.halted` | Counter | Stream handlers that halted after exhausting their in-process retries |
 | `flowly.message.stream.partition.state` | Gauge | Current state of each stream partition owned by this process: `0` running, `1` waiting for an unresolved start position, `2` halted. Tagged `handler`, `messaging.destination.name`, `consumer` and `partition` (omitted for a non-partitioned stream) |
 | `flowly.message.stream.partition.transitions` | Counter | Stream partition state changes, tagged like the state gauge plus `state=running\|waiting\|halted` (the state entered) |
@@ -53,7 +53,11 @@ Metrics carry `messaging.destination.name` and `messaging.system` attributes fol
 
 ## Traces
 
+Each message sent with `IMessageSender`, `IMessageRecorder` or `IJobMessageSender.QueueJob` creates a span named `flowly.send {queueName}` with kind `Producer` and the attributes `messaging.system`, `messaging.destination.name`, `messaging.operation.type` and `messaging.message.id`. Raising an event creates `flowly.event.raise {topicName}` and a call creates `flowly.call {queueName}`. The trace context travels with the message, so the receiver's span is a child of the sender's span (the span of a batch or stream handler links to the senders' spans instead). For a job, `messaging.message.id` is the `JobId`, the span covers sending the job message, and the internal message that creates the job record has a `flowly.send` span of its own next to it.
+
 Each message or event handled creates a span named `flowly.handle {queueName}` with kind `Consumer`. Attributes: `handler`, `messaging.system`, `messaging.destination.name`, `messaging.message.id`, `messaging.message.conversation_id`.
+
+Implement `IOpenTelemetryTagsProvider` on a message, event or job contract to add your own tags to both the producer and the consumer span.
 
 ## Documentation
 
