@@ -80,7 +80,13 @@ public class JobSubmitterTests
         {
             var fakeMessageBusClient = new FakeMessageBusClient();
             var fakeMessageBusClientRegistry = new FakeMessageBusClientRegistry(fakeMessageBusClient);
-            var jobSubmitter = new JobSubmitter<SomeJobMessage>(fakeMessageBusClientRegistry, "some-job-queue", "primary", new FakeMessageSender(), new NullSubmitterInstrumentation(), SendStepRunner.None);
+            var jobSubmitter = new JobSubmitter<SomeJobMessage>(
+                fakeMessageBusClientRegistry,
+                "some-job-queue",
+                "primary",
+                new FakeMessageSender(),
+                new NullSubmitterInstrumentation(),
+                SendStepRunner.None);
 
             await jobSubmitter.SubmitJob(new SomeJobMessage(), customProperties: new Dictionary<string, string> { ["tenant"] = "contoso" });
 
@@ -135,7 +141,7 @@ public class JobSubmitterTests
 
             await jobSubmitter.SubmitJob(new SomeJobMessage());
 
-            Assert.Equal("some-job-queue", Assert.Single(fakeSubmitterInstrumentation.Sent));
+            Assert.Equal("some-job-queue", Assert.Single(fakeSubmitterInstrumentation.Sent).QueueName);
             Assert.Empty(fakeSubmitterInstrumentation.Failed);
         }
 
@@ -154,20 +160,60 @@ public class JobSubmitterTests
         }
 
         [Fact]
-        public async Task WhenCreateJobStateMessageCannotBeSent_RecordsNothingForTheJobQueue()
+        public async Task RecordsTheDurationOfTheJobMessageSendOnly()
+        {
+            var createJobStateSentAt = 0L;
+            var fakeSubmitterInstrumentation = new FakeSubmitterInstrumentation();
+            var jobSubmitter = CreateInstrumentedSubmitter<SomeJobMessage>(
+                fakeSubmitterInstrumentation,
+                new FakeMessageBusClient(new CallbackSender(() => SpinFor(TimeSpan.FromMilliseconds(5)))),
+                new CallbackMessageSender(() =>
+                {
+                    SpinFor(TimeSpan.FromMilliseconds(50));
+                    createJobStateSentAt = Stopwatch.GetTimestamp();
+                }));
+
+            await jobSubmitter.SubmitJob(new SomeJobMessage());
+
+            Assert.InRange(Assert.Single(fakeSubmitterInstrumentation.Sent).DurationMs, 5, Stopwatch.GetElapsedTime(createJobStateSentAt).TotalMilliseconds);
+        }
+
+        [Fact]
+        public async Task WhenCreateJobStateMessageCannotBeSent_RecordsFailedAndRethrowsTheSameExceptionWithoutSendingTheJob()
+        {
+            var expected = new InvalidOperationException("boom");
+            var fakeMessageBusClient = new FakeMessageBusClient();
+            var fakeSubmitterInstrumentation = new FakeSubmitterInstrumentation();
+            var jobSubmitter = CreateInstrumentedSubmitter<SomeJobMessage>(fakeSubmitterInstrumentation, fakeMessageBusClient, new CallbackMessageSender(() => throw expected));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => jobSubmitter.SubmitJob(new SomeJobMessage()));
+
+            Assert.Same(expected, exception);
+            Assert.Equal("some-job-queue", Assert.Single(fakeSubmitterInstrumentation.Failed));
+            Assert.Empty(fakeSubmitterInstrumentation.Sent);
+            Assert.Empty(fakeMessageBusClient.CreatedSenders);
+        }
+
+        [Fact]
+        public async Task WhenTheBusSenderCannotBeCreated_RecordsFailedAndRethrowsTheSameException()
         {
             var expected = new InvalidOperationException("boom");
             var fakeSubmitterInstrumentation = new FakeSubmitterInstrumentation();
             var jobSubmitter = CreateInstrumentedSubmitter<SomeJobMessage>(
                 fakeSubmitterInstrumentation,
-                new FakeMessageBusClient(),
-                new CallbackMessageSender(() => throw expected));
+                new FakeMessageBusClient { FailureToThrowOnCreateMessageBusSender = expected });
 
             var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => jobSubmitter.SubmitJob(new SomeJobMessage()));
 
             Assert.Same(expected, exception);
-            Assert.Empty(fakeSubmitterInstrumentation.Started);
-            Assert.Empty(fakeSubmitterInstrumentation.Failed);
+            Assert.Equal("some-job-queue", Assert.Single(fakeSubmitterInstrumentation.Failed));
+            Assert.Empty(fakeSubmitterInstrumentation.Sent);
+        }
+
+        private static void SpinFor(TimeSpan duration)
+        {
+            var startedAt = Stopwatch.GetTimestamp();
+            SpinWait.SpinUntil(() => Stopwatch.GetElapsedTime(startedAt) >= duration);
         }
     }
 
@@ -245,46 +291,105 @@ public class JobSubmitterTests
         }
 
         [Fact]
-        public async Task CreateJobStateMessageIsSentOutsideTheProducerSpan()
+        public async Task CreateJobStateMessageSpanIsAChildOfTheProducerSpanWithoutItsCustomTags()
         {
             var activities = new List<Activity>();
-            Activity? currentWhileCreatingState = null;
             using var activityListener = StartListening(activities);
             using var callerActivity = StartCallerActivity();
             using var submitterInstrumentation = new SubmitterInstrumentation();
-            var jobSubmitter = CreateInstrumentedSubmitter<TaggedJobMessage>(
-                submitterInstrumentation,
-                new FakeMessageBusClient(),
-                new CallbackMessageSender(() => currentWhileCreatingState = Activity.Current));
+            var jobSubmitter = CreateSubmitterSendingJobState(submitterInstrumentation);
 
             await jobSubmitter.SubmitJob(new TaggedJobMessage("order-123"));
 
-            Assert.Same(callerActivity, currentWhileCreatingState);
-            Assert.Single(activities);
+            var (createJobStateSpan, jobSpan) = SpansOf(activities);
+            Assert.Equal(callerActivity.SpanId, jobSpan.ParentSpanId);
+            Assert.Equal(jobSpan.SpanId, createJobStateSpan.ParentSpanId);
+            Assert.Equal("order-123", jobSpan.GetTagItem("order.id"));
+            Assert.Null(createJobStateSpan.GetTagItem("order.id"));
         }
 
         [Fact]
-        public async Task CreateJobStateMessageSpanGetsNoCustomTags()
+        public async Task WithoutACallerActivity_BothSpansAreInOneTrace()
+        {
+            Activity.Current = null;
+            var activities = new List<Activity>();
+            using var activityListener = StartListening(activities);
+            using var submitterInstrumentation = new SubmitterInstrumentation();
+            var jobSubmitter = CreateSubmitterSendingJobState(submitterInstrumentation);
+
+            await jobSubmitter.SubmitJob(new TaggedJobMessage("order-123"));
+
+            var (createJobStateSpan, jobSpan) = SpansOf(activities);
+            Assert.Equal(default, jobSpan.ParentSpanId);
+            Assert.Equal(jobSpan.TraceId, createJobStateSpan.TraceId);
+            Assert.Equal(jobSpan.SpanId, createJobStateSpan.ParentSpanId);
+        }
+
+        [Fact]
+        public async Task WithAnUnrecordedCallerActivity_BothSpansAreInOneFreshTrace()
+        {
+            var activities = new List<Activity>();
+            using var activityListener = StartListening(activities);
+            using var callerActivity = new Activity("caller").Start();
+            using var submitterInstrumentation = new SubmitterInstrumentation();
+            var jobSubmitter = CreateSubmitterSendingJobState(submitterInstrumentation);
+
+            await jobSubmitter.SubmitJob(new TaggedJobMessage("order-123"));
+
+            var (createJobStateSpan, jobSpan) = SpansOf(activities);
+            Assert.NotEqual(callerActivity.TraceId, jobSpan.TraceId);
+            Assert.Equal(jobSpan.TraceId, createJobStateSpan.TraceId);
+            Assert.Equal(jobSpan.SpanId, createJobStateSpan.ParentSpanId);
+        }
+
+        [Fact]
+        public async Task WhenTheTagCodeThrows_SendsNothingMarksTheProducerSpanAsFailedAndRethrowsTheSameException()
         {
             var activities = new List<Activity>();
             using var activityListener = StartListening(activities);
             using var submitterInstrumentation = new SubmitterInstrumentation();
-            var createJobStateSubmitter = new MessageSubmitter<FlowlysysCreateJobStateMessage>(
-                new FakeMessageBusClientRegistry(new FakeMessageBusClient()),
-                "create-job-state-queue",
-                "primary",
-                submitterInstrumentation,
-                SendStepRunner.None);
-            var jobSubmitter = CreateInstrumentedSubmitter<TaggedJobMessage>(
+            var fakeMessageSender = new FakeMessageSender();
+            var fakeMessageBusClient = new FakeMessageBusClient();
+            var jobSubmitter = CreateInstrumentedSubmitter<ThrowingTagsJobMessage>(submitterInstrumentation, fakeMessageBusClient, fakeMessageSender);
+            var message = new ThrowingTagsJobMessage(new InvalidOperationException("boom"));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => jobSubmitter.SubmitJob(message));
+
+            Assert.Same(message.Exception, exception);
+            Assert.Empty(fakeMessageSender.SentMessages);
+            Assert.Empty(fakeMessageBusClient.CreatedSenders);
+            AssertFailed(Assert.Single(activities));
+        }
+
+        [Fact]
+        public async Task WhenCreateJobStateMessageCannotBeSent_MarksTheProducerSpanAsFailed()
+        {
+            var activities = new List<Activity>();
+            using var activityListener = StartListening(activities);
+            using var submitterInstrumentation = new SubmitterInstrumentation();
+            var jobSubmitter = CreateInstrumentedSubmitter<SomeJobMessage>(
                 submitterInstrumentation,
                 new FakeMessageBusClient(),
-                new SubmitterBackedMessageSender(createJobStateSubmitter));
+                new CallbackMessageSender(() => throw new InvalidOperationException("boom")));
 
-            await jobSubmitter.SubmitJob(new TaggedJobMessage("order-123"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => jobSubmitter.SubmitJob(new SomeJobMessage()));
 
-            Assert.Equal(["flowly.send create-job-state-queue", "flowly.send some-job-queue"], activities.Select(activity => activity.DisplayName));
-            Assert.Null(activities[0].GetTagItem("order.id"));
-            Assert.Equal("order-123", activities[1].GetTagItem("order.id"));
+            AssertFailed(Assert.Single(activities));
+        }
+
+        [Fact]
+        public async Task WhenTheBusSenderCannotBeCreated_MarksTheProducerSpanAsFailed()
+        {
+            var activities = new List<Activity>();
+            using var activityListener = StartListening(activities);
+            using var submitterInstrumentation = new SubmitterInstrumentation();
+            var jobSubmitter = CreateInstrumentedSubmitter<SomeJobMessage>(
+                submitterInstrumentation,
+                new FakeMessageBusClient { FailureToThrowOnCreateMessageBusSender = new InvalidOperationException("boom") });
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => jobSubmitter.SubmitJob(new SomeJobMessage()));
+
+            AssertFailed(Assert.Single(activities));
         }
 
         [Fact]
@@ -314,9 +419,7 @@ public class JobSubmitterTests
 
             await Assert.ThrowsAsync<InvalidOperationException>(() => jobSubmitter.SubmitJob(new SomeJobMessage()));
 
-            var activity = Assert.Single(activities);
-            Assert.Equal(ActivityStatusCode.Error, activity.Status);
-            Assert.Equal("failed", activity.GetTagItem("outcome"));
+            AssertFailed(Assert.Single(activities));
         }
 
         [Fact]
@@ -371,6 +474,30 @@ public class JobSubmitterTests
             Assert.NotEqual(Guid.Empty, jobId.InnerId);
             Assert.Same(callerActivity, currentWhileSending);
             Assert.Null(callerActivity.GetTagItem("order.id"));
+        }
+
+        private static JobSubmitter<TaggedJobMessage> CreateSubmitterSendingJobState(SubmitterInstrumentation submitterInstrumentation)
+            => CreateInstrumentedSubmitter<TaggedJobMessage>(
+                submitterInstrumentation,
+                new FakeMessageBusClient(),
+                new SubmitterBackedMessageSender(new MessageSubmitter<FlowlysysCreateJobStateMessage>(
+                    new FakeMessageBusClientRegistry(new FakeMessageBusClient()),
+                    "create-job-state-queue",
+                    "primary",
+                    submitterInstrumentation,
+                    SendStepRunner.None)));
+
+        private static (Activity CreateJobStateSpan, Activity JobSpan) SpansOf(List<Activity> activities)
+        {
+            Assert.Equal(["flowly.send create-job-state-queue", "flowly.send some-job-queue"], activities.Select(activity => activity.DisplayName));
+
+            return (activities[0], activities[1]);
+        }
+
+        private static void AssertFailed(Activity activity)
+        {
+            Assert.Equal(ActivityStatusCode.Error, activity.Status);
+            Assert.Equal("failed", activity.GetTagItem("outcome"));
         }
 
         private static ActivityListener StartListening(List<Activity> stoppedActivities)
@@ -684,6 +811,14 @@ public class JobSubmitterTests
         public string JobTypeName => "TaggedJob";
 
         public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() => [new("order.id", OrderId)];
+    }
+
+    private record ThrowingTagsJobMessage(Exception Exception) : IJobMessage, IOpenTelemetryTagsProvider
+    {
+        public string Description => "some description";
+        public string JobTypeName => "ThrowingTagsJob";
+
+        public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() => throw Exception;
     }
 
     private record SomeJobMessage : IJobMessage

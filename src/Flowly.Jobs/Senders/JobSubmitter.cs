@@ -32,24 +32,18 @@ internal class JobSubmitter<TMessage>(
     private async Task<JobId> SubmitJobCore(TMessage message, CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? customProperties)
     {
         var jobId = new JobId(Guid.NewGuid());
+        var messageId = jobId.InnerId.ToString();
         var createJobState = new FlowlysysCreateJobStateMessage(jobId, message.JobTypeName, message.Description, DateTime.UtcNow);
-
-        await messageSender.Send(createJobState, cancellationToken);
-
-        await SendJobMessage(message, jobId.InnerId.ToString(), cancellationToken, customProperties);
-
-        return jobId;
-    }
-
-    private async Task SendJobMessage(TMessage message, string messageId, CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? customProperties)
-    {
-        var sw = Stopwatch.StartNew();
         var client = clientRegistry.GetClient(providerName);
         using var activity = submitterInstrumentation.StartSending(queueName, client.MessagingSystem, messageId);
-        activity.ApplyTagsFrom(message);
 
         try
         {
+            activity.ApplyTagsFrom(message);
+
+            await messageSender.Send(createJobState, cancellationToken);
+
+            var sw = Stopwatch.StartNew();
             var messageBusSender = await client.CreateMessageBusSender(queueName);
             await messageBusSender.SendMessage(message, new MessageProperties(messageId, string.Empty) { CustomProperties = customProperties ?? CustomMessageProperties.Empty },
                 cancellationToken);
@@ -60,5 +54,7 @@ internal class JobSubmitter<TMessage>(
             submitterInstrumentation.RecordFailed(queueName);
             throw;
         }
+
+        return jobId;
     }
 }

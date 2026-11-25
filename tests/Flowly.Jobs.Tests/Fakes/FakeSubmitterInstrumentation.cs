@@ -6,7 +6,7 @@ namespace Flowly.Jobs.Tests.Fakes;
 internal sealed class FakeSubmitterInstrumentation : ISubmitterInstrumentation
 {
     public List<(string QueueName, string MessagingSystem, string MessageId)> Started { get; } = [];
-    public List<string> Sent { get; } = [];
+    public List<(string QueueName, double DurationMs)> Sent { get; } = [];
     public List<string> Failed { get; } = [];
 
     public bool IsEnabled => true;
@@ -17,7 +17,7 @@ internal sealed class FakeSubmitterInstrumentation : ISubmitterInstrumentation
         return null;
     }
 
-    public void RecordSent(string queueName, double durationMs) => Sent.Add(queueName);
+    public void RecordSent(string queueName, double durationMs) => Sent.Add((queueName, durationMs));
 
     public void RecordFailed(string queueName) => Failed.Add(queueName);
 }
