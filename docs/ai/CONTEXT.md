@@ -587,7 +587,13 @@ var recurring = await jobTrackingService.GetRecurringJobs(ct); // recurring jobs
 
 **Job lifecycle states:** `Created → Started → Completed / Failed`
 
-**`Job.RetryAttempt`:** Updated to the current retry count when `UpdateJobState(Started)` is processed.
+| Recorded state | `Started` | `Completed` | `FaultReason` | `RetryAttempt` |
+|---|---|---|---|---|
+| `Started` | time of this attempt | cleared | cleared, unless the attempt started before the recorded failure | retry count of this attempt |
+| `Completed` | unchanged | time of completion | cleared | unchanged |
+| `Failed` | unchanged | time of failure | set | unchanged |
+
+Each state message changes the state as it is processed, whatever the previous state. A `Started` message that is processed after `Completed` or `Failed` therefore returns the job to `Started`. When such a message belongs to an attempt that started before the recorded failure (the messages arrived out of order), the fault reason is kept.
 
 **Maintenance:** `JobMaintenanceBackgroundService`, a hosted service registered by job state tracking (not a recurring job, no queue of its own), runs every minute and
 - fails hung jobs (see below),
@@ -597,7 +603,7 @@ var recurring = await jobTrackingService.GetRecurringJobs(ct); // recurring jobs
 - *Alive signal:* `JobMessageHandlingStrategy` sends `FlowlysysJobIsAliveMessage` every 30 seconds while the handler runs (first one after 30 seconds). A send failure is logged and the next signal is sent as usual; it neither ends the signal nor fails the job.
 - *Delayed retry:* a job waiting for a `[RetryPolicy]` delay is `Started` and runs nowhere, so `OnRetryScheduled` sends one alive message stamped with the scheduled time of the retry. A future alive timestamp keeps the job from being failed until 30 minutes after that time.
 - *Ordering:* alive messages can arrive in any order and even before the message that creates the job row, so `JobAliveStatusRepository` inserts a missing row and only ever moves `LastAliveTimestamp` forward.
-- *Self-correction:* `Failed` by hung job detection only changes the record. A later `Started` or `Completed` update overwrites it (`Completed` clears the fault reason); an alive message does not.
+- *Self-correction:* `Failed` by hung job detection only changes the record. A later `Started` or `Completed` update overwrites it and clears the fault reason (a `Started` of an attempt that began before the job was marked keeps it until the job completes); an alive message does not.
 - *Remaining window:* a working job is shown as `Failed` until it starts again or completes when its alive signals did not reach the database for 30 minutes: the broker was unreachable for the job service, a retry waited more than 30 minutes in a backlog after its scheduled time, or the tracking service was down that long and its first maintenance run (one minute after start) came before it had processed the waiting messages.
 - *Clocks:* timestamps are stamped by the machines that run the handlers and compared with the clock of the tracking service, so clocks must be synchronized to well within 30 minutes. A handler clock that runs ahead delays the detection by the difference.
 

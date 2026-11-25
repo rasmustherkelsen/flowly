@@ -9,16 +9,20 @@ namespace Flowly.Jobs;
 /// <param name="Description">The human-readable description of the job instance from <see cref="IJobMessage.Description" />.</param>
 /// <param name="CurrentState">The current lifecycle state of the job.</param>
 /// <param name="Created">The UTC time at which the job was first enqueued.</param>
-/// <param name="Started">The UTC time at which a handler first picked up the job, or <see langword="null" /> if not yet started.</param>
+/// <param name="Started">
+///     The UTC time at which the most recently recorded attempt started (each retry replaces it), or <see langword="null" />
+///     if not yet started.
+/// </param>
 /// <param name="Completed">
 ///     The UTC time at which the job reached a terminal state (<c>Completed</c> or <c>Failed</c>), or
-///     <see langword="null" /> if still in progress.
+///     <see langword="null" /> if still in progress or started again.
 /// </param>
 /// <param name="FaultReason">
-///     The exception message or error description if the job failed, or <see langword="null" /> if the job succeeded or
-///     is still running.
+///     The exception message or error description while the job is <c>Failed</c>. It is cleared when the job starts again
+///     or completes; it is kept on a <c>Started</c> job when the start was recorded after the failure it led to. Otherwise
+///     <see langword="null" />.
 /// </param>
-/// <param name="RetryAttempt">The number of retry attempts made so far, starting at <c>0</c> for the initial execution.</param>
+/// <param name="RetryAttempt">The retry attempt of the most recently recorded start, <c>0</c> for the initial execution.</param>
 public record JobInfo(
     Guid JobIdentifier,
     string JobTypeName,

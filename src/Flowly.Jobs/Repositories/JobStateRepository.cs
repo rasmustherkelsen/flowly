@@ -76,6 +76,9 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
         switch (flowlysysUpdateJobStateMessage.JobState)
         {
             case JobState.Started:
+                if (StartedAfterLastFailure(job, flowlysysUpdateJobStateMessage.TimeStamp))
+                    job.FaultReason = null;
+
                 job.Started = flowlysysUpdateJobStateMessage.TimeStamp;
                 job.Completed = null;
                 job.RetryAttempt = flowlysysUpdateJobStateMessage.RetryAttempt;
@@ -184,6 +187,8 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
                 .SetProperty(p => p.FaultReason, _ => "Hung job")
                 .SetProperty(p => p.CurrentState, _ => JobState.Failed));
     }
+
+    private static bool StartedAfterLastFailure(Job job, DateTimeOffset started) => job.Completed is null || started >= job.Completed;
 
     private async Task<Job> ResilientGetJob(JobStateDataContext context, JobId jobId)
     {
