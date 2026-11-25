@@ -62,7 +62,8 @@ public sealed class SubmitterDispatcher
     ///     <see langword="null" /> for fire-and-forget kinds.
     /// </returns>
     /// <exception cref="KeyNotFoundException">
-    ///     No submitter is registered for <paramref name="typeName" />, or only a <see cref="SubmitterKind.Stream" /> submitter.
+    ///     No message, event, call or job submitter is registered for <paramref name="typeName" />; a
+    ///     <see cref="SubmitterKind.Stream" /> submitter does not count.
     /// </exception>
     /// <exception cref="JsonException"><paramref name="payload" /> is not valid JSON or does not fit the message type.</exception>
     /// <exception cref="InvalidOperationException">
