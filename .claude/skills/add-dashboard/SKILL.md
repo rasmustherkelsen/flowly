@@ -384,7 +384,7 @@ Start the project and open the dashboard in a browser:
 The dashboard auto-detects which features are available:
 - **Jobs tab**: visible when `Flowly.Jobs.*` is registered and a DB connection is configured.
 - **Dead Letters tab**: visible when `Flowly.DeadLetters.*` is registered and a DB connection is configured.
-- **Submit panel**: visible when at least one submitter is registered in `FlowlyConfiguration`.
+- **Submit panel**: visible when at least one message, event, call or job submitter is registered in `FlowlyConfiguration`. Message stream submitters (`AddMessageRecorder<T>()`) are not offered, so a project with only those has no Submit panel.
 
 ---
 

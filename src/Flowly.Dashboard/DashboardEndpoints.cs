@@ -82,7 +82,7 @@ internal static class DashboardEndpoints
         var hasJobs = ctx.RequestServices.GetService<IJobTrackingService>() is not null;
         var hasDeadLetters = ctx.RequestServices.GetService<IDeadLetterService>() is not null;
         var manifest = ctx.RequestServices.GetService<FlowlySubmitterManifest>();
-        var hasSubmitters = manifest?.Submitters.Any(s => !s.QueueOrTopicName.StartsWith("flowlysys-")) ?? false;
+        var hasSubmitters = manifest?.Submitters.Where(SubmitterDispatcher.IsOffered).Any(s => !s.QueueOrTopicName.StartsWith("flowlysys-")) ?? false;
 
         if (options.Authentication is null)
             return Results.Ok(new { options.Title, options.PathPrefix, hasJobs, hasDeadLetters, hasSubmitters });
