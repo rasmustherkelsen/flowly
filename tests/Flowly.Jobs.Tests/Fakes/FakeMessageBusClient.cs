@@ -8,10 +8,15 @@ internal class FakeMessageBusClient(IMessageBusSender? messageBusSender = null) 
 
     public IReadOnlyCollection<string> CreatedSenders => _senders.Keys.ToList();
 
+    public Exception? FailureToThrowOnCreateMessageBusSender { get; init; }
+
     public string MessagingSystem => "fake";
 
     public Task<IMessageBusSender> CreateMessageBusSender(string queueName)
     {
+        if (FailureToThrowOnCreateMessageBusSender != null)
+            throw FailureToThrowOnCreateMessageBusSender;
+
         if (messageBusSender != null)
             return Task.FromResult(messageBusSender);
 
