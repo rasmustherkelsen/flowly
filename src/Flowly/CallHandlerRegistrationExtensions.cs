@@ -51,7 +51,9 @@ public static class CallHandlerRegistrationExtensions
     /// <summary>
     ///     Registers a call submitter for <typeparamref name="TMessage" /> so that calls can be made using
     ///     <see cref="IMessageCaller.Call{TMessage,TReturn}" />. Stands up a background listener on the per-instance
-    ///     reply queue and registers <see cref="IMessageCaller" /> in the DI container.
+    ///     reply queue of the message's call queue, one listener per reply queue also when several call messages share a
+    ///     return type, and registers <see cref="IMessageCaller" /> in the DI container. Registering the same message
+    ///     again does not start a second listener.
     ///     Requires <see cref="FlowlyOptions.InstanceName" /> to be set; throws
     ///     <see cref="InvalidOperationException" /> if it is not.
     ///     Also declares the call/request queue's topology at this process's own startup (with default queue
