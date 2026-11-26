@@ -102,6 +102,57 @@ public class CallReturnQueueBackgroundServiceTests
             Assert.Equal("corr-abc", registry.ResolvedCorrelationId);
             Assert.Same(pong, registry.ResolvedBody);
         }
+
+        [Fact]
+        public async Task WhenTheResponseCompletesAPendingCall_MarksTheResponseSpanAsSucceeded()
+        {
+            using var responseActivity = new Activity("flowly.call.response ping-reply");
+            var (service, processor, _) = Build(instrumentation: new CapturingCallerInstrumentation { ResponseActivity = responseActivity });
+
+            await service.StartAsync(CancellationToken.None);
+            await await processor.Started;
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<PongMessage>(new PongMessage("echo"), new MessageProperties("msg-1", "corr-1")));
+            await service.StopAsync(CancellationToken.None);
+
+            Assert.Equal("success", responseActivity.GetTagItem("outcome"));
+            Assert.Equal(ActivityStatusCode.Unset, responseActivity.Status);
+        }
+
+        [Fact]
+        public async Task WhenNoPendingCall_SetsNoOutcomeOnTheResponseSpan()
+        {
+            using var responseActivity = new Activity("flowly.call.response ping-reply");
+            var (service, processor, _) = Build(
+                instrumentation: new CapturingCallerInstrumentation { ResponseActivity = responseActivity },
+                pendingCallRegistry: new CapturingPendingCallRegistry(resolves: false));
+
+            await service.StartAsync(CancellationToken.None);
+            await await processor.Started;
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<PongMessage>(new PongMessage("echo"), new MessageProperties("msg-1", "orphan-corr")));
+            await service.StopAsync(CancellationToken.None);
+
+            Assert.Null(responseActivity.GetTagItem("outcome"));
+            Assert.Equal(ActivityStatusCode.Unset, responseActivity.Status);
+        }
+
+        [Fact]
+        public async Task WhenTheBodyCannotBeRead_MarksTheResponseSpanAsFailedAndRethrows()
+        {
+            using var responseActivity = new Activity("flowly.call.response ping-reply");
+            var (service, processor, _) = Build(instrumentation: new CapturingCallerInstrumentation { ResponseActivity = responseActivity });
+
+            await service.StartAsync(CancellationToken.None);
+            await await processor.Started;
+
+            var exception = await Record.ExceptionAsync(() => processor.FireProcessMessage(new ThrowingReceivedMessage<PongMessage>()));
+            await service.StopAsync(CancellationToken.None);
+
+            Assert.IsType<InvalidOperationException>(exception);
+            Assert.Equal("failed", responseActivity.GetTagItem("outcome"));
+            Assert.Equal(ActivityStatusCode.Error, responseActivity.Status);
+        }
     }
 
     private static (CallReturnQueueBackgroundService<PongMessage> service, FakeReturnQueueProcessor processor, FakeReturnQueueClient client) Build(
@@ -179,6 +230,7 @@ public class CallReturnQueueBackgroundServiceTests
     private sealed class CapturingCallerInstrumentation : ICallerInstrumentation
     {
         public List<(string ReplyQueueName, string MessagingSystem, ActivityContext ParentContext, string MessageId, string CorrelationId)> ResponseStarted { get; } = [];
+        public Activity? ResponseActivity { get; init; }
 
         public Activity? StartCalling(string callQueueName, string messagingSystem, string messageId, string correlationId) => null;
 
@@ -189,7 +241,7 @@ public class CallReturnQueueBackgroundServiceTests
         public Activity? StartReceivingResponse(string replyQueueName, string messagingSystem, ActivityContext parentContext, string messageId, string correlationId)
         {
             ResponseStarted.Add((replyQueueName, messagingSystem, parentContext, messageId, correlationId));
-            return null;
+            return ResponseActivity;
         }
     }
 

@@ -9,6 +9,14 @@ namespace Flowly.MessageInfrastructure.Telemetry;
 ///     Two implementations are registered depending on <see cref="FlowlyOptions.EnableTelemetry" />:
 ///     <c>SubmitterInstrumentation</c> (active) and <c>NullSubmitterInstrumentation</c> (no-op).
 /// </summary>
+/// <remarks>
+///     A custom implementation registered in place of the built-in one, or a decorator around it, owns the activity that
+///     <see cref="StartSending" /> returns: Flowly's senders set the <c>outcome</c> tag (<c>success</c> or <c>failed</c>) and, on
+///     failure, <see cref="ActivityStatusCode.Error" /> on exactly that activity, whatever it is, and dispose it when the send
+///     completes. <see cref="RecordSent" /> and <see cref="RecordFailed" /> are expected to record metrics only. Return
+///     <see langword="null" /> when no span is started; never return <see cref="Activity.Current" /> or another activity that the
+///     implementation did not start, because it would get the outcome and be stopped.
+/// </remarks>
 public interface ISubmitterInstrumentation
 {
     /// <summary>
@@ -24,7 +32,10 @@ public interface ISubmitterInstrumentation
     /// <param name="queueName">The target queue or topic name.</param>
     /// <param name="messagingSystem">The transport identifier (e.g. <c>"azure-service-bus"</c>).</param>
     /// <param name="messageId">The unique message identifier to attach to the span.</param>
-    /// <returns>The started <see cref="Activity" />, or <see langword="null" /> if telemetry is disabled.</returns>
+    /// <returns>
+    ///     The started <see cref="Activity" />, on which the sender sets the outcome and the error status and which it disposes when
+    ///     the send completes; or <see langword="null" /> if telemetry is disabled or no span is started.
+    /// </returns>
     Activity? StartSending(string queueName, string messagingSystem, string messageId);
 
     /// <summary>

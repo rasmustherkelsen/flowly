@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 using Flowly.DeadLetters.BackgroundServices;
 using Flowly.DeadLetters.Repositories;
@@ -54,7 +53,7 @@ internal class DeadLetterService(
 
         if (!await repository.MarkAsRequeued(messageId, requeuedBy, replacementMessageBody, cancellationToken))
         {
-            activity?.SetStatus(ActivityStatusCode.Error);
+            activity.MarkFailed();
             throw new DeadLetterStatusConflictException($"Dead letter '{messageId}' is no longer pending and cannot be requeued.");
         }
 
@@ -67,7 +66,7 @@ internal class DeadLetterService(
         }
         catch
         {
-            activity?.SetStatus(ActivityStatusCode.Error);
+            activity.MarkFailed();
             await repository.RevertRequeued(messageId, CancellationToken.None);
             throw;
         }
@@ -98,7 +97,7 @@ internal class DeadLetterService(
         }
         catch
         {
-            activity?.SetStatus(ActivityStatusCode.Error);
+            activity.MarkFailed();
             throw;
         }
     }
