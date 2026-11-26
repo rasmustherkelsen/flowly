@@ -385,7 +385,7 @@ Start the project and open the dashboard in a browser:
 The dashboard auto-detects which features are available:
 - **Jobs tab**: visible when `Flowly.Jobs.*` is registered and a DB connection is configured.
 - **Dead Letters tab**: visible when `Flowly.DeadLetters.*` is registered and a DB connection is configured.
-- **Submit panel**: visible when at least one message, event, call or job submitter is registered in `FlowlyConfiguration`. Message stream submitters (`AddMessageRecorder<T>()`) are not offered, so a project with only those has no Submit panel. A type that has both a recorder and an event, call or job submitter is offered as that kind, whatever the registration order; `AddMessageSubmitter<T>()` and `AddMessageRecorder<T>()` for the same type exclude each other and the first one wins.
+- **Submit panel**: visible when at least one message, event, call or job submitter is registered in `FlowlyConfiguration`. Message stream submitters (`AddMessageRecorder<T>()`) are not offered, so a project with only those has no Submit panel. A type that has both a recorder and an event submitter is offered as an event, whatever the registration order. Do not combine a recorder with a call or job submitter for the same type on the same provider: they use the same queue name, which is a stream, so the job never runs and the call is never answered (the Dashboard still lists the type); use different providers for the two. `AddMessageSubmitter<T>()` and `AddMessageRecorder<T>()` for the same type exclude each other and the first one wins.
 
 ---
 
