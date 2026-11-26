@@ -12,6 +12,7 @@ namespace Flowly.DeadLetters.Tests.BackgroundServices;
 
 public class DeadLetterCleanupBackgroundServiceTests
 {
+    [Collection(TelemetryTestCollection.Name)]
     public class RunCleanup
     {
         [Fact]
@@ -179,16 +180,12 @@ public class DeadLetterCleanupBackgroundServiceTests
             Assert.Contains(operationInstrumentation.DiscardStarted, started => started is ("orders", "msg-3"));
             Assert.DoesNotContain(operationInstrumentation.DiscardStarted, started => started is ("orders", "msg-2"));
         }
-    }
 
-    [Collection(TelemetryTestCollection.Name)]
-    public class SpanOutcome
-    {
         [Theory]
         [InlineData(SpanAvailability.Started)]
         [InlineData(SpanAvailability.NoListener)]
         [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
-        public async Task OfAnExpiredDeadLetter_IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability)
+        public async Task ForAnExpiredDeadLetter_SetsSuccessOnlyOnTheSpanStartedForTheDiscard(SpanAvailability spanAvailability)
         {
             using var spanScenario = new SpanScenario(spanAvailability);
             using var deadLetterOperationInstrumentation = new DeadLetterOperationInstrumentation();

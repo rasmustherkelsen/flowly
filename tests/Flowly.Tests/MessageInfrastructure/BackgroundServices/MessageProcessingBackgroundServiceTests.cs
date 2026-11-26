@@ -165,6 +165,7 @@ public class MessageProcessingBackgroundServiceTests
         }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class OnProcessMessage
     {
         [Fact]
@@ -202,8 +203,36 @@ public class MessageProcessingBackgroundServiceTests
 
             Assert.Equal(2, scopeFactory.ScopesCreated);
         }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.Started, "retry")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.NoListener, "retry")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "retry")]
+        public async Task SetsTheOutcomeOnlyOnTheSpanStartedForTheMessage(SpanAvailability spanAvailability, string outcome)
+        {
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var (messageProcessingBackgroundService, client) = BuildWithSteps(
+                [],
+                outcome == "success" ? [] : [typeof(ThrowingStep)],
+                maxRetries: outcome == "retry" ? 1 : 0,
+                instrumentation: handlerInstrumentation);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello")));
+
+            spanScenario.AssertOutcome("flowly.handle test-queue", outcome);
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+        }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class OnProcessMessageWithCorruptBody
     {
         [Fact]
@@ -256,8 +285,26 @@ public class MessageProcessingBackgroundServiceTests
 
             Assert.Null(exception);
         }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task SetsFailedOnlyOnTheSpanStartedForTheMessage(SpanAvailability spanAvailability)
+        {
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var (messageProcessingBackgroundService, client) = BuildWithSteps([], [], instrumentation: handlerInstrumentation);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new ThrowingReceivedMessage<TestMessage>());
+
+            spanScenario.AssertOutcome("flowly.handle test-queue", "failed");
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+        }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class OnProcessMessageWithNonRetryableFailure
     {
         [Fact]
@@ -345,6 +392,25 @@ public class MessageProcessingBackgroundServiceTests
             Assert.False(receivedMessage.DeadLettered);
             Assert.Equal(1, instrumentation.RetriedCount);
             Assert.Equal(0, instrumentation.FailedCount);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task SetsFailedOnlyOnTheSpanStartedForTheMessage(SpanAvailability spanAvailability)
+        {
+            var flowlyOptions = new FlowlyOptions();
+            flowlyOptions.NonRetryable<InvalidOperationException>();
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var (messageProcessingBackgroundService, client) = BuildWithSteps([], [typeof(ThrowingStep)], maxRetries: 1, instrumentation: handlerInstrumentation, flowlyOptions: flowlyOptions);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello")));
+
+            spanScenario.AssertOutcome("flowly.handle test-queue", "failed");
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
         }
     }
 
@@ -538,73 +604,6 @@ public class MessageProcessingBackgroundServiceTests
             await service.StopAsync(CancellationToken.None);
 
             Assert.Null(instrumentation.Activity.GetTagItem("order.id"));
-        }
-    }
-
-    [Collection(TelemetryTestCollection.Name)]
-    public class SpanOutcome
-    {
-        [Theory]
-        [InlineData(SpanAvailability.Started, "success")]
-        [InlineData(SpanAvailability.Started, "failed")]
-        [InlineData(SpanAvailability.Started, "retry")]
-        [InlineData(SpanAvailability.NoListener, "success")]
-        [InlineData(SpanAvailability.NoListener, "failed")]
-        [InlineData(SpanAvailability.NoListener, "retry")]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "retry")]
-        public async Task IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability, string outcome)
-        {
-            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
-            var (messageProcessingBackgroundService, client) = BuildWithSteps(
-                [],
-                outcome == "success" ? [] : [typeof(ThrowingStep)],
-                maxRetries: outcome == "retry" ? 1 : 0,
-                instrumentation: handlerInstrumentation);
-            var processor = await StartProcessing(messageProcessingBackgroundService, client);
-            using var spanScenario = new SpanScenario(spanAvailability);
-
-            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello")));
-
-            spanScenario.AssertOutcome("flowly.handle test-queue", outcome);
-            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
-        }
-
-        [Theory]
-        [InlineData(SpanAvailability.Started)]
-        [InlineData(SpanAvailability.NoListener)]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
-        public async Task OfANonRetryableFailure_IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability)
-        {
-            var flowlyOptions = new FlowlyOptions();
-            flowlyOptions.NonRetryable<InvalidOperationException>();
-            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
-            var (messageProcessingBackgroundService, client) = BuildWithSteps([], [typeof(ThrowingStep)], maxRetries: 1, instrumentation: handlerInstrumentation, flowlyOptions: flowlyOptions);
-            var processor = await StartProcessing(messageProcessingBackgroundService, client);
-            using var spanScenario = new SpanScenario(spanAvailability);
-
-            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello")));
-
-            spanScenario.AssertOutcome("flowly.handle test-queue", "failed");
-            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
-        }
-
-        [Theory]
-        [InlineData(SpanAvailability.Started)]
-        [InlineData(SpanAvailability.NoListener)]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
-        public async Task OfACorruptBody_IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability)
-        {
-            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
-            var (messageProcessingBackgroundService, client) = BuildWithSteps([], [], instrumentation: handlerInstrumentation);
-            var processor = await StartProcessing(messageProcessingBackgroundService, client);
-            using var spanScenario = new SpanScenario(spanAvailability);
-
-            await processor.FireProcessMessage(new ThrowingReceivedMessage<TestMessage>());
-
-            spanScenario.AssertOutcome("flowly.handle test-queue", "failed");
-            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
         }
     }
 

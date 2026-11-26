@@ -54,6 +54,7 @@ public class StreamPartitionRunnerTests
         return new Harness(runner, processor, handler, checkpoint, instrumentation, stateRegistry, resumeRegistry, new StreamPartitionKey("orders", "OrderConsumer", partition));
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class Run
     {
         [Fact]
@@ -466,6 +467,59 @@ public class StreamPartitionRunnerTests
 
             Assert.Equal(StreamPartitionResumeResult.NotOwned, harness.ResumeRegistry.Resume(harness.Key));
         }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "halted")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "halted")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "halted")]
+        public async Task SetsTheOutcomeOnlyOnTheSpanStartedForTheBatch(SpanAvailability spanAvailability, string outcome)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var harness = Create(onHandle: (_, _) => outcome == "halted" ? throw new InvalidOperationException("permanent failure") : Task.CompletedTask);
+            harness.Instrumentation.Inner = handlerInstrumentation;
+            var runTask = harness.Start();
+
+            await harness.Processor.Deliver(new FakeReceivedMessage("a"));
+            await (outcome == "halted" ? (Task)harness.Instrumentation.NextHalt() : harness.Instrumentation.NextSuccess());
+            await harness.Stop(runTask);
+
+            var span = spanScenario.AssertOutcome("flowly.handle orders", outcome);
+            Assert.Equal(outcome == "halted" && spanAvailability == SpanAvailability.Started, span.Events.Any(activityEvent => activityEvent.Name == "flowly.stream.halted"));
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task WithARetriedAttempt_SetsRetryOnlyOnTheSpanStartedForTheBatch(SpanAvailability spanAvailability)
+        {
+            var retryOutcomes = new List<object?>();
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var harness = Create(
+                maxRetries: 1,
+                onHandle: (_, attempt) =>
+                {
+                    if (attempt == 1)
+                        throw new InvalidOperationException("transient failure");
+
+                    retryOutcomes.Add(Activity.Current?.GetTagItem("outcome"));
+                    return Task.CompletedTask;
+                });
+            harness.Instrumentation.Inner = handlerInstrumentation;
+            var runTask = harness.Start();
+
+            await harness.Processor.Deliver(new FakeReceivedMessage("a"));
+            await harness.Instrumentation.NextSuccess();
+            await harness.Stop(runTask);
+
+            Assert.Equal([spanAvailability == SpanAvailability.Started ? "retry" : null], retryOutcomes);
+            spanScenario.AssertOutcome("flowly.handle orders", "success");
+        }
     }
 
     public class Resume
@@ -536,63 +590,6 @@ public class StreamPartitionRunnerTests
     }
 
     private sealed record TestMessage(string Payload);
-
-    [Collection(TelemetryTestCollection.Name)]
-    public class SpanOutcome
-    {
-        [Theory]
-        [InlineData(SpanAvailability.Started, "success")]
-        [InlineData(SpanAvailability.Started, "halted")]
-        [InlineData(SpanAvailability.NoListener, "success")]
-        [InlineData(SpanAvailability.NoListener, "halted")]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "halted")]
-        public async Task IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability, string outcome)
-        {
-            using var spanScenario = new SpanScenario(spanAvailability);
-            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
-            var harness = Create(onHandle: (_, _) => outcome == "halted" ? throw new InvalidOperationException("permanent failure") : Task.CompletedTask);
-            harness.Instrumentation.Inner = handlerInstrumentation;
-            var runTask = harness.Start();
-
-            await harness.Processor.Deliver(new FakeReceivedMessage("a"));
-            await (outcome == "halted" ? (Task)harness.Instrumentation.NextHalt() : harness.Instrumentation.NextSuccess());
-            await harness.Stop(runTask);
-
-            var span = spanScenario.AssertOutcome("flowly.handle orders", outcome);
-            Assert.Equal(outcome == "halted" && spanAvailability == SpanAvailability.Started, span.Events.Any(activityEvent => activityEvent.Name == "flowly.stream.halted"));
-        }
-
-        [Theory]
-        [InlineData(SpanAvailability.Started)]
-        [InlineData(SpanAvailability.NoListener)]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
-        public async Task OfARetriedAttempt_IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability)
-        {
-            var retryOutcomes = new List<object?>();
-            using var spanScenario = new SpanScenario(spanAvailability);
-            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
-            var harness = Create(
-                maxRetries: 1,
-                onHandle: (_, attempt) =>
-                {
-                    if (attempt == 1)
-                        throw new InvalidOperationException("transient failure");
-
-                    retryOutcomes.Add(Activity.Current?.GetTagItem("outcome"));
-                    return Task.CompletedTask;
-                });
-            harness.Instrumentation.Inner = handlerInstrumentation;
-            var runTask = harness.Start();
-
-            await harness.Processor.Deliver(new FakeReceivedMessage("a"));
-            await harness.Instrumentation.NextSuccess();
-            await harness.Stop(runTask);
-
-            Assert.Equal([spanAvailability == SpanAvailability.Started ? "retry" : null], retryOutcomes);
-            spanScenario.AssertOutcome("flowly.handle orders", "success");
-        }
-    }
 
     private sealed class Harness(
         StreamPartitionRunner<TestMessage, SpyHandler> runner,

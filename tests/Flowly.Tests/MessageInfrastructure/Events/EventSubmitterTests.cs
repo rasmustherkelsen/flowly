@@ -13,6 +13,7 @@ namespace Flowly.Tests.MessageInfrastructure.Events;
 
 public class EventSubmitterTests
 {
+    [Collection(TelemetryTestCollection.Name)]
     public class Raise
     {
         [Fact]
@@ -176,6 +177,30 @@ public class EventSubmitterTests
             await eventSubmitter.Raise(new OrderPlaced("x"));
 
             Assert.Single(secondaryPublisher.SentMessages);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        public async Task SetsTheOutcomeOnlyOnTheSpanStartedForTheEvent(SpanAvailability spanAvailability, string outcome)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var eventPublisherInstrumentation = new EventPublisherInstrumentation();
+            IMessageBusSender publisher = outcome == "failed" ? new ThrowingEventPublisher(new InvalidOperationException("boom")) : new CapturingEventPublisher();
+            var eventSubmitter = new EventSubmitter<OrderPlaced>(
+                new SingleClientRegistry(new FakeEventCapableClient(publisher), "primary"),
+                "order-placed",
+                "primary",
+                eventPublisherInstrumentation,
+                SendStepRunner.None);
+
+            await Record.ExceptionAsync(() => eventSubmitter.Raise(new OrderPlaced("x")));
+
+            spanScenario.AssertOutcome("flowly.event.raise order-placed", outcome);
         }
     }
 
@@ -357,34 +382,6 @@ public class EventSubmitterTests
                 new SendStepRunner(
                     stepTypes.Select(stepType => new SendStepRegistration(stepType, SendStepRegistration.ResolveFilterType(stepType))),
                     serviceProvider.GetRequiredService<IServiceScopeFactory>()));
-    }
-
-    [Collection(TelemetryTestCollection.Name)]
-    public class SpanOutcome
-    {
-        [Theory]
-        [InlineData(SpanAvailability.Started, "success")]
-        [InlineData(SpanAvailability.Started, "failed")]
-        [InlineData(SpanAvailability.NoListener, "success")]
-        [InlineData(SpanAvailability.NoListener, "failed")]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
-        public async Task IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability, string outcome)
-        {
-            using var spanScenario = new SpanScenario(spanAvailability);
-            using var eventPublisherInstrumentation = new EventPublisherInstrumentation();
-            IMessageBusSender publisher = outcome == "failed" ? new ThrowingEventPublisher(new InvalidOperationException("boom")) : new CapturingEventPublisher();
-            var eventSubmitter = new EventSubmitter<OrderPlaced>(
-                new SingleClientRegistry(new FakeEventCapableClient(publisher), "primary"),
-                "order-placed",
-                "primary",
-                eventPublisherInstrumentation,
-                SendStepRunner.None);
-
-            await Record.ExceptionAsync(() => eventSubmitter.Raise(new OrderPlaced("x")));
-
-            spanScenario.AssertOutcome("flowly.event.raise order-placed", outcome);
-        }
     }
 
     private record OrderPlaced(string OrderId);

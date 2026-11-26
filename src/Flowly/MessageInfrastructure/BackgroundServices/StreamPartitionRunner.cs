@@ -131,7 +131,7 @@ internal sealed class StreamPartitionRunner<TMessage, THandler>(
         }
     }
 
-    private Task MarkHalted(Exception failure)
+    private Task HaltPartition(Exception failure)
     {
         var resumeSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_resumeLock)
@@ -261,7 +261,7 @@ internal sealed class StreamPartitionRunner<TMessage, THandler>(
                     ? e
                     : new StreamBatchAcknowledgementException($"The handler succeeded but the batch {stepDescription} failed: {e.Message}", e);
 
-                var resumed = MarkHalted(failure);
+                var resumed = HaltPartition(failure);
                 activity.MarkHalted(failure.Message);
                 handlerInstrumentation.RecordHalted(handlerName, queueName, failure.Message);
 

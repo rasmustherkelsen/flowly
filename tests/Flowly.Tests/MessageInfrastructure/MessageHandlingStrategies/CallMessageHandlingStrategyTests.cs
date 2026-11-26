@@ -15,6 +15,7 @@ namespace Flowly.Tests.MessageInfrastructure.MessageHandlingStrategies;
 
 public class CallMessageHandlingStrategyTests
 {
+    [Collection(TelemetryTestCollection.Name)]
     public class HandleMessage
     {
         [Fact]
@@ -88,6 +89,26 @@ public class CallMessageHandlingStrategyTests
 
             await Assert.ThrowsAsync<InvalidOperationException>(
                 () => strategy.HandleMessage(receivedMessage, scope.ServiceProvider, CancellationToken.None));
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        public async Task SetsTheOutcomeOnlyOnTheReplySpanItStarted(SpanAvailability spanAvailability, string outcome)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            IMessageBusSender sender = outcome == "failed" ? new ThrowingSender(new InvalidOperationException("boom")) : new CapturingSender();
+            var (strategy, handler) = CreateStrategy(sender, instrumentation: handlerInstrumentation);
+            using var serviceProvider = new ServiceCollection().AddScoped<CallHandler<PingMessage, PongMessage>>(_ => handler).BuildServiceProvider();
+
+            await Record.ExceptionAsync(() => strategy.HandleMessage(CreateReceivedMessage(), serviceProvider, CancellationToken.None));
+
+            spanScenario.AssertOutcome("flowly.call.reply ping", outcome);
         }
     }
 
@@ -291,30 +312,6 @@ public class CallMessageHandlingStrategyTests
             Assert.Equal(LogLevel.Error, logger.Messages[0].Level);
             Assert.Equal("Message processor error", logger.Messages[0].Message);
             Assert.Same(exception, logger.Messages[0].Exception);
-        }
-    }
-
-    [Collection(TelemetryTestCollection.Name)]
-    public class SpanOutcome
-    {
-        [Theory]
-        [InlineData(SpanAvailability.Started, "success")]
-        [InlineData(SpanAvailability.Started, "failed")]
-        [InlineData(SpanAvailability.NoListener, "success")]
-        [InlineData(SpanAvailability.NoListener, "failed")]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
-        public async Task IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability, string outcome)
-        {
-            using var spanScenario = new SpanScenario(spanAvailability);
-            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
-            IMessageBusSender sender = outcome == "failed" ? new ThrowingSender(new InvalidOperationException("boom")) : new CapturingSender();
-            var (strategy, handler) = CreateStrategy(sender, instrumentation: handlerInstrumentation);
-            using var serviceProvider = new ServiceCollection().AddScoped<CallHandler<PingMessage, PongMessage>>(_ => handler).BuildServiceProvider();
-
-            await Record.ExceptionAsync(() => strategy.HandleMessage(CreateReceivedMessage(), serviceProvider, CancellationToken.None));
-
-            spanScenario.AssertOutcome("flowly.call.reply ping", outcome);
         }
     }
 

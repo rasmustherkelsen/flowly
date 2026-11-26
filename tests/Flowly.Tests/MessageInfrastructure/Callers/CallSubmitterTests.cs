@@ -12,6 +12,7 @@ namespace Flowly.Tests.MessageInfrastructure.Callers;
 
 public class CallSubmitterTests
 {
+    [Collection(TelemetryTestCollection.Name)]
     public class Submit
     {
         [Fact]
@@ -148,6 +149,25 @@ public class CallSubmitterTests
             await callSubmitter.Submit(new PingMessage("hi"), CancellationToken.None);
 
             Assert.Equal("ping-reply-sender", capturingSender.LastProperties?.ReplyTo);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        public async Task SetsTheOutcomeOnlyOnTheSpanStartedForTheCall(SpanAvailability spanAvailability, string outcome)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var callerInstrumentation = new CallerInstrumentation();
+            IMessageBusSender sender = outcome == "failed" ? new ThrowingSender(new InvalidOperationException("boom")) : new CapturingSender();
+            var callSubmitter = CreateSubmitter(callerInstrumentation, sender);
+
+            await Record.ExceptionAsync(() => callSubmitter.Submit(new PingMessage("hi"), CancellationToken.None));
+
+            spanScenario.AssertOutcome("flowly.call ping", outcome);
         }
     }
 
@@ -329,29 +349,6 @@ public class CallSubmitterTests
                 registry,
                 instrumentation,
                 sendStepRunner);
-        }
-    }
-
-    [Collection(TelemetryTestCollection.Name)]
-    public class SpanOutcome
-    {
-        [Theory]
-        [InlineData(SpanAvailability.Started, "success")]
-        [InlineData(SpanAvailability.Started, "failed")]
-        [InlineData(SpanAvailability.NoListener, "success")]
-        [InlineData(SpanAvailability.NoListener, "failed")]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
-        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
-        public async Task IsSetOnlyOnTheSpanStartedForTheOperation(SpanAvailability spanAvailability, string outcome)
-        {
-            using var spanScenario = new SpanScenario(spanAvailability);
-            using var callerInstrumentation = new CallerInstrumentation();
-            IMessageBusSender sender = outcome == "failed" ? new ThrowingSender(new InvalidOperationException("boom")) : new CapturingSender();
-            var callSubmitter = CreateSubmitter(callerInstrumentation, sender);
-
-            await Record.ExceptionAsync(() => callSubmitter.Submit(new PingMessage("hi"), CancellationToken.None));
-
-            spanScenario.AssertOutcome("flowly.call ping", outcome);
         }
     }
 

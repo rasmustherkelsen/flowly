@@ -5,13 +5,6 @@ using Flowly.MessageInfrastructure.Telemetry;
 
 namespace Flowly.Tests.Fakes;
 
-public enum SpanAvailability
-{
-    Started,
-    NoListener,
-    DroppedInsideHandlerSpan
-}
-
 internal sealed class SpanScenario : IDisposable
 {
     private const string EnclosingQueueName = "enclosing";
