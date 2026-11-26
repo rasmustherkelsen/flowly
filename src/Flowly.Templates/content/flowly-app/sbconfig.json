@@ -134,7 +134,7 @@
 //#endif
 //#if (UseCallHandler)
           ,{
-            "Name": "my.reply.sender",
+            "Name": "my-reply-sender",
             "Properties": {
               "DeadLetteringOnMessageExpiration": false,
               "DefaultMessageTimeToLive": "PT2M",
@@ -149,7 +149,7 @@
           }
 //#if (UseDashboard)
           ,{
-            "Name": "my.reply.dashboard",
+            "Name": "my-reply-dashboard",
             "Properties": {
               "DeadLetteringOnMessageExpiration": false,
               "DefaultMessageTimeToLive": "PT2M",
