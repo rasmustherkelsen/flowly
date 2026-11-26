@@ -165,7 +165,8 @@ public static class FlowlyInstrumentationConstants
     /// </summary>
     /// <returns>
     ///     <c>default(ActivityContext)</c> when there is no <see cref="Activity.Current" />; the context of <see cref="Activity.Current" /> when it is
-    ///     recorded or was started by Flowly's own activity source; otherwise a fresh context with a new <see cref="ActivityTraceId" /> and the
+    ///     recorded, or when it or any of its local ancestors (<see cref="Activity.Parent" />) was started by Flowly's activity source (compared by
+    ///     <see cref="ActivitySourceName" />); otherwise a fresh context with a new <see cref="ActivityTraceId" /> and the
     ///     <see cref="ActivityTraceFlags.Recorded" /> flag.
     /// </returns>
     /// <remarks>
@@ -173,10 +174,13 @@ public static class FlowlyInstrumentationConstants
     ///         Without a current activity the span is the root of a new trace, and a recorded current activity is its parent.
     ///     </para>
     ///     <para>
-    ///         An unrecorded current activity started by Flowly itself is a Flowly span the sampler decided not to record, which the OpenTelemetry
-    ///         SDK still creates to carry that decision (for example the <c>flowly.send</c> span of a queued job, or a <c>flowly.handle</c> span).
-    ///         Its context is the parent as well, so the spans sent inside it, such as the create-job-state message of a job, follow its sampling
-    ///         decision and stay in its trace.
+    ///         An unrecorded activity started by Flowly itself is a Flowly span the sampler decided not to record, which the OpenTelemetry SDK
+    ///         still creates to carry that decision when it has no local parent (for example the <c>flowly.send</c> span of a queued job, or a
+    ///         <c>flowly.handle</c> span of a received message). When the current activity is that span, or an unrecorded activity the handler
+    ///         or application started inside it, its context is kept as the parent, so a send made there follows the "not sampled" decision and
+    ///         is not recorded. The SDK usually creates no child activity of a local unrecorded parent at all; the send then has no span, and the
+    ///         trace context that still propagates with the message is that of the current activity. The source is compared by name, so a second
+    ///         load of the Flowly assembly behaves the same.
     ///     </para>
     ///     <para>
     ///         Any other unrecorded current activity belongs to the caller, for example the ASP.NET Core request activity when
@@ -194,11 +198,20 @@ public static class FlowlyInstrumentationConstants
         if (current == null)
             return default;
 
-        if (current.Recorded || IsStartedByFlowly(current))
+        if (current.Recorded || HasFlowlyAncestorOrSelf(current))
             return current.Context;
 
         return new ActivityContext(ActivityTraceId.CreateRandom(), default, ActivityTraceFlags.Recorded);
     }
 
-    private static bool IsStartedByFlowly(Activity activity) => ReferenceEquals(activity.Source, ActivitySource);
+    private static bool HasFlowlyAncestorOrSelf(Activity activity)
+    {
+        for (var candidate = activity; candidate != null; candidate = candidate.Parent)
+        {
+            if (candidate.Source.Name == ActivitySourceName)
+                return true;
+        }
+
+        return false;
+    }
 }
