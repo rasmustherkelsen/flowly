@@ -27,7 +27,7 @@ public class SubmitterRegistrationOrderTests
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
-        public async Task WithACallSubmitter_OffersTheCall(bool recorderFirst)
+        public async Task WithACallSubmitter_ListsTheCallWithoutImplyingThatItCanBeAnswered(bool recorderFirst)
         {
             await using var app = CreateApp(recorderFirst, builder => builder.AddMessageRecorder<GetOrderTotal>(), builder => builder.AddCallSubmitter<GetOrderTotal>());
 
@@ -37,7 +37,7 @@ public class SubmitterRegistrationOrderTests
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
-        public async Task WithAJobSubmitter_OffersTheJob(bool recorderFirst)
+        public async Task WithAJobSubmitter_ListsTheJobWithoutImplyingThatItCanRun(bool recorderFirst)
         {
             await using var app = CreateApp(recorderFirst, builder => builder.AddMessageRecorder<ImportOrders>(), builder => builder.AddJobSubmitter<ImportOrders>());
 

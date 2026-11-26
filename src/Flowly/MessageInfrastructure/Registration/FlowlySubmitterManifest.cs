@@ -20,7 +20,8 @@ public sealed class FlowlySubmitterManifest
     /// <summary>
     ///     Adds a submitter registration to the manifest. A registration for a
     ///     <see cref="DeferredSubmitterRegistration.MessageType" /> that is already present is silently ignored, except that
-    ///     any other kind replaces a <see cref="SubmitterKind.Stream" /> entry, whatever the registration order.
+    ///     any other kind replaces a <see cref="SubmitterKind.Stream" /> entry, whatever the registration order. The
+    ///     replacing registration is moved to the end of <see cref="Submitters" />, as if the stream entry had never been added.
     /// </summary>
     /// <param name="registration">The submitter registration to add.</param>
     public void Add(DeferredSubmitterRegistration registration)
@@ -33,7 +34,8 @@ public sealed class FlowlySubmitterManifest
         }
         else if (_submitters[existingIndex].Kind is SubmitterKind.Stream && registration.Kind is not SubmitterKind.Stream)
         {
-            _submitters[existingIndex] = registration;
+            _submitters.RemoveAt(existingIndex);
+            _submitters.Add(registration);
         }
     }
 

@@ -141,6 +141,20 @@ public class FlowlySubmitterManifestTests
         }
 
         [Fact]
+        public void WhenReplacingAStreamSubmitter_AppendsTheReplacementAfterTheEntriesAddedBeforeIt()
+        {
+            var flowlySubmitterManifest = new FlowlySubmitterManifest();
+
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed-stream", SubmitterKind.Stream));
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderShipped), "order-shipped", SubmitterKind.Message));
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed", SubmitterKind.Event));
+
+            Assert.Equal(
+                [(typeof(OrderShipped), SubmitterKind.Message), (typeof(OrderPlaced), SubmitterKind.Event)],
+                flowlySubmitterManifest.Submitters.Select(submitter => (submitter.MessageType, submitter.Kind)));
+        }
+
+        [Fact]
         public void WhenReplacingAStreamSubmitter_LeavesOtherTypesUntouched()
         {
             var flowlySubmitterManifest = new FlowlySubmitterManifest();
