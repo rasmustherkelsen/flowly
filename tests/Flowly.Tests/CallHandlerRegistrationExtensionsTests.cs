@@ -73,6 +73,19 @@ public class CallHandlerRegistrationExtensionsTests
             Assert.Contains(manifest.Queues, q => q.QueueName == "ping-reply-sender" && q.IsReplyQueue);
         }
 
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public void WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var (flowlyBuilder, manifest) = CreateBuilder(registeredProviderName, instanceName: "sender");
+
+            flowlyBuilder.AddCallSubmitter<SecondaryPingMessage>();
+
+            Assert.Contains(manifest.Queues, q => q.QueueName == "secondary-ping" && !q.IsReplyQueue);
+            Assert.Contains(manifest.Queues, q => q.QueueName == "secondary-ping-reply-sender" && q.IsReplyQueue);
+        }
+
         [Fact]
         public void WithInstanceName_RegistersCallQueueInManifest()
         {
@@ -174,6 +187,18 @@ public class CallHandlerRegistrationExtensionsTests
                 s.ImplementationType == typeof(MessageProcessingBackgroundService<PingMessage>));
         }
 
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public void WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var (flowlyBuilder, manifest) = CreateBuilder(registeredProviderName, instanceName: null);
+
+            flowlyBuilder.AddCallHandler<SecondaryPingMessage, SecondaryPingCallHandler>();
+
+            Assert.Contains(manifest.Queues, q => q.QueueName == "secondary-ping");
+        }
+
         [Fact]
         public void WithMessageTypeThatDoesNotImplementIReturns_Throws()
         {
@@ -215,6 +240,15 @@ public class CallHandlerRegistrationExtensionsTests
     private record PingMessage(string Payload) : IReturns<PongMessage>;
     private record PongMessage(string Echo);
     private record PlainMessage(string Text);
+
+    [ProviderAffinity("Secondary")]
+    private record SecondaryPingMessage(string Payload) : IReturns<PongMessage>;
+
+    private sealed class SecondaryPingCallHandler : CallHandler<SecondaryPingMessage, PongMessage>
+    {
+        protected override Task<PongMessage> Handle(IMessageContext<SecondaryPingMessage> messageContext)
+            => Task.FromResult(new PongMessage(messageContext.Message.Payload));
+    }
 
     private sealed class PingCallHandler : CallHandler<PingMessage, PongMessage>
     {

@@ -26,7 +26,7 @@ internal class QueueRegistrarHostedService(
         foreach (var manifest in manifests)
         {
             var transport = clientRegistry.GetAll()
-                .FirstOrDefault(t => string.Equals(t.Name, manifest.ProviderName, StringComparison.OrdinalIgnoreCase));
+                .FirstOrDefault(t => ProviderNames.AreEqual(t.Name, manifest.ProviderName));
 
             var createTopology = transport?.CreateTopologyOverride ?? flowlyOptions.CreateTopology;
             var queueDescriptions = ResolveQueueDescriptions(manifest);
@@ -35,8 +35,7 @@ internal class QueueRegistrarHostedService(
             {
                 logger.LogDebug("Skipping topology creation for provider '{Provider}'", manifest.ProviderName);
 
-                var validators = topologyValidators.Where(v =>
-                    string.Equals(v.ProviderName, manifest.ProviderName, StringComparison.OrdinalIgnoreCase));
+                var validators = topologyValidators.Where(v => ProviderNames.AreEqual(v.ProviderName, manifest.ProviderName));
 
                 foreach (var validator in validators)
                     await validator.Validate(queueDescriptions, cancellationToken);

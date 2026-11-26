@@ -46,6 +46,14 @@ public class TransportRegistrationHelperTests
         }
 
         [Fact]
+        public void WhenEffectiveNameMatchesDefaultIgnoringCase_ReturnsDefaultName()
+        {
+            var result = TransportRegistrationHelper.BuildHealthCheckName("rabbitmq", "RabbitMQ");
+
+            Assert.Equal("rabbitmq", result);
+        }
+
+        [Fact]
         public void WhenEffectiveNameDiffersFromDefault_ReturnsCombinedName()
         {
             var result = TransportRegistrationHelper.BuildHealthCheckName("rabbitmq", "secondary");

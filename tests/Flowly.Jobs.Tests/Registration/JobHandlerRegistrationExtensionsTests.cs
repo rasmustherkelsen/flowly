@@ -97,6 +97,20 @@ public class JobHandlerRegistrationExtensionsTests
             Assert.Equal("some-job", manifest.Queues[0].QueueName);
         }
 
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public void WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var (builder, manifest) = BuildBuilderWithManifest(registeredProviderName);
+
+            builder.AddJobHandler<SecondaryJobMessage, SecondaryJobHandler>();
+
+            var settings = builder.Services.Select(s => s.ImplementationInstance).OfType<IHandlerSettings<SecondaryJobMessage>>().Single();
+            Assert.Equal(registeredProviderName, settings.ProviderName);
+            Assert.Equal("secondary-job", Assert.Single(manifest.Queues).QueueName);
+        }
+
         [Fact]
         public void ReturnsSameBuilderInstance()
         {
@@ -127,5 +141,17 @@ public class JobHandlerRegistrationExtensionsTests
         {
             return Task.CompletedTask;
         }
+    }
+
+    [ProviderAffinity("Secondary")]
+    private record SecondaryJobMessage : IJobMessage
+    {
+        public string Description => "secondary description";
+        public string JobTypeName => "SecondaryJob";
+    }
+
+    private class SecondaryJobHandler : JobHandler<SecondaryJobMessage>
+    {
+        public override Task Handle(IJobMessageContext<SecondaryJobMessage> messageContext) => Task.CompletedTask;
     }
 }

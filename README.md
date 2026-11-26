@@ -1860,7 +1860,7 @@ A message type without an attribute is routed per capability (queue message, eve
 public record AnalyticsEvent(Guid UserId, string EventName);
 ```
 
-The string in `[ProviderAffinity]` must match the `name` given at registration (`"Rabbit"` above).
+The string in `[ProviderAffinity]` must match the `name` given at registration (`"Rabbit"` above). Provider names are case-insensitive everywhere, so `[ProviderAffinity("rabbit")]` reaches the same provider; for the same reason two providers whose names differ only in case (`"Rabbit"` and `"rabbit"`) are one name, and registering the second throws `InvalidOperationException`.
 
 At startup, Flowly validates cross-provider topology consistency:
 

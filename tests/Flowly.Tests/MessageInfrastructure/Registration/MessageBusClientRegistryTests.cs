@@ -42,6 +42,32 @@ public class MessageBusClientRegistryTests
         }
 
         [Fact]
+        public void NameDifferingOnlyInCase_ThrowsNamingBothSpellings()
+        {
+            var registry = new MessageBusClientRegistry();
+            registry.Register("secondary", new StubMessageBusClient(), null);
+
+            var exception = Assert.Throws<InvalidOperationException>(() => registry.Register("Secondary", new StubMessageBusClient(), null));
+
+            Assert.Contains("'Secondary' cannot be registered", exception.Message);
+            Assert.Contains("provider 'secondary' is already registered", exception.Message);
+            Assert.Contains("case-insensitive", exception.Message);
+            Assert.Single(registry.GetAll());
+        }
+
+        [Fact]
+        public void StreamOnlyTransportClient_NameDifferingOnlyInCase_ThrowsNamingBothSpellings()
+        {
+            var registry = new MessageBusClientRegistry();
+            registry.Register("streams", new StubMessageBusClient(), null);
+
+            var exception = Assert.Throws<InvalidOperationException>(() => registry.Register("STREAMS", new FakeStreamOnlyClient(), null));
+
+            Assert.Contains("'STREAMS' cannot be registered", exception.Message);
+            Assert.Contains("provider 'streams' is already registered", exception.Message);
+        }
+
+        [Fact]
         public void CreateTopologyOverride_IsStoredOnTransport()
         {
             var registry = new MessageBusClientRegistry();

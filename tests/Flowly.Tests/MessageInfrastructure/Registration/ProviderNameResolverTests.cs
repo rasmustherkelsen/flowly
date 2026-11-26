@@ -39,6 +39,18 @@ public class ProviderNameResolverTests
             Assert.Equal("rabbit", providerName);
         }
 
+        [Theory]
+        [InlineData("Rabbit")]
+        [InlineData("RABBIT")]
+        public void MessageWithAffinityAttributeDifferingOnlyInCase_ReturnsTheProviderNameAsRegistered(string registeredProviderName)
+        {
+            var services = BuildServices(("primary-bus", new FakeMessageBusClient()), (registeredProviderName, new FakeMessageBusClient()));
+
+            var providerName = ProviderNameResolver.Resolve(services, typeof(RabbitTaggedMessage));
+
+            Assert.Equal(registeredProviderName, providerName);
+        }
+
         [Fact]
         public void MessageWithAffinityAttributeForUnregisteredProvider_ThrowsInvalidOperationException()
         {
