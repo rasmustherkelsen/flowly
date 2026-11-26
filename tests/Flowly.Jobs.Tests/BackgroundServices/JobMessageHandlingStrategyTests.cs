@@ -116,6 +116,29 @@ public class JobMessageHandlingStrategyTests
         }
 
         [Fact]
+        public async Task PassesRetryCountFromPropertiesAsEndedAttemptToCompletedUpdateJobState()
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var capturingJobHandler = new CapturingJobHandler();
+
+            var serviceProvider = BuildServiceProvider(fakeMessageSender, capturingJobHandler);
+            var jobMessageHandlingStrategy = new JobMessageHandlingStrategy<TestJobMessage>(
+                serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+                HandlerStepRunner.None,
+                NullLogger<JobMessageHandlingStrategy<TestJobMessage>>.Instance);
+
+            var receivedMessage = new FakeReceivedMessage<TestJobMessage>(
+                new TestJobMessage("import"),
+                new MessageProperties(Guid.NewGuid().ToString(), string.Empty, RetryCount: 4));
+
+            await jobMessageHandlingStrategy.HandleMessage(receivedMessage, serviceProvider, CancellationToken.None);
+
+            var completedUpdate = fakeMessageSender.SentMessages.OfType<FlowlysysUpdateJobStateMessage>().Last();
+            Assert.Equal(JobState.Completed, completedUpdate.JobState);
+            Assert.Equal(4, completedUpdate.EndedAttempt);
+        }
+
+        [Fact]
         public async Task WithThrowingHandler_WrapsExceptionInJobExceptionUsingMessageIdAsJobId()
         {
             var jobId = Guid.NewGuid();
@@ -473,6 +496,29 @@ public class JobMessageHandlingStrategyTests
             var jobFailed = fakeMessageSender.SentMessages.OfType<FlowlysysJobFailedMessage>().Single();
             Assert.Equal(jobId, jobFailed.JobId.InnerId);
             Assert.Equal("raw failure", jobFailed.FaultReason);
+        }
+
+        [Fact]
+        public async Task PassesRetryCountFromPropertiesAsEndedAttempt()
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var serviceProvider = BuildServiceProvider(fakeMessageSender, new CapturingJobHandler());
+            var jobMessageHandlingStrategy = new JobMessageHandlingStrategy<TestJobMessage>(
+                serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+                HandlerStepRunner.None,
+                NullLogger<JobMessageHandlingStrategy<TestJobMessage>>.Instance);
+
+            var receivedMessage = new FakeReceivedMessage<TestJobMessage>(
+                new TestJobMessage("import"),
+                new MessageProperties(Guid.NewGuid().ToString(), string.Empty, RetryCount: 2));
+
+            await jobMessageHandlingStrategy.OnRetriesExhausted(
+                receivedMessage,
+                new InvalidOperationException("raw failure"),
+                serviceProvider,
+                CancellationToken.None);
+
+            Assert.Equal(2, fakeMessageSender.SentMessages.OfType<FlowlysysJobFailedMessage>().Single().EndedAttempt);
         }
 
         [Fact]

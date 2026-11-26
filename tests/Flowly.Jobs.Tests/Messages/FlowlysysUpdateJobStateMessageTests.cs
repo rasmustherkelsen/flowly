@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
 
@@ -19,6 +20,15 @@ public class FlowlysysUpdateJobStateMessageTests
             Assert.Equal(JobState.Started, updateJobState.JobState);
             Assert.Equal(timeStamp, updateJobState.TimeStamp);
             Assert.Equal(0, updateJobState.RetryAttempt);
+            Assert.Null(updateJobState.EndedAttempt);
+        }
+
+        [Fact]
+        public void WithEndedAttempt_StoresValue()
+        {
+            var updateJobState = new FlowlysysUpdateJobStateMessage(new JobId(), JobState.Completed, DateTime.UtcNow, EndedAttempt: 2);
+
+            Assert.Equal(2, updateJobState.EndedAttempt);
         }
 
         [Fact]
@@ -29,6 +39,30 @@ public class FlowlysysUpdateJobStateMessageTests
             var updateJobState = new FlowlysysUpdateJobStateMessage(jobId, JobState.Failed, DateTime.UtcNow, RetryAttempt: 3);
 
             Assert.Equal(3, updateJobState.RetryAttempt);
+        }
+    }
+
+    public class Deserialize
+    {
+        [Fact]
+        public void WithoutEndedAttempt_LeavesEndedAttemptUnset()
+        {
+            var json = $$"""{"JobId":{"InnerId":"{{Guid.NewGuid()}}"},"JobState":"Completed","TimeStamp":"2026-04-19T12:00:00Z","RetryAttempt":0}""";
+
+            var updateJobState = JsonSerializer.Deserialize<FlowlysysUpdateJobStateMessage>(json)!;
+
+            Assert.Equal(JobState.Completed, updateJobState.JobState);
+            Assert.Null(updateJobState.EndedAttempt);
+        }
+
+        [Fact]
+        public void WithEndedAttempt_RoundTripsEndedAttempt()
+        {
+            var updateJobState = new FlowlysysUpdateJobStateMessage(new JobId(), JobState.Completed, DateTime.UtcNow, EndedAttempt: 3);
+
+            var deserialized = JsonSerializer.Deserialize<FlowlysysUpdateJobStateMessage>(JsonSerializer.Serialize(updateJobState))!;
+
+            Assert.Equal(3, deserialized.EndedAttempt);
         }
     }
 

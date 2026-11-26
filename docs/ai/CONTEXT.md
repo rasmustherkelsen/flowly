@@ -580,20 +580,47 @@ var recurring = await jobTrackingService.GetRecurringJobs(ct); // recurring jobs
 
 | Table | Purpose |
 |---|---|
-| `Job` | Core job record (state, timestamps, fault reason, retry attempt, CRON info) |
+| `Job` | Core job record (state, timestamps, fault reason, retry attempt, attempt whose end was reported, CRON info) |
 | `JobAliveStatus` | Last alive timestamp of a job, used for hung job detection |
 | `CustomJobState` | Arbitrary JSON progress data |
 | `JobType` | Lookup table for job type names |
 
 **Job lifecycle states:** `Created → Started → Completed / Failed`
 
-| Recorded state | `Started` | `Completed` | `FaultReason` | `RetryAttempt` |
-|---|---|---|---|---|
-| `Started` | time of this attempt | cleared | cleared when it is `Hung job`, any other reason kept | retry count of this attempt |
-| `Completed` | unchanged | time of completion | cleared | unchanged |
-| `Failed` | unchanged | time of failure | set | unchanged |
+The state messages of one job travel on different internal queues (`Started` and `Completed` on one, `Failed` on another), and several tracking instances compete for each queue, so they can be applied in any order. A job that fails or completes within milliseconds regularly has its end applied before its start. The tracker therefore orders them by attempt number, not by arrival or timestamp:
 
-Each state message changes the state as it is processed, whatever the previous state. A `Started` message that is processed after `Completed` or `Failed` therefore returns the job to `Started`. It clears the fault reason only when that is `Hung job` (`JobStateRepository.HungJobFaultReason`, the reason hung job detection sets), whatever the timestamps, because that reason only says that no sign of life arrived for 30 minutes. Any other reason (an exception message or rejection reason of a failed attempt) is kept on the `Started` job until it completes or fails again: the tracker cannot tell a genuine new start from a late or redelivered `Started` of the failed attempt, and the timestamps of different machines are not precise enough to decide it. A handler failure whose message is exactly `Hung job` is cleared like one set by the tracker.
+- `RetryAttempt` is the attempt of the most recently recorded start (`flowly-retry-count` of the delivery, `0` for the first run).
+- `EndedAttempt` (nullable column) is the attempt whose end was last reported. `JobMessageHandlingStrategy` sends the attempt with `Completed` (`FlowlysysUpdateJobStateMessage.EndedAttempt`) and with the failure (`FlowlysysJobFailedMessage.EndedAttempt`). Both fields are optional on the wire: a job service of an older version does not send them, and an older tracker ignores them. `FlowlysysUpdateJobStateMessage.RetryAttempt` is not used for this, because older job services send it as `0` with `Completed`.
+- Failures inferred by the tracker (`Hung job`) do not set `EndedAttempt`, so a later `Started` of the same attempt still overwrites them. A failure is inferred when `CurrentState == Failed` and `EndedAttempt` is null or lower than `RetryAttempt`; otherwise it was reported for the recorded attempt. A failure reported by an older job service also has no `EndedAttempt`; its reason tells it apart (anything but `JobStateRepository.HungJobFaultReason`).
+
+Rules for a message of attempt `a` (each is one conditional `ExecuteUpdateAsync`; the conditions are evaluated by the database, so hung job detection or another tracking instance cannot commit between a read and a write):
+
+| Message | Applied when | Effect |
+|---|---|---|
+| `Started` of attempt `a` | recurring job, or `a >= RetryAttempt` and (`EndedAttempt` is null or `a > EndedAttempt`) | state `Started`, `Started` = its time, `Completed` cleared, `RetryAttempt = a`; `FaultReason` cleared when it is `Hung job` or the reported end of an earlier attempt, a reason without `EndedAttempt` (older job service) is kept |
+| `Started` of attempt `a`, otherwise | `Started` is null or `a > RetryAttempt` | only `Started` and `RetryAttempt` are filled in, so the start time of an attempt whose end arrived first is not lost; state, `Completed` and `FaultReason` are kept |
+| `Completed` of attempt `a` | `a >= RetryAttempt` and (`EndedAttempt` is null or `a >= EndedAttempt`) | state `Completed`, `Completed` = its time, `FaultReason` cleared, `EndedAttempt = a` |
+| Failure of attempt `a` | as `Completed`, except when `EndedAttempt == a` and the job is `Completed` | state `Failed`, `Completed` = its time, `FaultReason` = reason (cut to 1024 characters, the column size), `EndedAttempt = a` |
+| `Completed` or failure without attempt (older job service, recurring job) | always | as above, `EndedAttempt` unchanged |
+| Hung job detection | state `Started`, no sign of life for 30 minutes | state `Failed`, `FaultReason = Hung job`, `EndedAttempt` unchanged |
+
+Consequences:
+
+- The final state does not depend on the order in which the messages of a job are processed: an end overtaking its start, a `Completed` and a `Started` of one attempt swapped by two tracking instances, retries whose messages arrive interleaved.
+- An end of an earlier attempt than the recorded start is ignored: that attempt was delivered twice (the broker redelivered it after its retry was already published), and the later attempt reports its own end.
+- A `Started` of an attempt whose end was reported does not change the state; it is a late or redelivered start of that attempt. A redelivered attempt that runs again shows the reported end while it runs.
+- When both ends of the same attempt are reported (a redelivery after the first run's acknowledgement was lost), `Completed` wins over the failure, whatever the order: the work was done.
+- A `Started` of the same attempt without a reported end applies again (redelivery after a crash, after an inferred failure).
+- Recurring jobs send no attempt and are exempt from the `Started` condition, so their state messages behave as before. The scheduler relies on every run's `Started` being applied (`RecurringJob.IsDue` treats `Started` without `Completed` as running).
+
+**Waiting for the job row:** each state message (`Started`, `Completed`, failure) waits for the job row, checking every second for up to 10 seconds (`JobStateRepository.WaitForJobInterval`), because the create message travels on its own queue and may be processed later. When the row does not appear, the handler throws, and because the internal handlers have no retry policy the message is dead-lettered. This happens when the row was deleted by retention or the create message was lost, and can also happen when the create queue is more than 10 seconds behind a state queue (from reading the code, not reproduced: a single failure among thousands of new jobs waiting after the tracking service was down).
+
+| Recorded state | `Started` | `Completed` | `FaultReason` | `RetryAttempt` | `EndedAttempt` |
+|---|---|---|---|---|---|
+| `Created` | null | null | null | `0` | null |
+| `Started` | time of the latest recorded attempt | null | null, or the reason of a failure reported without attempt | attempt of the latest start | attempt of an earlier reported end, or null |
+| `Completed` | time of the latest recorded attempt | time of completion | null | attempt of the latest start | attempt that completed (null from older job services) |
+| `Failed` | time of the latest recorded attempt (null when no start arrived) | time of failure | reason | attempt of the latest start | attempt that failed (null when inferred or from older job services) |
 
 **Maintenance:** `JobMaintenanceBackgroundService`, a hosted service registered by job state tracking (not a recurring job, no queue of its own), runs every minute and
 - fails hung jobs (see below),
@@ -604,7 +631,7 @@ Each state message changes the state as it is processed, whatever the previous s
 - *Run time:* Flowly does not fail a job for its run time, but the broker's limit for an unacknowledged delivery applies. When RabbitMQ closes the channel because of its acknowledgement timeout (`consumer_timeout`, 30 minutes by default, depending on the broker version and configuration), or the consumer connection is lost, the client cancels the delivery token; the alive signal of that attempt ends while a handler that ignores the token keeps running. The completion is not recorded either, even when the handler finishes successfully, because `Completed` is sent with that cancelled token. A channel closed by the broker for the acknowledgement timeout is not recovered, so that process stops consuming the queue: the redelivery starts only on another instance, or in this process after it restarts. Until then the record is marked as hung 30 minutes after the last signal and stays `Failed`. On Azure Service Bus the lock is renewed for at most 6 hours (`MaxAutoLockRenewalDuration`), after which the message can be delivered again next to the running handler.
 - *Delayed retry:* a job waiting for a `[RetryPolicy]` delay is `Started` and runs nowhere, so `OnRetryScheduled` sends one alive message stamped with the scheduled time of the retry, once, after the original message was completed (a process that ends in between loses only this notice). A future alive timestamp keeps the job from being failed until 30 minutes after that time.
 - *Ordering:* alive messages can arrive in any order and even before the message that creates the job row, so `JobAliveStatusRepository` inserts a missing row and only ever moves `LastAliveTimestamp` forward.
-- *Self-correction:* `Failed` by hung job detection only changes the record. A later `Started` or `Completed` update overwrites it and clears the fault reason `Hung job`, also when the `Started` was stamped before the job was marked (it waited in a backlog); an alive message does not. A record that a short `DeleteFailedJobsAfter` has already removed cannot be corrected.
+- *Self-correction:* `Failed` by hung job detection only changes the record and leaves `EndedAttempt` alone. A later `Started` of the same or a later attempt, or a `Completed` of the recorded attempt, overwrites it and clears the fault reason `Hung job`, whatever the timestamps (a `Started` may have waited in a backlog); an alive message does not. A record that a short `DeleteFailedJobsAfter` has already removed cannot be corrected.
 - *Remaining window:* a working job is shown as `Failed` until it starts again or completes when no sign of life reached the database for 30 minutes: the broker ended the delivery (see *Run time*) or was unreachable for the job service, the alive messages waited more than 30 minutes in a backlog, a retry waited more than 30 minutes in a backlog after its scheduled time, the notice of a delayed retry was lost (it is sent once, and the internal handlers have no retry policy, so a database outage while the tracking service runs dead-letters the messages it receives in that time), or the tracking service was down that long and its first maintenance run (one minute after start) came before it had processed the waiting messages.
 - *Clocks:* timestamps are stamped by the machines that run the handlers and compared with the clock of the tracking service, so clocks must be synchronized to well within 30 minutes. A handler clock that runs ahead delays the detection by the difference.
 

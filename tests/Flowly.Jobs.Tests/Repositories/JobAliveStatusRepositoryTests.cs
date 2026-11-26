@@ -1,9 +1,7 @@
-using System.Data.Common;
 using Flowly.Jobs.Model;
 using Flowly.Jobs.Repositories;
 using Flowly.Jobs.Tests.Helpers;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Flowly.Jobs.Tests.Repositories;
 
@@ -142,25 +140,5 @@ public class JobAliveStatusRepositoryTests
             .Where(s => s.JobIdentifier == jobId.InnerId)
             .Select(s => s.LastAliveTimestamp)
             .SingleAsync();
-    }
-
-    private sealed class RunBeforeCommandInterceptor(string commandFragment) : DbCommandInterceptor
-    {
-        public Func<Task>? Action { get; set; }
-
-        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<DbDataReader> result,
-            CancellationToken cancellationToken = default)
-        {
-            if (Action is { } action && command.CommandText.Contains(commandFragment))
-            {
-                Action = null;
-                await action();
-            }
-
-            return result;
-        }
     }
 }
