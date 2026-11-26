@@ -29,10 +29,11 @@ internal class EventSubmitter<TEvent>(
 
         var messageId = Guid.NewGuid().ToString();
         using var activity = publisherInstrumentation.StartRaising(topicName, client.MessagingSystem, messageId);
-        activity.ApplyTagsFrom(@event);
 
         try
         {
+            activity.ApplyTagsFrom(@event);
+
             var publisher = await eventCapableClient.CreateEventPublisher(topicName);
             await publisher.SendMessage(@event, new MessageProperties(messageId, string.Empty) { CustomProperties = customProperties ?? CustomMessageProperties.Empty },
                 cancellationToken);

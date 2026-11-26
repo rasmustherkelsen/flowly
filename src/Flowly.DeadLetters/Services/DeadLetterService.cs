@@ -51,10 +51,15 @@ internal class DeadLetterService(
         var originalContext = DeadLetterPropertiesConverter.ParseActivityContext(applicationProperties);
         using var activity = instrumentation.StartRequeue(deadLetter.QueueName, messageId, originalContext);
 
-        if (!await repository.MarkAsRequeued(messageId, requeuedBy, replacementMessageBody, cancellationToken))
+        try
+        {
+            if (!await repository.MarkAsRequeued(messageId, requeuedBy, replacementMessageBody, cancellationToken))
+                throw new DeadLetterStatusConflictException($"Dead letter '{messageId}' is no longer pending and cannot be requeued.");
+        }
+        catch
         {
             activity.MarkFailed();
-            throw new DeadLetterStatusConflictException($"Dead letter '{messageId}' is no longer pending and cannot be requeued.");
+            throw;
         }
 
         try

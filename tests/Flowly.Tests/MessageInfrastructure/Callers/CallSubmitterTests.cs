@@ -103,6 +103,26 @@ public class CallSubmitterTests
         }
 
         [Fact]
+        public async Task WhenTheTagCodeThrows_RegistersNoPendingCallSendsNothingMarksTheSpanFailedRecordsTheFailureAndRethrows()
+        {
+            var instrumentation = new ActivityCapturingCallerInstrumentation();
+            var registry = new RecordingRegistry();
+            var sender = new CapturingSender();
+            var clientRegistry = new FakeClientRegistry(new FakeMessageBusClient(sender));
+            var callSubmitter = new CallSubmitter<ThrowingTagsPingMessage, PongMessage>(clientRegistry, "ping", "ping-reply-sender", "stub", TimeSpan.FromSeconds(5), registry, instrumentation, SendStepRunner.None);
+            var message = new ThrowingTagsPingMessage(new InvalidOperationException("boom"));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => callSubmitter.Submit(message, CancellationToken.None));
+
+            Assert.Same(message.Exception, exception);
+            Assert.Empty(registry.Registered);
+            Assert.Equal(0, sender.Sent);
+            Assert.Equal("failed", instrumentation.CapturedActivity?.GetTagItem("outcome"));
+            Assert.Equal(ActivityStatusCode.Error, instrumentation.CapturedActivity?.Status);
+            Assert.Equal(["ping"], instrumentation.Failed);
+        }
+
+        [Fact]
         public async Task SendsMessageWithCorrelationIdMatchingStartCallingArg()
         {
             var instrumentation = new CapturingCallerInstrumentation();
@@ -371,6 +391,11 @@ public class CallSubmitterTests
             [new("order.id", OrderId)];
     }
 
+    private record ThrowingTagsPingMessage(Exception Exception) : IReturns<PongMessage>, IOpenTelemetryTagsProvider
+    {
+        public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() => throw Exception;
+    }
+
     private record PongMessage(string Echo);
 
     private sealed class RecordingRegistry : IPendingCallRegistry<PongMessage>
@@ -474,6 +499,7 @@ public class CallSubmitterTests
     private sealed class ActivityCapturingCallerInstrumentation : ICallerInstrumentation
     {
         public Activity? CapturedActivity { get; private set; }
+        public List<string> Failed { get; } = [];
 
         public Activity? StartCalling(string callQueueName, string messagingSystem, string messageId, string correlationId)
         {
@@ -483,7 +509,7 @@ public class CallSubmitterTests
 
         public void RecordSucceeded(string callQueueName, double durationMs) { }
 
-        public void RecordFailed(string callQueueName) { }
+        public void RecordFailed(string callQueueName) => Failed.Add(callQueueName);
 
         public Activity? StartReceivingResponse(string replyQueueName, string messagingSystem, ActivityContext parentContext, string messageId, string correlationId) => null;
     }

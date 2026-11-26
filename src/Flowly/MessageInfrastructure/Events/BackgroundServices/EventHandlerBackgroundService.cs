@@ -63,7 +63,15 @@ internal class EventHandlerBackgroundService<TEvent, THandler>(
             return;
         }
 
-        activity.ApplyTagsFrom(receivedMessage.Body);
+        try
+        {
+            activity.ApplyTagsFrom(receivedMessage.Body);
+        }
+        catch
+        {
+            activity.MarkFailed();
+            throw;
+        }
 
         await using var scope = serviceScopeFactory.CreateAsyncScope();
 
@@ -112,7 +120,16 @@ internal class EventHandlerBackgroundService<TEvent, THandler>(
         var currentRetry = receivedMessage.Properties.RetryCount;
         if (currentRetry < settings.MaxRetries)
         {
-            await RepublishForRetry(receivedMessage, currentRetry + 1, cancellationToken);
+            try
+            {
+                await RepublishForRetry(receivedMessage, currentRetry + 1, cancellationToken);
+            }
+            catch
+            {
+                activity.MarkFailed();
+                throw;
+            }
+
             activity.MarkRetried();
             instrumentation.RecordRetried(settings.HandlerName, settings.TopicName);
             logger.LogWarning("{HandlerName} event handling failed, retrying (attempt {Next}/{Max})", settings.HandlerName, currentRetry + 1, settings.MaxRetries);

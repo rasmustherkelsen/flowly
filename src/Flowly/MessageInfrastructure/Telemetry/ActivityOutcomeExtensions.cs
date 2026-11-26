@@ -21,6 +21,8 @@ internal static class ActivityOutcomeExtensions
         activity?.SetTag(OutcomeTag, "failed");
     }
 
+    internal static void MarkLateCallResponse(this Activity? activity) => activity?.AddEvent(new ActivityEvent("flowly.call.response.late"));
+
     internal static void MarkHalted(this Activity? activity, string reason)
     {
         activity?.SetStatus(ActivityStatusCode.Error);

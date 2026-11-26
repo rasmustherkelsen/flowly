@@ -492,10 +492,16 @@ public class CallMessageHandlingStrategyTests
 
     private record PingMessage(string Payload) : IReturns<PongMessage>;
 
-    private record PongMessage(string Echo) : IOpenTelemetryTagsProvider
+    private record PongMessage(string Echo, Exception? TagsException = null) : IOpenTelemetryTagsProvider
     {
         public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() =>
-            [new("echo.value", Echo)];
+            TagsException is null ? [new("echo.value", Echo)] : throw TagsException;
+    }
+
+    private sealed class ThrowingTagsReplyCallHandler(Exception tagsException) : CallHandler<PingMessage, PongMessage>
+    {
+        protected override Task<PongMessage> Handle(IMessageContext<PingMessage> messageContext)
+            => Task.FromResult(new PongMessage("unused", tagsException));
     }
 
     private sealed class EchoCallHandler : CallHandler<PingMessage, PongMessage>
@@ -658,9 +664,11 @@ public class CallMessageHandlingStrategyTests
             return CapturedActivity;
         }
 
+        public List<string> ResponseFailed { get; } = [];
+
         public void RecordResponseSent(string callQueueName, double durationMs) { }
 
-        public void RecordResponseFailed(string callQueueName) { }
+        public void RecordResponseFailed(string callQueueName) => ResponseFailed.Add(callQueueName);
     }
 
     public class ResponseSendInstrumentation
@@ -748,6 +756,26 @@ public class CallMessageHandlingStrategyTests
             await strategy.HandleMessage(receivedMessage, scope.ServiceProvider, CancellationToken.None);
 
             Assert.Equal("echo: payload", instrumentation.CapturedActivity?.GetTagItem("echo.value"));
+        }
+
+        [Fact]
+        public async Task WhenTheReplyTagCodeThrows_SendsNoReplyMarksTheResponseSpanFailedRecordsTheFailureAndRethrows()
+        {
+            var instrumentation = new ActivityCapturingHandlerInstrumentation();
+            var sender = new CapturingSender();
+            var (strategy, _) = CreateStrategy(sender, instrumentation: instrumentation);
+            var tagsException = new InvalidOperationException("boom");
+            using var serviceProvider = new ServiceCollection()
+                .AddScoped<CallHandler<PingMessage, PongMessage>>(_ => new ThrowingTagsReplyCallHandler(tagsException))
+                .BuildServiceProvider();
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => strategy.HandleMessage(CreateReceivedMessage(), serviceProvider, CancellationToken.None));
+
+            Assert.Same(tagsException, exception);
+            Assert.Null(sender.SentMessage);
+            Assert.Equal("failed", instrumentation.CapturedActivity?.GetTagItem("outcome"));
+            Assert.Equal(ActivityStatusCode.Error, instrumentation.CapturedActivity?.Status);
+            Assert.Equal(["ping"], instrumentation.ResponseFailed);
         }
     }
 }

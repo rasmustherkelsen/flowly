@@ -48,9 +48,14 @@ internal sealed class CallReturnQueueBackgroundService<TReturn>(
         try
         {
             if (pendingCallRegistry.TryResolve(correlationId, receivedMessage.Body))
+            {
                 activity.MarkSucceeded();
+            }
             else
+            {
+                activity.MarkLateCallResponse();
                 logger.LogDebug("Received call response with CorrelationId '{CorrelationId}' but no pending call was found — caller may have timed out", correlationId);
+            }
         }
         catch
         {

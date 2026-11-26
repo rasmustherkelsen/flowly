@@ -74,7 +74,15 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
             return;
         }
 
-        activity.ApplyTagsFrom(receivedMessage.Body);
+        try
+        {
+            activity.ApplyTagsFrom(receivedMessage.Body);
+        }
+        catch
+        {
+            activity.MarkFailed();
+            throw;
+        }
 
         await using var scope = serviceScopeFactory.CreateAsyncScope();
 
@@ -110,7 +118,16 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
         var currentRetry = receivedMessage.Properties.RetryCount;
         if (currentRetry < handlerSettings.MaxRetries)
         {
-            await RepublishForRetry(receivedMessage, currentRetry + 1, cancellationToken);
+            try
+            {
+                await RepublishForRetry(receivedMessage, currentRetry + 1, cancellationToken);
+            }
+            catch
+            {
+                activity.MarkFailed();
+                throw;
+            }
+
             activity.MarkRetried();
             handlerInstrumentation.RecordRetried(handlerSettings.HandlerName, handlerSettings.QueueName);
             _logger.LogWarning("{HandlerName} message handling failed, retrying (attempt {Next}/{Max})",

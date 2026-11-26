@@ -117,10 +117,11 @@ public class CallReturnQueueBackgroundServiceTests
 
             Assert.Equal("success", responseActivity.GetTagItem("outcome"));
             Assert.Equal(ActivityStatusCode.Unset, responseActivity.Status);
+            Assert.Empty(responseActivity.Events);
         }
 
         [Fact]
-        public async Task WhenNoPendingCall_SetsNoOutcomeOnTheResponseSpan()
+        public async Task WhenNoPendingCall_SetsNoOutcomeAndAddsTheLateResponseEventToTheResponseSpan()
         {
             using var responseActivity = new Activity("flowly.call.response ping-reply");
             var (service, processor, _) = Build(
@@ -135,6 +136,7 @@ public class CallReturnQueueBackgroundServiceTests
 
             Assert.Null(responseActivity.GetTagItem("outcome"));
             Assert.Equal(ActivityStatusCode.Unset, responseActivity.Status);
+            Assert.Single(responseActivity.Events, e => e.Name == "flowly.call.response.late");
         }
 
         [Fact]

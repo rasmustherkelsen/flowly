@@ -41,13 +41,13 @@ internal class CallSubmitter<TMessage, TReturn>(
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(timeout);
 
-        var responseTask = pendingCallRegistry.Register(correlationId, timeoutCts.Token);
-
         using var activity = callerInstrumentation.StartCalling(callQueueName, client.MessagingSystem, messageId, correlationId);
-        activity.ApplyTagsFrom(message);
 
         try
         {
+            activity.ApplyTagsFrom(message);
+
+            var responseTask = pendingCallRegistry.Register(correlationId, timeoutCts.Token);
             var sender = await client.CreateMessageBusSender(callQueueName);
 
             await sender.SendMessage(

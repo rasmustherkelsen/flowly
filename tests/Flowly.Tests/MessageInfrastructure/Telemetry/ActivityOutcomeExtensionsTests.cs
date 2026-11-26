@@ -78,6 +78,31 @@ public class ActivityOutcomeExtensionsTests
         }
     }
 
+    public class MarkLateCallResponse
+    {
+        [Fact]
+        public void AddsLateResponseEventWithoutOutcomeOrStatus()
+        {
+            using var activity = new Activity("test").Start();
+
+            activity.MarkLateCallResponse();
+
+            Assert.Single(activity.Events, e => e.Name == "flowly.call.response.late");
+            Assert.Null(activity.GetTagItem("outcome"));
+            Assert.Equal(ActivityStatusCode.Unset, activity.Status);
+        }
+
+        [Fact]
+        public void WithNullActivity_LeavesTheCurrentActivityUntouched()
+        {
+            using var current = new Activity("test").Start();
+
+            ((Activity?)null).MarkLateCallResponse();
+
+            Assert.Empty(current.Events);
+        }
+    }
+
     public class MarkHalted
     {
         [Fact]

@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using System.Diagnostics;
 using Flowly.Tests.Fakes;
 using Flowly.Tests.MessageInfrastructure.Telemetry;
+using Flowly.MessageInfrastructure.Telemetry;
 
 namespace Flowly.Tests.MessageInfrastructure.Events.BackgroundServices;
 
@@ -252,6 +253,53 @@ public class EventHandlerBackgroundServiceTests
 
             SpanScenario.AssertUntouched(userActivity);
             spanScenario.AssertOutcome("flowly.event.handle order-placed", "success");
+            await backgroundService.StopAsync(CancellationToken.None);
+        }
+
+        [Fact]
+        public async Task WhenTheTagCodeThrows_MarksTheEventSpanFailedAndRethrowsWithoutRunningTheHandler()
+        {
+            using var eventHandlerInstrumentation = new EventHandlerInstrumentation();
+            var (backgroundService, client, handler) = Build(instrumentation: eventHandlerInstrumentation);
+            await backgroundService.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            using var spanScenario = new SpanScenario(SpanAvailability.Started);
+            var tagsException = new InvalidOperationException("boom");
+            var receivedMessage = new FakeReceivedMessage<TestEvent>(new TestEvent("order-1", tagsException));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => processor.FireProcessMessage(receivedMessage));
+
+            Assert.Same(tagsException, exception);
+            Assert.Null(handler.ReceivedContext);
+            Assert.False(receivedMessage.Completed);
+            Assert.False(receivedMessage.DeadLettered);
+            spanScenario.AssertOutcome("flowly.event.handle order-placed", "failed");
+            await backgroundService.StopAsync(CancellationToken.None);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task WhenTheRetryRepublishFails_SetsFailedOnlyOnTheSpanStartedForTheEventAndRethrows(SpanAvailability spanAvailability)
+        {
+            using var eventHandlerInstrumentation = new EventHandlerInstrumentation();
+            var (backgroundService, client, handler) = Build(maxRetries: 1, instrumentation: eventHandlerInstrumentation);
+            handler.ThrowOnNext = new InvalidOperationException("boom");
+            var republishFailure = new TimeoutException("broker down");
+            client.FailureToThrowOnCreateEventRetrySender = republishFailure;
+            await backgroundService.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            using var spanScenario = new SpanScenario(spanAvailability);
+            var receivedMessage = new FakeReceivedMessage<TestEvent>(new TestEvent("order-1"));
+
+            var exception = await Assert.ThrowsAsync<TimeoutException>(() => processor.FireProcessMessage(receivedMessage));
+
+            Assert.Same(republishFailure, exception);
+            Assert.False(receivedMessage.Completed);
+            spanScenario.AssertOutcome("flowly.event.handle order-placed", "failed");
             await backgroundService.StopAsync(CancellationToken.None);
         }
     }
@@ -741,7 +789,10 @@ public class EventHandlerBackgroundServiceTests
 
     private interface IUnrelatedEvent;
 
-    private record TestEvent(string Value) : IAuditedEvent;
+    private record TestEvent(string Value, Exception? TagsException = null) : IAuditedEvent, IOpenTelemetryTagsProvider
+    {
+        public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() => TagsException is null ? [] : throw TagsException;
+    }
 
     private sealed class ScopedState
     {
@@ -916,6 +967,8 @@ public class EventHandlerBackgroundServiceTests
 
         public List<RecordingEventBusSender> RetrySenders { get; } = new();
 
+        public Exception? FailureToThrowOnCreateEventRetrySender { get; set; }
+
         public Task<IMessageBusProcessor<TMessage>> CreateProcessor<TMessage>(string queueName, MessageBusProcessorOptions options) => throw new NotImplementedException();
 
         public Task<IMessageBusReceiver> CreateReceiver(string queueName) => throw new NotImplementedException();
@@ -939,6 +992,9 @@ public class EventHandlerBackgroundServiceTests
 
         public Task<IMessageBusSender> CreateEventRetrySender(string topicName, string subscriptionName)
         {
+            if (FailureToThrowOnCreateEventRetrySender is not null)
+                return Task.FromException<IMessageBusSender>(FailureToThrowOnCreateEventRetrySender);
+
             var sender = new RecordingEventBusSender(topicName, subscriptionName);
             RetrySenders.Add(sender);
             return Task.FromResult<IMessageBusSender>(sender);

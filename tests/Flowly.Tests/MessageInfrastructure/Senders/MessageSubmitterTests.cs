@@ -335,6 +335,24 @@ public class MessageSubmitterTests
 
             Assert.Null(instrumentation.Activity.GetTagItem("order.id"));
         }
+
+        [Fact]
+        public async Task WhenTheTagCodeThrows_SendsNothingMarksTheSpanFailedRecordsTheFailureAndRethrows()
+        {
+            var instrumentation = new ActivityReturningStubInstrumentation();
+            var sender = new CapturingSender();
+            var registry = new SingleClientRegistry(new FakeMessageBusClient(sender), "primary");
+            var messageSubmitter = new MessageSubmitter<ThrowingTagsOrder>(registry, "orders", "primary", instrumentation, SendStepRunner.None);
+            var message = new ThrowingTagsOrder(new InvalidOperationException("boom"));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => messageSubmitter.Submit(message, CancellationToken.None));
+
+            Assert.Same(message.Exception, exception);
+            Assert.Empty(sender.SentMessages);
+            Assert.Equal("failed", instrumentation.Activity.GetTagItem("outcome"));
+            Assert.Equal(ActivityStatusCode.Error, instrumentation.Activity.Status);
+            Assert.Equal(["orders"], instrumentation.Failed);
+        }
     }
 
     public class WithSendSteps
@@ -615,6 +633,11 @@ public class MessageSubmitterTests
             [new("order.id", OrderId)];
     }
 
+    private record ThrowingTagsOrder(Exception Exception) : IOpenTelemetryTagsProvider
+    {
+        public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() => throw Exception;
+    }
+
     private sealed class SingleClientRegistry(IMessageBusClient client, string primary) : IMessageBusClientRegistry
     {
         public string PrimaryProviderName { get; } = primary;
@@ -720,6 +743,7 @@ public class MessageSubmitterTests
     private sealed class ActivityReturningStubInstrumentation : ISubmitterInstrumentation
     {
         public Activity Activity { get; } = new Activity("flowly.send test").Start();
+        public List<string> Failed { get; } = [];
 
         public bool IsEnabled => true;
 
@@ -727,7 +751,7 @@ public class MessageSubmitterTests
 
         public void RecordSent(string queueName, double durationMs) { }
 
-        public void RecordFailed(string queueName) { }
+        public void RecordFailed(string queueName) => Failed.Add(queueName);
     }
 
     private sealed class StubSubmitterInstrumentation : ISubmitterInstrumentation

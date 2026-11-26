@@ -230,6 +230,28 @@ public class MessageProcessingBackgroundServiceTests
             spanScenario.AssertOutcome("flowly.handle test-queue", outcome);
             await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
         }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task WhenTheRetryRepublishFails_SetsFailedOnlyOnTheSpanStartedForTheMessageAndRethrows(SpanAvailability spanAvailability)
+        {
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var (messageProcessingBackgroundService, client) = BuildWithSteps([], [typeof(ThrowingStep)], maxRetries: 1, instrumentation: handlerInstrumentation);
+            var republishFailure = new InvalidOperationException("broker down");
+            client.FailureToThrowOnCreateMessageBusSender = republishFailure;
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            using var spanScenario = new SpanScenario(spanAvailability);
+            var receivedMessage = new FakeReceivedMessage<TestMessage>(new TestMessage("hello"));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => processor.FireProcessMessage(receivedMessage));
+
+            Assert.Same(republishFailure, exception);
+            Assert.False(receivedMessage.Completed);
+            spanScenario.AssertOutcome("flowly.handle test-queue", "failed");
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+        }
     }
 
     [Collection(TelemetryTestCollection.Name)]
@@ -605,14 +627,35 @@ public class MessageProcessingBackgroundServiceTests
 
             Assert.Null(instrumentation.Activity.GetTagItem("order.id"));
         }
+
+        [Fact]
+        public async Task WhenTheTagCodeThrows_MarksTheHandlerSpanFailedAndRethrowsWithoutSettlingTheMessage()
+        {
+            var instrumentation = new ActivityReturningHandlerInstrumentation();
+            var (service, client) = BuildTagged(instrumentation);
+            await service.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            var tagsException = new InvalidOperationException("boom");
+            var receivedMessage = new FakeReceivedMessage<TaggedTestMessage>(new TaggedTestMessage("order-123", tagsException));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => processor.FireProcessMessage(receivedMessage));
+
+            await service.StopAsync(CancellationToken.None);
+            Assert.Same(tagsException, exception);
+            Assert.False(receivedMessage.Completed);
+            Assert.False(receivedMessage.DeadLettered);
+            Assert.Equal("failed", instrumentation.Activity.GetTagItem("outcome"));
+            Assert.Equal(ActivityStatusCode.Error, instrumentation.Activity.Status);
+        }
     }
 
     private record TestMessage(string Value);
 
-    private record TaggedTestMessage(string OrderId) : IOpenTelemetryTagsProvider
+    private record TaggedTestMessage(string OrderId, Exception? TagsException = null) : IOpenTelemetryTagsProvider
     {
         public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() =>
-            [new("order.id", OrderId)];
+            TagsException is null ? [new("order.id", OrderId)] : throw TagsException;
     }
 
     private class NoOpTaggedHandler : MessageHandler<TaggedTestMessage>
@@ -836,6 +879,8 @@ public class MessageProcessingBackgroundServiceTests
 
         public List<MessageProperties> RepublishedProperties { get; } = [];
 
+        public Exception? FailureToThrowOnCreateMessageBusSender { get; set; }
+
         public Task<IMessageBusProcessor<TMessage>> CreateProcessor<TMessage>(string queueName, MessageBusProcessorOptions options)
         {
             var processor = new FakeMessageBusProcessor<TMessage>(queueName, options);
@@ -854,7 +899,9 @@ public class MessageProcessingBackgroundServiceTests
         }
 
         public Task<IMessageBusSender> CreateMessageBusSender(string queueName)
-            => Task.FromResult<IMessageBusSender>(new RecordingMessageBusSender(RepublishedRetryCounts, RepublishedProperties));
+            => FailureToThrowOnCreateMessageBusSender is null
+                ? Task.FromResult<IMessageBusSender>(new RecordingMessageBusSender(RepublishedRetryCounts, RepublishedProperties))
+                : Task.FromException<IMessageBusSender>(FailureToThrowOnCreateMessageBusSender);
 
         public Task<IDeadLetterReceiver> CreateDeadLetterReceiver(string queueName)
         {

@@ -263,6 +263,27 @@ public class DeadLetterServiceTests
         [InlineData(SpanAvailability.Started)]
         [InlineData(SpanAvailability.NoListener)]
         [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task WhenTheClaimThrows_SetsFailedOnlyOnTheSpanStartedForTheRequeueAndRethrows(SpanAvailability spanAvailability)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var deadLetterOperationInstrumentation = new DeadLetterOperationInstrumentation();
+            var failure = new InvalidOperationException("database down");
+            var repository = new FakeDeadLetterRepository { FailureToThrowOnMarkAsRequeued = failure };
+            repository.Add(BuildDeadLetter("msg-1"));
+            var messageBusClient = new FakeMessageBusClient();
+            var deadLetterService = BuildService(repository, messageBusClient, deadLetterOperationInstrumentation);
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => deadLetterService.Requeue("msg-1"));
+
+            Assert.Same(failure, exception);
+            Assert.Empty(messageBusClient.CreatedSenders);
+            spanScenario.AssertOutcome("flowly.deadletter.requeue test-queue", "failed");
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
         public async Task WhenThePublishFails_SetsFailedOnlyOnTheSpanStartedForTheRequeue(SpanAvailability spanAvailability)
         {
             using var spanScenario = new SpanScenario(spanAvailability);
