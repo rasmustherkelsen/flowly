@@ -11,7 +11,7 @@ public class FlowlysysMessageConventionTests
     public class AllFlowlysysTypes
     {
         [Fact]
-        public void ImplementIFlowlySystemMessageInEveryAssemblyTheDashboardCanHost()
+        public void ImplementIFlowlySystemMessageInTheCoreJobsDeadLettersInMemoryAndDashboardAssemblies()
         {
             Assembly[] assemblies =
             [

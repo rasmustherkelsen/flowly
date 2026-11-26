@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Flowly.Dashboard.Tests.Fakes;
 using Flowly.Dashboard.Tests.Helpers;
 using Flowly.Jobs;
 using Flowly.MessageInfrastructure;
@@ -110,19 +111,24 @@ public class InternalSubmitterTests
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
-        public async Task TriggeringARecurringJob_Returns200(bool dotCase)
+        public async Task TriggeringARecurringJob_SendsTheStartMessageForThatJob(bool dotCase)
         {
-            await using var app = CreateApp(dotCase, builder => builder.AddJobSubmitter<ImportOrders>());
+            var messageSender = new RecordingMessageSender();
+            var jobId = Guid.NewGuid();
+            await using var app = CreateApp(dotCase, builder => builder.AddJobSubmitter<ImportOrders>(), services => services.AddSingleton<IMessageSender>(messageSender));
             await app.StartAsync();
             using var client = app.GetTestClient();
 
-            var response = await client.PostAsync($"/flowly/api/recurring-jobs/{Guid.NewGuid()}/trigger", null);
+            var response = await client.PostAsync($"/flowly/api/recurring-jobs/{jobId}/trigger", null);
 
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var submission = Assert.Single(messageSender.Submissions);
+            Assert.Equal("FlowlysysStartRecurringJobMessage", submission.MessageType.Name);
+            Assert.Equal(jobId, submission.MessageType.GetProperty("JobId")!.GetValue(submission.Message));
         }
     }
 
-    private static WebApplication CreateApp(bool dotCase, Action<IFlowlyBuilder> configure)
+    private static WebApplication CreateApp(bool dotCase, Action<IFlowlyBuilder> configure, Action<IServiceCollection>? configureServices = null)
         => DashboardTestApp.Create(
             configure,
             options =>
@@ -131,7 +137,8 @@ public class InternalSubmitterTests
                 {
                     options.WithTopologyNameResolver<DotCaseTopologyNameResolver>();
                 }
-            });
+            },
+            configureServices);
 
     private static SubmitterDispatcher GetDispatcher(WebApplication app) => app.Services.GetRequiredService<SubmitterDispatcher>();
 
