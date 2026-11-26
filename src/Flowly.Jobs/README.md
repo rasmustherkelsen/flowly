@@ -56,7 +56,7 @@ public class ReportController(IJobMessageSender jobSender)
 
 ### Tracing
 
-With telemetry enabled, `QueueJob` starts a `flowly.send {queueName}` producer span (`messaging.message.id` is the `JobId`) and records the `flowly.message.submitter.*` metrics. The span of the internal message that creates the job record is its child, and so is the job handler's `flowly.handle {queueName}` span on the first delivery (on RabbitMQ and Azure Service Bus a retry is a child of the previous attempt's span). A job message that implements `IOpenTelemetryTagsProvider` gets its custom tags on the send span and the handler span. `GetOpenTelemetryTags()` runs before anything is sent: when it throws, `QueueJob` throws that exception and no job is created.
+With telemetry enabled, `QueueJob` starts a `flowly.send {queueName}` producer span (`messaging.message.id` is the `JobId`) and records the `flowly.message.submitter.*` metrics. The span of the internal message that creates the job record is its child, and so is the job handler's `flowly.handle {queueName}` span on the first delivery (on RabbitMQ and Azure Service Bus a retry is a child of the previous attempt's span). The span of the internal message follows the sampling decision of the job's span, so both are exported or neither is. A job message that implements `IOpenTelemetryTagsProvider` gets its custom tags on the send span and the handler span. When the span is started, `GetOpenTelemetryTags()` runs before anything is sent: when it throws, `QueueJob` throws that exception and no job is created. When no span is started, because nothing listens to the Flowly activity source, the tag code does not run.
 
 ## Recurring Jobs
 

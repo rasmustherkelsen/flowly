@@ -343,6 +343,38 @@ public class JobSubmitterTests
             Assert.Equal(jobSpan.SpanId, createJobStateSpan.ParentSpanId);
         }
 
+        [Theory]
+        [InlineData(CallerActivity.None, 0, 0)]
+        [InlineData(CallerActivity.None, 1, 2)]
+        [InlineData(CallerActivity.Unrecorded, 0, 20)]
+        [InlineData(CallerActivity.Unrecorded, 1, 20)]
+        [InlineData(CallerActivity.Recorded, 0, 20)]
+        [InlineData(CallerActivity.Recorded, 1, 20)]
+        public async Task CreateJobStateSpanFollowsTheSamplingDecisionOfTheJobSpanInItsTrace(CallerActivity callerActivity, int sampledRootsOutOfTen, int expectedRecordedJobSpans)
+        {
+            Activity.Current = null;
+            var activities = new List<Activity>();
+            using var activityListener = StartParentBasedListening(activities, sampledRootsOutOfTen);
+            using var caller = StartCaller(callerActivity);
+            using var submitterInstrumentation = new SubmitterInstrumentation();
+            var jobSubmitter = CreateSubmitterSendingJobState(submitterInstrumentation);
+
+            for (var i = 0; i < 20; i++)
+            {
+                await jobSubmitter.SubmitJob(new TaggedJobMessage("order-123"));
+            }
+
+            var spanPairs = activities.Chunk(2).Select(pair => SpansOf([.. pair])).ToList();
+            Assert.Equal(20, spanPairs.Count);
+            Assert.All(spanPairs, spanPair =>
+            {
+                Assert.Equal(spanPair.JobSpan.TraceId, spanPair.CreateJobStateSpan.TraceId);
+                Assert.Equal(spanPair.JobSpan.SpanId, spanPair.CreateJobStateSpan.ParentSpanId);
+                Assert.Equal(spanPair.JobSpan.Recorded, spanPair.CreateJobStateSpan.Recorded);
+            });
+            Assert.Equal(expectedRecordedJobSpans, spanPairs.Count(spanPair => spanPair.JobSpan.Recorded));
+        }
+
         [Fact]
         public async Task WhenTheTagCodeThrows_SendsNothingMarksTheProducerSpanAsFailedAndRethrowsTheSameException()
         {
@@ -536,6 +568,32 @@ public class JobSubmitterTests
         }
 
         private static Activity StartCallerActivity() => new Activity("caller") { ActivityTraceFlags = ActivityTraceFlags.Recorded }.Start();
+
+        private static Activity? StartCaller(CallerActivity callerActivity) => callerActivity switch
+        {
+            CallerActivity.Unrecorded => new Activity("caller").Start(),
+            CallerActivity.Recorded => StartCallerActivity(),
+            _ => null,
+        };
+
+        private static ActivityListener StartParentBasedListening(List<Activity> stoppedActivities, int sampledRootsOutOfTen)
+        {
+            var rootCount = 0;
+            var activityListener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == FlowlyInstrumentationConstants.ActivitySourceName,
+                Sample = (ref ActivityCreationOptions<ActivityContext> options) => options.Parent.TraceId == default
+                    ? SampledWhen(rootCount++ % 10 < sampledRootsOutOfTen)
+                    : SampledWhen(options.Parent.TraceFlags.HasFlag(ActivityTraceFlags.Recorded)),
+                ActivityStopped = stoppedActivities.Add,
+            };
+
+            ActivitySource.AddActivityListener(activityListener);
+
+            return activityListener;
+        }
+
+        private static ActivitySamplingResult SampledWhen(bool sampled) => sampled ? ActivitySamplingResult.AllDataAndRecorded : ActivitySamplingResult.PropagationData;
     }
 
     public class WithSendSteps
@@ -709,6 +767,13 @@ public class JobSubmitterTests
 
         private static int CountJobMessages(FakeMessageBusClient messageBusClient)
             => messageBusClient.CreatedSenders.Contains("some-job-queue") ? messageBusClient.GetSender("some-job-queue").SentMessages.Count : 0;
+    }
+
+    public enum CallerActivity
+    {
+        None,
+        Unrecorded,
+        Recorded,
     }
 
     private static SendStepRunner CreateRunner(IServiceProvider serviceProvider, params Type[] stepTypes)

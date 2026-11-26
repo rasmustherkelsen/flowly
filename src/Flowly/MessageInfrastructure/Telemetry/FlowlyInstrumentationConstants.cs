@@ -163,14 +163,29 @@ public static class FlowlyInstrumentationConstants
     /// <summary>
     ///     Resolves the <see cref="ActivityContext" /> to use as the parent for a producer (send/publish) span.
     /// </summary>
+    /// <returns>
+    ///     <c>default(ActivityContext)</c> when there is no <see cref="Activity.Current" />; the context of <see cref="Activity.Current" /> when it is
+    ///     recorded or was started by Flowly's own activity source; otherwise a fresh context with a new <see cref="ActivityTraceId" /> and the
+    ///     <see cref="ActivityTraceFlags.Recorded" /> flag.
+    /// </returns>
     /// <remarks>
-    ///     When <c>default(ActivityContext)</c> is passed to <c>ActivitySource.StartActivity</c>, the .NET
-    ///     runtime falls back to <c>Activity.Current.Context</c> before invoking OTel listeners. If
-    ///     <c>Activity.Current</c> is an unsampled activity — e.g. the ASP.NET Core request activity when
-    ///     <c>AddAspNetCoreInstrumentation()</c> is not registered — <c>ParentBasedSampler</c> propagates the
-    ///     "not sampled" decision and drops the Flowly span. Explicitly supplying a fresh context with a new
-    ///     <see cref="ActivityTraceId" /> bypasses the runtime's substitution and lets the sampler make an
-    ///     independent decision.
+    ///     <para>
+    ///         Without a current activity the span is the root of a new trace, and a recorded current activity is its parent.
+    ///     </para>
+    ///     <para>
+    ///         An unrecorded current activity started by Flowly itself is a Flowly span the sampler decided not to record, which the OpenTelemetry
+    ///         SDK still creates to carry that decision (for example the <c>flowly.send</c> span of a queued job, or a <c>flowly.handle</c> span).
+    ///         Its context is the parent as well, so the spans sent inside it, such as the create-job-state message of a job, follow its sampling
+    ///         decision and stay in its trace.
+    ///     </para>
+    ///     <para>
+    ///         Any other unrecorded current activity belongs to the caller, for example the ASP.NET Core request activity when
+    ///         <c>AddAspNetCoreInstrumentation()</c> is not registered. Passing <c>default(ActivityContext)</c> would not avoid it, because the .NET
+    ///         runtime then falls back to <c>Activity.Current.Context</c> before invoking the listeners, and <c>ParentBasedSampler</c> would
+    ///         propagate the "not sampled" decision and drop the Flowly span. A fresh context with a new <see cref="ActivityTraceId" /> and the
+    ///         <see cref="ActivityTraceFlags.Recorded" /> flag starts the span in a new trace instead; <c>ParentBasedSampler</c> treats that flag as
+    ///         a sampled parent and records the span.
+    ///     </para>
     /// </remarks>
     internal static ActivityContext ResolveProducerParentContext()
     {
@@ -179,9 +194,11 @@ public static class FlowlyInstrumentationConstants
         if (current == null)
             return default;
 
-        if (current.Recorded)
+        if (current.Recorded || IsStartedByFlowly(current))
             return current.Context;
 
         return new ActivityContext(ActivityTraceId.CreateRandom(), default, ActivityTraceFlags.Recorded);
     }
+
+    private static bool IsStartedByFlowly(Activity activity) => ReferenceEquals(activity.Source, ActivitySource);
 }
