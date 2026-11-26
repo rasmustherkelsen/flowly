@@ -569,44 +569,6 @@ public class JobStateRepositoryTests
             { "failed attempt delivered twice, the second retried and still running", JobState.Started, null, 1 }
         };
 
-        private static readonly Dictionary<string, Func<JobStateRepository, JobId, Task>[]> StateMessageScenarios = new()
-        {
-            ["failure"] = [StartedAt(0, 0), FailedAt(1, 0)],
-            ["completion"] = [StartedAt(0, 0), CompletedAt(1, 0)],
-            ["completion after retries"] = [StartedAt(0, 0), StartedAt(1, 1), StartedAt(2, 2), CompletedAt(3, 2)],
-            ["failure after retries"] = [StartedAt(0, 0), StartedAt(1, 1), FailedAt(2, 1)],
-            ["failure and completion of a redelivered attempt"] = [StartedAt(0, 0), FailedAt(1, 0), StartedAt(2, 0), CompletedAt(3, 0)],
-            ["completion and failure of a redelivered attempt"] = [StartedAt(0, 0), CompletedAt(1, 0), StartedAt(2, 0), FailedAt(3, 0)],
-            ["completed attempt delivered twice, the second retried and failed"] = [StartedAt(0, 0), CompletedAt(1, 0), StartedAt(2, 0), StartedAt(3, 1), FailedAt(4, 1)],
-            ["failed attempt delivered twice, the second retried and still running"] = [StartedAt(0, 0), FailedAt(1, 0), StartedAt(2, 0), StartedAt(3, 1)]
-        };
-
-        private static Func<JobStateRepository, JobId, Task> StartedAt(int second, int attempt)
-            => (jobStateRepository, jobId) => jobStateRepository.UpdateJobState(Started(jobId, BaseTime.AddSeconds(second), attempt));
-
-        private static Func<JobStateRepository, JobId, Task> CompletedAt(int second, int attempt)
-            => (jobStateRepository, jobId) => jobStateRepository.UpdateJobState(Completed(jobId, BaseTime.AddSeconds(second), attempt));
-
-        private static Func<JobStateRepository, JobId, Task> FailedAt(int second, int attempt)
-            => (jobStateRepository, jobId) => jobStateRepository.UpdateJobFailed(Failed(jobId, BaseTime.AddSeconds(second), "real reason", attempt));
-
-        private static IEnumerable<T[]> Permutations<T>(T[] items)
-        {
-            if (items.Length <= 1)
-            {
-                yield return items;
-                yield break;
-            }
-
-            for (var i = 0; i < items.Length; i++)
-            {
-                foreach (var rest in Permutations(items.Where((_, index) => index != i).ToArray()))
-                {
-                    yield return [items[i], ..rest];
-                }
-            }
-        }
-
         [Fact]
         public async Task WithStarted_SecondLateStartAfterRealFailure_KeepsFaultReason()
         {
@@ -1312,6 +1274,44 @@ public class JobStateRepositoryTests
             await jobStateRepository.FailHungJobs(Threshold);
 
             Assert.Equal(lateState, (await GetJob(factory, jobId)).CurrentState);
+        }
+    }
+
+    private static readonly Dictionary<string, Func<JobStateRepository, JobId, Task>[]> StateMessageScenarios = new()
+    {
+        ["failure"] = [StartedAt(0, 0), FailedAt(1, 0)],
+        ["completion"] = [StartedAt(0, 0), CompletedAt(1, 0)],
+        ["completion after retries"] = [StartedAt(0, 0), StartedAt(1, 1), StartedAt(2, 2), CompletedAt(3, 2)],
+        ["failure after retries"] = [StartedAt(0, 0), StartedAt(1, 1), FailedAt(2, 1)],
+        ["failure and completion of a redelivered attempt"] = [StartedAt(0, 0), FailedAt(1, 0), StartedAt(2, 0), CompletedAt(3, 0)],
+        ["completion and failure of a redelivered attempt"] = [StartedAt(0, 0), CompletedAt(1, 0), StartedAt(2, 0), FailedAt(3, 0)],
+        ["completed attempt delivered twice, the second retried and failed"] = [StartedAt(0, 0), CompletedAt(1, 0), StartedAt(2, 0), StartedAt(3, 1), FailedAt(4, 1)],
+        ["failed attempt delivered twice, the second retried and still running"] = [StartedAt(0, 0), FailedAt(1, 0), StartedAt(2, 0), StartedAt(3, 1)]
+    };
+
+    private static Func<JobStateRepository, JobId, Task> StartedAt(int second, int attempt)
+        => (jobStateRepository, jobId) => jobStateRepository.UpdateJobState(Started(jobId, BaseTime.AddSeconds(second), attempt));
+
+    private static Func<JobStateRepository, JobId, Task> CompletedAt(int second, int attempt)
+        => (jobStateRepository, jobId) => jobStateRepository.UpdateJobState(Completed(jobId, BaseTime.AddSeconds(second), attempt));
+
+    private static Func<JobStateRepository, JobId, Task> FailedAt(int second, int attempt)
+        => (jobStateRepository, jobId) => jobStateRepository.UpdateJobFailed(Failed(jobId, BaseTime.AddSeconds(second), "real reason", attempt));
+
+    private static IEnumerable<T[]> Permutations<T>(T[] items)
+    {
+        if (items.Length <= 1)
+        {
+            yield return items;
+            yield break;
+        }
+
+        for (var i = 0; i < items.Length; i++)
+        {
+            foreach (var rest in Permutations(items.Where((_, index) => index != i).ToArray()))
+            {
+                yield return [items[i], ..rest];
+            }
         }
     }
 

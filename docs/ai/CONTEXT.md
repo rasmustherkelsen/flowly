@@ -597,7 +597,7 @@ Rules for a message of attempt `a` (each is one conditional `ExecuteUpdateAsync`
 
 | Message | Applied when | Effect |
 |---|---|---|
-| `Started` of attempt `a` | recurring job, or `a >= RetryAttempt` and (`EndedAttempt` is null or `a > EndedAttempt`) | state `Started`, `Started` = its time, `Completed` cleared, `RetryAttempt = a`; `FaultReason` cleared when it is `Hung job` or the reported end of an earlier attempt, a reason without `EndedAttempt` (older job service) is kept |
+| `Started` of attempt `a` | recurring job, or `a >= RetryAttempt` and (`EndedAttempt` is null or `a > EndedAttempt`) | state `Started`, `Started` = its time, `Completed` cleared, `RetryAttempt = a`; `FaultReason` cleared when it is `Hung job` or when `EndedAttempt` is set (an end of an earlier attempt was reported), otherwise kept |
 | `Started` of attempt `a`, otherwise | `Started` is null or `a > RetryAttempt` | only `Started` and `RetryAttempt` are filled in, so the start time of an attempt whose end arrived first is not lost; state, `Completed` and `FaultReason` are kept |
 | `Completed` of attempt `a` | `a >= RetryAttempt` and (`EndedAttempt` is null or `a >= EndedAttempt`) | state `Completed`, `Completed` = its time, `FaultReason` cleared, `EndedAttempt = a` |
 | Failure of attempt `a` | as `Completed`, except when `EndedAttempt == a` and the job is `Completed` | state `Failed`, `Completed` = its time, `FaultReason` = reason (cut to 1024 characters, the column size), `EndedAttempt = a` |
@@ -611,6 +611,8 @@ Consequences:
 - A `Started` of an attempt whose end was reported does not change the state; it is a late or redelivered start of that attempt. A redelivered attempt that runs again shows the reported end while it runs.
 - When both ends of the same attempt are reported (a redelivery after the first run's acknowledgement was lost), `Completed` wins over the failure, whatever the order: the work was done.
 - A `Started` of the same attempt without a reported end applies again (redelivery after a crash, after an inferred failure).
+- A reason reported by an older job service (no attempt) is kept on a job that starts again only while `EndedAttempt` is null. During a rolling upgrade, an old-version failure that arrives after a new-version end of the same job has `EndedAttempt` already set, so a later `Started` clears its reason.
+- State messages queued before the upgrade carry no attempt, and rows created before it have `EndedAttempt` null, so they are applied in arrival order as before; only jobs handled by new job services and recorded by new trackers are ordered by attempt.
 - Recurring jobs send no attempt and are exempt from the `Started` condition, so their state messages behave as before. The scheduler relies on every run's `Started` being applied (`RecurringJob.IsDue` treats `Started` without `Completed` as running).
 
 **Waiting for the job row:** each state message (`Started`, `Completed`, failure) waits for the job row, checking every second for up to 10 seconds (`JobStateRepository.WaitForJobInterval`), because the create message travels on its own queue and may be processed later. When the row does not appear, the handler throws, and because the internal handlers have no retry policy the message is dead-lettered. This happens when the row was deleted by retention or the create message was lost, and can also happen when the create queue is more than 10 seconds behind a state queue (from reading the code, not reproduced: a single failure among thousands of new jobs waiting after the tracking service was down).

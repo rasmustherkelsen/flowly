@@ -1375,13 +1375,13 @@ During retries the job remains in `Started`. The `RetryAttempt` field on the job
 
 | Update | Effect |
 |---|---|
-| Start of a later attempt than the recorded one | the job is `Started` again; a fault reason of an earlier attempt or `Hung job` is cleared |
-| Start of an attempt whose completion or failure is already recorded (late or redelivered) | the state stays; only a missing start time is filled in |
+| Start of a later attempt than the recorded one | the job is `Started` again; `Hung job` and a fault reason reported for an earlier attempt are cleared |
+| Start of an attempt whose completion or failure is already recorded (late or redelivered) | the state, completion time and fault reason stay; the start time and `RetryAttempt` are recorded when no start was recorded yet or the attempt is later than the recorded one |
 | Start of the same attempt without a recorded end (redelivery after a crash or after the job was marked as hung) | the job is `Started` again |
 | Completion or failure of an earlier attempt than the recorded start (the attempt was delivered twice) | ignored |
 | Completion and failure of the same attempt (a redelivered attempt ran twice) | `Completed` wins, whatever the order |
 
-Recurring jobs are not affected. Job services of older Flowly versions send no attempt with completions and failures; those updates are applied in the order they arrive, as before. The tracking database gets a new migration (applied at startup unless `enableMigrations: false`); job services and tracking services can be upgraded in any order, and the ordering takes effect once both run the new version. A failure reason longer than 1024 characters is stored cut to that length.
+Recurring jobs are not affected. Job services of older Flowly versions send no attempt with completions and failures; those updates are applied in the order they arrive, as before. The fault reason of such a failure stays on a job that starts again only as long as no end with an attempt was recorded for the job; once a job service of the new version has reported an end, a later start clears whatever reason is recorded. The tracking database gets a new migration (applied at startup unless `enableMigrations: false`); job services and tracking services can be upgraded in any order, and the ordering takes effect once both run the new version. State messages already queued at the time of the upgrade carry no attempt, and jobs recorded before it have no recorded end attempt, so these are applied in arrival order like before; only jobs handled after the upgrade are ordered by the new rules. A failure reason longer than 1024 characters is stored cut to that length.
 
 **Hung jobs.** While a handler runs, Flowly sends an alive signal every 30 seconds. Once a minute the service with job state tracking looks for `Started` jobs that have shown no sign of life for 30 minutes and marks them `Failed` with the fault reason `Hung job`:
 
