@@ -3,6 +3,7 @@ using Flowly.MessageInfrastructure.BackgroundServices;
 using Flowly.MessageInfrastructure.Model;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.Registration;
+using Flowly.Tests.Fakes;
 using Flowly.Transport;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -127,6 +128,30 @@ public class MessageHandlerRegistrationExtensionsTests
         }
 
         [Fact]
+        public void AfterMessageRecorderForTheSameType_ThrowsNamingBothRegistrationsAndTheProvider()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageRecorder<OrderPlaced>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddMessageHandler<OrderPlaced, OrderPlacedHandler>());
+
+            Assert.Contains("'order-placed' on provider 'primary'", exception.Message);
+            Assert.Contains("as a message stream by AddMessageRecorder<OrderPlaced>()", exception.Message);
+            Assert.Contains("as a queue by handler OrderPlacedHandler for OrderPlaced", exception.Message);
+        }
+
+        [Fact]
+        public void WithQueueNameAttributeMatchingAStream_Throws()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageRecorder<CustomQueueReading>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddMessageHandler<NamedMessage, NamedMessageHandler>());
+
+            Assert.Contains("'custom-queue' on provider 'primary'", exception.Message);
+        }
+
+        [Fact]
         public void ReturnsMessageHandlerBuilder()
         {
             var (flowlyBuilder, _) = CreateBuilder("primary");
@@ -186,6 +211,18 @@ public class MessageHandlerRegistrationExtensionsTests
 
             Assert.Single(manifest.Queues);
             Assert.Equal("order-placed", manifest.Queues[0].QueueName);
+        }
+
+        [Fact]
+        public void AfterMessageStreamHandlerForTheSameType_Throws()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageStreamHandler<OrderPlaced, OrderPlacedStreamHandler>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddBatchMessageHandler<OrderPlaced, OrderPlacedBatchHandler>());
+
+            Assert.Contains("as a message stream by AddMessageStreamHandler<OrderPlaced, OrderPlacedStreamHandler>()", exception.Message);
+            Assert.Contains("as a queue by handler OrderPlacedBatchHandler for OrderPlaced", exception.Message);
         }
 
         [Fact]
@@ -277,5 +314,15 @@ public class MessageHandlerRegistrationExtensionsTests
         {
             return Task.CompletedTask;
         }
+    }
+
+    [QueueName("custom-queue")]
+    private record CustomQueueReading;
+
+    private class OrderPlacedStreamHandler : MessageStreamHandler<OrderPlaced>
+    {
+        public override void Configure(MessageStreamHandlerOptions options) => options.StartPosition = StartPosition.First();
+
+        public override Task Handle(IMessageStreamContext<OrderPlaced> messageContext) => Task.CompletedTask;
     }
 }

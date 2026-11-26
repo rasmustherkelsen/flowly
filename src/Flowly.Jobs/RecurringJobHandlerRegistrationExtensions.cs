@@ -26,6 +26,12 @@ public static class RecurringJobHandlerRegistrationExtensions
     /// <param name="flowlyBuilder">The Flowly builder to register the recurring job with.</param>
     /// <typeparam name="TRecurringJob">The recurring job handler type. Must inherit <see cref="RecurringJobHandler" />.</typeparam>
     /// <returns>The same <see cref="IFlowlyBuilder" /> instance for further configuration.</returns>
+    /// <exception cref="InvalidOperationException">
+    ///     Thrown when the recurring job execution lane queue has the name of a message stream registered on the same provider in this service (by
+    ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
+    ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
+    ///     registrations and the provider.
+    /// </exception>
     public static IFlowlyBuilder AddRecurringJob<TRecurringJob>(this IFlowlyBuilder flowlyBuilder) where TRecurringJob : RecurringJobHandler
     {
         var resolvedOptions = RecurringJobHandlerOptionsResolver.Resolve<TRecurringJob>();
@@ -33,12 +39,16 @@ public static class RecurringJobHandlerRegistrationExtensions
         var primaryProviderName = clientRegistry.PrimaryProviderName;
         clientRegistry.GetClient<IMessageBusClient>(primaryProviderName);
         
+        var executionLaneQueueName = flowlyBuilder.TopologyNameResolver.ResolveQueueName<FlowlysysRecurringJobsMessage>();
+        QueueAndStreamNameRegistry.GetOrCreate(flowlyBuilder.Services)
+            .AddQueue(primaryProviderName, executionLaneQueueName, $"AddRecurringJob<{typeof(TRecurringJob).Name}>() (execution lane)");
+
         using var serviceProvider = flowlyBuilder.Services.BuildServiceProvider();
         var queueRegistrar = serviceProvider.GetRequiredService<IQueueRegistrar>();
         
         queueRegistrar.Register(
             flowlyBuilder.Services, 
-            flowlyBuilder.TopologyNameResolver.ResolveQueueName<FlowlysysRecurringJobsMessage>(), 
+            executionLaneQueueName, 
             true, 
             primaryProviderName);
 

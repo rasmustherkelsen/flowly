@@ -18,6 +18,12 @@ public static class MessageHandlerRegistrationExtensions
     /// <typeparam name="TMessage">The type of the message to handle</typeparam>
     /// <typeparam name="THandler">The type of the message handler</typeparam>
     /// <returns>A IMessageHandlerBuilder instance for further configuration</returns>
+    /// <exception cref="InvalidOperationException">
+    ///     Thrown when the queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
+    ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
+    ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
+    ///     registrations and the provider.
+    /// </exception>
     public static IMessageHandlerBuilder<TMessage> AddMessageHandler<TMessage, THandler>(this IFlowlyBuilder flowlyBuilder)
         where THandler : MessageHandler<TMessage>
         where TMessage : class
@@ -35,6 +41,12 @@ public static class MessageHandlerRegistrationExtensions
     /// <typeparam name="TMessage">The type of the message to handle</typeparam>
     /// <typeparam name="THandler">The type of the batch message handler</typeparam>
     /// <returns>A IMessageHandlerBuilder instance for further configuration</returns>
+    /// <exception cref="InvalidOperationException">
+    ///     Thrown when the queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
+    ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
+    ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
+    ///     registrations and the provider.
+    /// </exception>
     public static IFlowlyBuilder AddBatchMessageHandler<TMessage, THandler>(this IFlowlyBuilder flowlyBuilder)
         where THandler : BatchMessageHandler<TMessage>
         where TMessage : class

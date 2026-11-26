@@ -112,6 +112,110 @@ public class MessageRecorderRegistrationExtensionsTests
         }
 
         [Fact]
+        public void AfterCallSubmitterForTheSameType_ThrowsNamingBothRegistrationsAndTheProvider()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddCallSubmitter<Lookup>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddMessageRecorder<Lookup>());
+
+            Assert.Contains("'lookup' on provider 'primary'", exception.Message);
+            Assert.Contains("as a message stream by AddMessageRecorder<Lookup>()", exception.Message);
+            Assert.Contains("as a queue by AddCallSubmitter<Lookup>()", exception.Message);
+        }
+
+        [Fact]
+        public void AfterCallHandlerForTheSameType_Throws()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddCallHandler<Lookup, LookupHandler>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddMessageRecorder<Lookup>());
+
+            Assert.Contains("as a queue by handler LookupHandler for Lookup", exception.Message);
+        }
+
+        [Fact]
+        public void AfterMessageHandlerForTheSameType_Throws()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageHandler<Import, ImportHandler>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddMessageRecorder<Import>());
+
+            Assert.Contains("as a queue by handler ImportHandler for Import", exception.Message);
+        }
+
+        [Fact]
+        public void AfterBatchMessageHandlerForTheSameType_Throws()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddBatchMessageHandler<Import, ImportBatchHandler>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddMessageRecorder<Import>());
+
+            Assert.Contains("as a queue by handler ImportBatchHandler for Import", exception.Message);
+        }
+
+        [Fact]
+        public void AfterMessageSubmitterForAnotherContractWithTheSameQueueName_Throws()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageSubmitter<ImportCommand>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddMessageRecorder<Import>());
+
+            Assert.Contains("'import' on provider 'primary'", exception.Message);
+            Assert.Contains("as a queue by AddMessageSubmitter<ImportCommand>()", exception.Message);
+        }
+
+        [Fact]
+        public void WithTheNameOfACallReplyQueue_Throws()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddCallSubmitter<Lookup>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddMessageRecorder<ReplyQueueNamedReading>());
+
+            Assert.Contains("'lookup-reply-sender' on provider 'primary'", exception.Message);
+            Assert.Contains("as a queue by AddCallSubmitter<Lookup>() (reply queue)", exception.Message);
+        }
+
+        [Fact]
+        public void AfterAQueueWithTheSameNameOnAnotherProvider_DoesNotThrow()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("queues", "streams");
+            flowlyBuilder.AddMessageHandler<SharedQueued, SharedQueuedHandler>();
+
+            flowlyBuilder.AddMessageRecorder<SharedRecorded>();
+
+            Assert.Contains(flowlyBuilder.Services, s => s.ServiceType == typeof(IMessageSubmitter<SharedRecorded>));
+        }
+
+        [Fact]
+        public void AfterMessageStreamHandlerForTheSameType_DoesNotThrow()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageStreamHandler<Import, ImportStreamHandler>();
+
+            flowlyBuilder.AddMessageRecorder<Import>();
+
+            Assert.Contains(flowlyBuilder.Services, s => s.ServiceType == typeof(IMessageSubmitter<Import>));
+        }
+
+        [Fact]
+        public void AfterMessageSubmitterForTheSameType_IsIgnoredWithoutThrowing()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageSubmitter<Import>();
+
+            flowlyBuilder.AddMessageRecorder<Import>();
+
+            Assert.Single(flowlyBuilder.Services, s => s.ServiceType == typeof(IMessageSubmitter<Import>));
+            Assert.False(StreamQueueManifest.GetOrCreate(flowlyBuilder.Services).IsStreamQueue("import"));
+        }
+
+        [Fact]
         public void RegistersMessageSubmitterForMessageType()
         {
             var flowlyBuilder = CreateBuilder("primary");
@@ -306,4 +410,52 @@ public class MessageRecorderRegistrationExtensionsTests
             ILogger logger)
             => throw new NotImplementedException();
     }
+
+    private record Import;
+
+    [QueueName("import")]
+    private record ImportCommand;
+
+    private class ImportHandler : MessageHandler<Import>
+    {
+        public override Task Handle(IMessageContext<Import> messageContext) => Task.CompletedTask;
+    }
+
+    private class ImportBatchHandler : BatchMessageHandler<Import>
+    {
+        public override Task Handle(IBatchMessageContext<Import> messageContext) => Task.CompletedTask;
+    }
+
+    private class ImportStreamHandler : MessageStreamHandler<Import>
+    {
+        public override void Configure(MessageStreamHandlerOptions options) => options.StartPosition = StartPosition.First();
+
+        public override Task Handle(IMessageStreamContext<Import> messageContext) => Task.CompletedTask;
+    }
+
+    private record Lookup(string Key) : IReturns<LookupResult>;
+
+    private record LookupResult(string Value);
+
+    private sealed class LookupHandler : CallHandler<Lookup, LookupResult>
+    {
+        protected override Task<LookupResult> Handle(IMessageContext<Lookup> messageContext)
+            => Task.FromResult(new LookupResult(messageContext.Message.Key));
+    }
+
+    [QueueName("lookup-reply-sender")]
+    private record ReplyQueueNamedReading;
+
+    [ProviderAffinity("queues")]
+    [QueueName("shared")]
+    private record SharedQueued;
+
+    private class SharedQueuedHandler : MessageHandler<SharedQueued>
+    {
+        public override Task Handle(IMessageContext<SharedQueued> messageContext) => Task.CompletedTask;
+    }
+
+    [ProviderAffinity("streams")]
+    [QueueName("shared")]
+    private record SharedRecorded;
 }

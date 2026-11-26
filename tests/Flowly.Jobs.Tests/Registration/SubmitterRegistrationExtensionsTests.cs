@@ -57,6 +57,31 @@ public class SubmitterRegistrationExtensionsTests
         }
 
         [Fact]
+        public void AfterMessageRecorderForTheSameType_ThrowsNamingBothRegistrationsAndTheProvider()
+        {
+            var builder = FakeQueueAndStreamFlowlyBuilder.WithProvider("in-memory");
+            builder.AddMessageRecorder<SomeJobMessage>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => builder.AddJobSubmitter<SomeJobMessage>());
+
+            Assert.Contains("'some-job' on provider 'in-memory'", exception.Message);
+            Assert.Contains("as a message stream by AddMessageRecorder<SomeJobMessage>()", exception.Message);
+            Assert.Contains("as a queue by AddJobSubmitter<SomeJobMessage>()", exception.Message);
+        }
+
+        [Fact]
+        public void BeforeMessageRecorderForTheSameType_MakesTheRecorderThrow()
+        {
+            var builder = FakeQueueAndStreamFlowlyBuilder.WithProvider("in-memory");
+            builder.AddJobSubmitter<SomeJobMessage>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => builder.AddMessageRecorder<SomeJobMessage>());
+
+            Assert.Contains("as a message stream by AddMessageRecorder<SomeJobMessage>()", exception.Message);
+            Assert.Contains("as a queue by AddJobSubmitter<SomeJobMessage>()", exception.Message);
+        }
+
+        [Fact]
         public void WithStreamOnlyProvider_ThrowsDescriptiveError()
         {
             var builder = CreateBuilder(new FakeStreamOnlyClient());

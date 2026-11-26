@@ -1,5 +1,6 @@
 using Flowly.MessageInfrastructure.BackgroundServices;
 using Flowly.MessageInfrastructure.Model;
+using Flowly.MessageInfrastructure.Registration;
 using Flowly.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
@@ -24,6 +25,12 @@ public static class FlowlyMessagePipelineCustomizationExtension
     /// <typeparam name="TStrategy">The type of message handling strategy to use.</typeparam>
     /// <typeparam name="TMessageProcessingBackgroundService">The background service responsible for processing messages.</typeparam>
     /// <returns>The modified <see cref="IFlowlyBuilder" /> instance.</returns>
+    /// <exception cref="InvalidOperationException">
+    ///     Thrown when the queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
+    ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
+    ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
+    ///     registrations and the provider.
+    /// </exception>
     public static IFlowlyBuilder AddMessageProcessor<TMessage, THandler, TMessageProcessingBackgroundService, TStrategy>(this IFlowlyBuilder flowlyBuilder)
         where TMessage : class
         where THandler : class
@@ -35,6 +42,9 @@ public static class FlowlyMessagePipelineCustomizationExtension
         var queueRegistrar = serviceProvider.GetRequiredService<IQueueRegistrar>();
 
         var registration = handlerSettingsFactory.Create<THandler, TMessage>(flowlyBuilder.Services);
+
+        QueueAndStreamNameRegistry.GetOrCreate(flowlyBuilder.Services)
+            .AddQueue(registration.HandlerSettings.ProviderName, registration.QueueRegistration.QueueName, DescribeHandler<TMessage, THandler>());
 
         queueRegistrar.Register(flowlyBuilder.Services, registration.QueueRegistration, registration.HandlerSettings.ProviderName);
 
@@ -57,6 +67,12 @@ public static class FlowlyMessagePipelineCustomizationExtension
     /// <typeparam name="THandler">The type of message handler to use.</typeparam>
     /// <typeparam name="TMessageProcessingBackgroundService">The type of message processing background service to use.</typeparam>
     /// <returns>The modified <see cref="IFlowlyBuilder" /> instance.</returns>
+    /// <exception cref="InvalidOperationException">
+    ///     Thrown when the queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
+    ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
+    ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
+    ///     registrations and the provider.
+    /// </exception>
     public static IFlowlyBuilder AddMessageProcessor<TMessage, THandler, TMessageProcessingBackgroundService>(this IFlowlyBuilder flowlyBuilder)
         where TMessage : class
         where THandler : class
@@ -68,6 +84,9 @@ public static class FlowlyMessagePipelineCustomizationExtension
 
         var registration = handlerSettingsFactory.Create<THandler, TMessage>(flowlyBuilder.Services);
 
+        QueueAndStreamNameRegistry.GetOrCreate(flowlyBuilder.Services)
+            .AddQueue(registration.HandlerSettings.ProviderName, registration.QueueRegistration.QueueName, DescribeHandler<TMessage, THandler>());
+
         queueRegistrar.Register(flowlyBuilder.Services, registration.QueueRegistration, registration.HandlerSettings.ProviderName);
 
         flowlyBuilder.Services
@@ -77,4 +96,6 @@ public static class FlowlyMessagePipelineCustomizationExtension
 
         return flowlyBuilder;
     }
+
+    private static string DescribeHandler<TMessage, THandler>() => $"handler {typeof(THandler).Name} for {typeof(TMessage).Name}";
 }

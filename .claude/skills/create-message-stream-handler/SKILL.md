@@ -170,6 +170,8 @@ public class MyService(IMessageRecorder messageRecorder)
 
 Both `AddMessageStreamHandler` and `AddMessageRecorder` throw `InvalidOperationException` at registration time if the resolved provider isn't RabbitMQ, InMemory or Azure Event Hubs — ask the user to confirm which project(s) need which side before registering. If the contract carries `[StreamPartitions]`, both also throw if the resolved provider's client doesn't implement `IPartitionedStreamCapableMessageBusClient`.
 
+A stream contract must not be used for anything else in the same service. Registration throws `InvalidOperationException`, naming both registrations and the provider, when a stream and a queue get the same name on one provider, in either order: do not combine `AddMessageRecorder<$0>()` or `AddMessageStreamHandler<$0, ...>()` with `AddMessageHandler`, `AddBatchMessageHandler`, `AddCallHandler`, `AddCallSubmitter`, `AddMessageSubmitter`, `AddJobHandler` or `AddJobSubmitter` for `$0`, or for another contract whose `[QueueName]` resolves to the same name. If the project also needs a queue, job or call, create a separate contract with its own name. Do not register `AddMessageSubmitter<$0>()` next to `AddMessageRecorder<$0>()` either: they share one submitter and the second registration is silently ignored.
+
 ## Final step — Verify the build
 
 ```bash
