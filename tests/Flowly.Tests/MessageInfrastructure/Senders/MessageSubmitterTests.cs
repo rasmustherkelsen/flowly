@@ -2,15 +2,18 @@ using System.Diagnostics;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.MessageInfrastructure.SendSteps;
 using Flowly.MessageInfrastructure.Senders;
+using Flowly.MessageInfrastructure.StreamPartitions;
 using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Tests.Fakes;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
+using Flowly.Tests.MessageInfrastructure.Telemetry;
 
 namespace Flowly.Tests.MessageInfrastructure.Senders;
 
 public class MessageSubmitterTests
 {
+    [Collection(TelemetryTestCollection.Name)]
     public class Submit
     {
         [Fact]
@@ -41,6 +44,44 @@ public class MessageSubmitterTests
             var properties = capturingSender.SentMessages[0].Properties;
             Assert.True(Guid.TryParse(properties.MessageId, out _));
             Assert.Equal(string.Empty, properties.CorrelationId);
+        }
+
+        [Fact]
+        public async Task InsideAnUnrecordedHandlerSpan_SendSpanFollowsItsSamplingDecisionInItsTrace()
+        {
+            var activities = new List<Activity>();
+            using var activityListener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == FlowlyInstrumentationConstants.ActivitySourceName,
+                Sample = (ref ActivityCreationOptions<ActivityContext> options) => options.Parent.TraceFlags.HasFlag(ActivityTraceFlags.Recorded)
+                    ? ActivitySamplingResult.AllDataAndRecorded
+                    : ActivitySamplingResult.PropagationData,
+                ActivityStopped = activities.Add,
+            };
+            ActivitySource.AddActivityListener(activityListener);
+            Activity.Current = null;
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            using var submitterInstrumentation = new SubmitterInstrumentation();
+            var messageSubmitter = new MessageSubmitter<OrderPlaced>(
+                new SingleClientRegistry(new FakeMessageBusClient(new CapturingSender()), "primary"),
+                "order-placed",
+                "primary",
+                submitterInstrumentation,
+                SendStepRunner.None);
+
+            using (var handlerSpan = handlerInstrumentation.StartHandling("SomeHandler", "some-queue", "fake", MessageProperties.Empty))
+            {
+                Assert.NotNull(handlerSpan);
+                Assert.False(handlerSpan.Recorded);
+
+                await messageSubmitter.Submit(new OrderPlaced("x"), CancellationToken.None);
+            }
+
+            var sendSpan = Assert.Single(activities, activity => activity.DisplayName == "flowly.send order-placed");
+            var enclosingHandlerSpan = Assert.Single(activities, activity => activity.DisplayName == "flowly.handle some-queue");
+            Assert.False(sendSpan.Recorded);
+            Assert.Equal(enclosingHandlerSpan.TraceId, sendSpan.TraceId);
+            Assert.Equal(enclosingHandlerSpan.SpanId, sendSpan.ParentSpanId);
         }
 
         [Fact]

@@ -13,10 +13,12 @@ public interface IJobMessageSender
     ///     Enqueues a job message of type <typeparamref name="TMessage" /> and returns the <see cref="JobId" /> assigned
     ///     to the new job instance. The job is created in the <c>Created</c> state in the tracking database and
     ///     transitions to <c>Started</c> when the <see cref="JobHandler{TMessage}" /> picks it up. The handler reads the same
-    ///     identifier from <see cref="IJobMessageContext{T}.JobId" />. When telemetry is enabled, a <c>flowly.send</c> producer span
-    ///     covers the submission, including the internal message that creates the job record. It carries the tags of a message
-    ///     implementing <c>IOpenTelemetryTagsProvider</c>, which are evaluated before anything is sent, so an exception thrown by
-    ///     the tag code reaches the caller and no job is created. On the first delivery it is the parent of the job handler's span.
+    ///     identifier from <see cref="IJobMessageContext{T}.JobId" />. When telemetry is enabled and something listens to the Flowly
+    ///     activity source, a <c>flowly.send</c> producer span covers the submission, including the internal message that creates the
+    ///     job record, whose span is its child and follows its sampling decision. When that span is started, it carries the tags of a
+    ///     message implementing <c>IOpenTelemetryTagsProvider</c>, which are evaluated before anything is sent, so an exception thrown
+    ///     by the tag code reaches the caller and no job is created; when no span is started, the tag code does not run. On the first
+    ///     delivery the span is the parent of the job handler's span.
     /// </summary>
     /// <param name="message">The job message to enqueue. Must implement <see cref="IJobMessage" />.</param>
     /// <param name="cancellationToken">A cancellation token that can be used to cancel the send operation.</param>
