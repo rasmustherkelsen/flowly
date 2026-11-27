@@ -2,6 +2,7 @@ using Flowly.Jobs.Messages;
 using Flowly.Jobs.Senders;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.MessageInfrastructure.SendSteps;
+using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -61,6 +62,7 @@ public static class SubmitterRegistrationExtensions
                     queueName,
                     providerName,
                     serviceProvider.GetRequiredService<IMessageSender>(),
+                    serviceProvider.GetRequiredService<ISubmitterInstrumentation>(),
                     serviceProvider.GetRequiredService<ISendStepRunner>()))
                 .AddSingleton<IJobMessageSender, JobMessageSender>();
 

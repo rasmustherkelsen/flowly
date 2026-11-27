@@ -7,6 +7,10 @@ using Flowly.Tests.MessageInfrastructure.BackgroundServices;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using System.Diagnostics;
+using Flowly.Tests.Fakes;
+using Flowly.Tests.MessageInfrastructure.Telemetry;
+using Flowly.MessageInfrastructure.Telemetry;
 
 namespace Flowly.Tests.MessageInfrastructure.Events.BackgroundServices;
 
@@ -15,7 +19,7 @@ public class EventHandlerBackgroundServiceTests
     private static (EventHandlerBackgroundService<TestEvent, RecordingEventHandler> backgroundService,
         FakeEventCapableMessageBusClient client,
         RecordingEventHandler handler)
-        Build(int maxRetries = 0, int retryDelaySeconds = 0, FlowlyOptions? flowlyOptions = null)
+        Build(int maxRetries = 0, int retryDelaySeconds = 0, FlowlyOptions? flowlyOptions = null, IEventHandlerInstrumentation? instrumentation = null)
     {
         var handler = new RecordingEventHandler();
         var client = new FakeEventCapableMessageBusClient();
@@ -35,7 +39,7 @@ public class EventHandlerBackgroundServiceTests
             scopeFactory,
             settings,
             NullLogger<EventHandlerBackgroundService<TestEvent, RecordingEventHandler>>.Instance,
-            new NullEventHandlerInstrumentation(),
+            instrumentation ?? new NullEventHandlerInstrumentation(),
             HandlerStepRunner.None,
             new NonRetryableExceptionClassifier(flowlyOptions ?? new FlowlyOptions()));
 
@@ -154,6 +158,7 @@ public class EventHandlerBackgroundServiceTests
         }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class OnProcessMessage
     {
         [Fact]
@@ -205,8 +210,101 @@ public class EventHandlerBackgroundServiceTests
 
             Assert.True(receivedMessage.Completed);
         }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.Started, "retry")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.NoListener, "retry")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "retry")]
+        public async Task SetsTheOutcomeOnlyOnTheSpanStartedForTheEvent(SpanAvailability spanAvailability, string outcome)
+        {
+            using var eventHandlerInstrumentation = new EventHandlerInstrumentation();
+            var (backgroundService, client, handler) = Build(maxRetries: outcome == "retry" ? 1 : 0, instrumentation: eventHandlerInstrumentation);
+            handler.ThrowOnNext = outcome == "success" ? null : new InvalidOperationException("boom");
+            await backgroundService.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestEvent>(new TestEvent("order-1")));
+
+            spanScenario.AssertOutcome("flowly.event.handle order-placed", outcome);
+            await backgroundService.StopAsync(CancellationToken.None);
+        }
+
+        [Fact]
+        public async Task WhenTheHandlerLeavesItsOwnActivityCurrent_SetsTheOutcomeOnTheFlowlySpan()
+        {
+            using var userActivity = new Activity("user");
+            using var eventHandlerInstrumentation = new EventHandlerInstrumentation();
+            var (backgroundService, client, handler) = Build(instrumentation: eventHandlerInstrumentation);
+            handler.OnHandle = () => userActivity.Start();
+            await backgroundService.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            using var spanScenario = new SpanScenario(SpanAvailability.Started);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestEvent>(new TestEvent("order-1")));
+
+            SpanScenario.AssertUntouched(userActivity);
+            spanScenario.AssertOutcome("flowly.event.handle order-placed", "success");
+            await backgroundService.StopAsync(CancellationToken.None);
+        }
+
+        [Fact]
+        public async Task WhenTheTagCodeThrows_MarksTheEventSpanFailedAndRethrowsWithoutRunningTheHandler()
+        {
+            using var eventHandlerInstrumentation = new EventHandlerInstrumentation();
+            var (backgroundService, client, handler) = Build(instrumentation: eventHandlerInstrumentation);
+            await backgroundService.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            using var spanScenario = new SpanScenario(SpanAvailability.Started);
+            var tagsException = new InvalidOperationException("boom");
+            var receivedMessage = new FakeReceivedMessage<TestEvent>(new TestEvent("order-1", tagsException));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => processor.FireProcessMessage(receivedMessage));
+
+            Assert.Same(tagsException, exception);
+            Assert.Null(handler.ReceivedContext);
+            Assert.False(receivedMessage.Completed);
+            Assert.False(receivedMessage.DeadLettered);
+            spanScenario.AssertOutcome("flowly.event.handle order-placed", "failed");
+            await backgroundService.StopAsync(CancellationToken.None);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task WhenTheRetryRepublishFails_SetsFailedOnlyOnTheSpanStartedForTheEventAndRethrows(SpanAvailability spanAvailability)
+        {
+            using var eventHandlerInstrumentation = new EventHandlerInstrumentation();
+            var (backgroundService, client, handler) = Build(maxRetries: 1, instrumentation: eventHandlerInstrumentation);
+            handler.ThrowOnNext = new InvalidOperationException("boom");
+            var republishFailure = new TimeoutException("broker down");
+            client.FailureToThrowOnCreateEventRetrySender = republishFailure;
+            await backgroundService.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            using var spanScenario = new SpanScenario(spanAvailability);
+            var receivedMessage = new FakeReceivedMessage<TestEvent>(new TestEvent("order-1"));
+
+            var exception = await Assert.ThrowsAsync<TimeoutException>(() => processor.FireProcessMessage(receivedMessage));
+
+            Assert.Same(republishFailure, exception);
+            Assert.False(receivedMessage.Completed);
+            spanScenario.AssertOutcome("flowly.event.handle order-placed", "failed");
+            await backgroundService.StopAsync(CancellationToken.None);
+        }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class OnProcessMessageWithCorruptBody
     {
         [Fact]
@@ -238,6 +336,25 @@ public class EventHandlerBackgroundServiceTests
             await backgroundService.StopAsync(CancellationToken.None);
 
             Assert.Null(handler.ReceivedContext);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task SetsFailedOnlyOnTheSpanStartedForTheEvent(SpanAvailability spanAvailability)
+        {
+            using var eventHandlerInstrumentation = new EventHandlerInstrumentation();
+            var (backgroundService, client, _) = Build(instrumentation: eventHandlerInstrumentation);
+            await backgroundService.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new ThrowingReceivedMessage<TestEvent>());
+
+            spanScenario.AssertOutcome("flowly.event.handle order-placed", "failed");
+            await backgroundService.StopAsync(CancellationToken.None);
         }
     }
 
@@ -370,6 +487,7 @@ public class EventHandlerBackgroundServiceTests
         }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class OnHandlerThrowsNonRetryableException
     {
         [Fact]
@@ -441,6 +559,28 @@ public class EventHandlerBackgroundServiceTests
 
             Assert.False(receivedMessage.DeadLettered);
             Assert.Single(Assert.Single(client.RetrySenders).SentMessages);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task SetsFailedOnlyOnTheSpanStartedForTheEvent(SpanAvailability spanAvailability)
+        {
+            var flowlyOptions = new FlowlyOptions();
+            flowlyOptions.NonRetryable<InvalidOperationException>();
+            using var eventHandlerInstrumentation = new EventHandlerInstrumentation();
+            var (backgroundService, client, handler) = Build(maxRetries: 1, flowlyOptions: flowlyOptions, instrumentation: eventHandlerInstrumentation);
+            handler.ThrowOnNext = new InvalidOperationException("boom");
+            await backgroundService.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestEvent>(new TestEvent("order-1")));
+
+            spanScenario.AssertOutcome("flowly.event.handle order-placed", "failed");
+            await backgroundService.StopAsync(CancellationToken.None);
         }
     }
 
@@ -649,7 +789,10 @@ public class EventHandlerBackgroundServiceTests
 
     private interface IUnrelatedEvent;
 
-    private record TestEvent(string Value) : IAuditedEvent;
+    private record TestEvent(string Value, Exception? TagsException = null) : IAuditedEvent, IOpenTelemetryTagsProvider
+    {
+        public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() => TagsException is null ? [] : throw TagsException;
+    }
 
     private sealed class ScopedState
     {
@@ -780,10 +923,12 @@ public class EventHandlerBackgroundServiceTests
     {
         public IEventContext<TestEvent>? ReceivedContext { get; private set; }
         public Exception? ThrowOnNext { get; set; }
+        public Action? OnHandle { get; set; }
 
         public override Task Handle(IEventContext<TestEvent> eventContext, CancellationToken cancellationToken)
         {
             ReceivedContext = eventContext;
+            OnHandle?.Invoke();
 
             if (ThrowOnNext is { } toThrow)
             {
@@ -822,6 +967,8 @@ public class EventHandlerBackgroundServiceTests
 
         public List<RecordingEventBusSender> RetrySenders { get; } = new();
 
+        public Exception? FailureToThrowOnCreateEventRetrySender { get; set; }
+
         public Task<IMessageBusProcessor<TMessage>> CreateProcessor<TMessage>(string queueName, MessageBusProcessorOptions options) => throw new NotImplementedException();
 
         public Task<IMessageBusReceiver> CreateReceiver(string queueName) => throw new NotImplementedException();
@@ -845,6 +992,9 @@ public class EventHandlerBackgroundServiceTests
 
         public Task<IMessageBusSender> CreateEventRetrySender(string topicName, string subscriptionName)
         {
+            if (FailureToThrowOnCreateEventRetrySender is not null)
+                return Task.FromException<IMessageBusSender>(FailureToThrowOnCreateEventRetrySender);
+
             var sender = new RecordingEventBusSender(topicName, subscriptionName);
             RetrySenders.Add(sender);
             return Task.FromResult<IMessageBusSender>(sender);

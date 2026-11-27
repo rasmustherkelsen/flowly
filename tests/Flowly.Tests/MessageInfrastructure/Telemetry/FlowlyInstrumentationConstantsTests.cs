@@ -203,6 +203,7 @@ public class FlowlyInstrumentationConstantsTests
         }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class ResolveProducerParentContext
     {
         [Fact]
@@ -229,6 +230,65 @@ public class FlowlyInstrumentationConstantsTests
             using var activity = source.StartActivity("recorded");
             Assert.NotNull(activity);
             Assert.True(activity.Recorded);
+
+            var result = FlowlyInstrumentationConstants.ResolveProducerParentContext();
+
+            Assert.Equal(activity.Context, result);
+        }
+
+        [Fact]
+        public void WithUnrecordedCurrentActivityStartedByFlowly_ReturnsItsContext()
+        {
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == FlowlyInstrumentationConstants.ActivitySourceName,
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.PropagationData
+            };
+            ActivitySource.AddActivityListener(listener);
+
+            using var activity = FlowlyInstrumentationConstants.ActivitySource.StartActivity("unrecorded");
+            Assert.NotNull(activity);
+            Assert.False(activity.Recorded);
+
+            var result = FlowlyInstrumentationConstants.ResolveProducerParentContext();
+
+            Assert.Equal(activity.Context, result);
+        }
+
+        [Fact]
+        public void WithUnrecordedCurrentActivityInsideUnrecordedFlowlyActivity_ReturnsCurrentContext()
+        {
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == FlowlyInstrumentationConstants.ActivitySourceName,
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.PropagationData
+            };
+            ActivitySource.AddActivityListener(listener);
+
+            using var flowlyActivity = FlowlyInstrumentationConstants.ActivitySource.StartActivity("unrecorded");
+            Assert.NotNull(flowlyActivity);
+            using var handlerActivity = new Activity("handler-operation").Start();
+            Assert.False(handlerActivity.Recorded);
+
+            var result = FlowlyInstrumentationConstants.ResolveProducerParentContext();
+
+            Assert.Equal(handlerActivity.Context, result);
+        }
+
+        [Fact]
+        public void WithUnrecordedCurrentActivityFromOtherSourceNamedFlowly_ReturnsItsContext()
+        {
+            using var otherFlowlySource = new ActivitySource(FlowlyInstrumentationConstants.ActivitySourceName);
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => ReferenceEquals(source, otherFlowlySource),
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.PropagationData
+            };
+            ActivitySource.AddActivityListener(listener);
+
+            using var activity = otherFlowlySource.StartActivity("unrecorded");
+            Assert.NotNull(activity);
+            Assert.False(activity.Recorded);
 
             var result = FlowlyInstrumentationConstants.ResolveProducerParentContext();
 

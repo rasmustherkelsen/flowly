@@ -1,9 +1,9 @@
-using System.Diagnostics;
 using System.Text.Json;
 using Flowly.DeadLetters.BackgroundServices;
 using Flowly.DeadLetters.Repositories;
 using Flowly.DeadLetters.Telemetry;
 using Flowly.MessageInfrastructure.Registration;
+using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
 
 namespace Flowly.DeadLetters.Services;
@@ -51,10 +51,15 @@ internal class DeadLetterService(
         var originalContext = DeadLetterPropertiesConverter.ParseActivityContext(applicationProperties);
         using var activity = instrumentation.StartRequeue(deadLetter.QueueName, messageId, originalContext);
 
-        if (!await repository.MarkAsRequeued(messageId, requeuedBy, replacementMessageBody, cancellationToken))
+        try
         {
-            activity?.SetStatus(ActivityStatusCode.Error);
-            throw new DeadLetterStatusConflictException($"Dead letter '{messageId}' is no longer pending and cannot be requeued.");
+            if (!await repository.MarkAsRequeued(messageId, requeuedBy, replacementMessageBody, cancellationToken))
+                throw new DeadLetterStatusConflictException($"Dead letter '{messageId}' is no longer pending and cannot be requeued.");
+        }
+        catch
+        {
+            activity.MarkFailed();
+            throw;
         }
 
         try
@@ -66,11 +71,12 @@ internal class DeadLetterService(
         }
         catch
         {
-            activity?.SetStatus(ActivityStatusCode.Error);
+            activity.MarkFailed();
             await repository.RevertRequeued(messageId, CancellationToken.None);
             throw;
         }
 
+        activity.MarkSucceeded();
         instrumentation.RecordRequeued(deadLetter.QueueName);
     }
 
@@ -91,11 +97,12 @@ internal class DeadLetterService(
             if (!await repository.DeletePending(messageId, cancellationToken))
                 throw new DeadLetterStatusConflictException($"Dead letter '{messageId}' is no longer pending and cannot be discarded.");
 
+            activity.MarkSucceeded();
             instrumentation.RecordDiscarded(deadLetter.QueueName, DeadLetterDiscardReason.UserInitiated);
         }
         catch
         {
-            activity?.SetStatus(ActivityStatusCode.Error);
+            activity.MarkFailed();
             throw;
         }
     }

@@ -44,8 +44,6 @@ internal sealed class EventHandlerInstrumentation : IEventHandlerInstrumentation
 
     public void RecordSucceeded(string handlerName, string topicName, double durationMs, long count = 1)
     {
-        Activity.Current?.SetTag("outcome", "success");
-
         var tags = new TagList { { "handler", handlerName }, { FlowlyInstrumentationConstants.MessagingDestinationName, topicName } };
 
         _succeeded.Add(count, tags);
@@ -53,19 +51,10 @@ internal sealed class EventHandlerInstrumentation : IEventHandlerInstrumentation
     }
 
     public void RecordFailed(string handlerName, string topicName, long count = 1)
-    {
-        Activity.Current?.SetStatus(ActivityStatusCode.Error);
-        Activity.Current?.SetTag("outcome", "failed");
-
-        _failed.Add(count, new TagList { { "handler", handlerName }, { FlowlyInstrumentationConstants.MessagingDestinationName, topicName } });
-    }
+        => _failed.Add(count, new TagList { { "handler", handlerName }, { FlowlyInstrumentationConstants.MessagingDestinationName, topicName } });
 
     public void RecordRetried(string handlerName, string topicName)
-    {
-        Activity.Current?.SetTag("outcome", "retry");
-
-        _retried.Add(1, new TagList { { "handler", handlerName }, { FlowlyInstrumentationConstants.MessagingDestinationName, topicName } });
-    }
+        => _retried.Add(1, new TagList { { "handler", handlerName }, { FlowlyInstrumentationConstants.MessagingDestinationName, topicName } });
 
     public void Dispose() => _meter.Dispose();
 }

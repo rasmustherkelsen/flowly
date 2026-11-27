@@ -95,10 +95,8 @@ internal interface IHandlerInstrumentation
     void RecordRetried(string handlerName, string queueName, long count = 1);
 
     /// <summary>
-    ///     Increments the <c>flowly.message.handler.halted</c> counter, sets the current activity status to
-    ///     <see cref="ActivityStatusCode.Error" />, and records an activity event carrying the failure reason. Called
-    ///     when a <see cref="MessageStreamHandler{TMessage}" /> exhausts its in-process retries and stops consuming its
-    ///     stream queue entirely rather than skipping the failed batch — a critical signal requiring operator
+    ///     Increments the <c>flowly.message.handler.halted</c> counter. Called when a <see cref="MessageStreamHandler{TMessage}" /> exhausts its
+    ///     in-process retries and stops consuming its stream queue entirely rather than skipping the failed batch — a critical signal requiring operator
     ///     intervention.
     /// </summary>
     /// <param name="handlerName">The name of the handler class.</param>
@@ -173,8 +171,7 @@ internal interface IHandlerInstrumentation
     void RecordResponseSent(string callQueueName, double durationMs);
 
     /// <summary>
-    ///     Increments the <c>flowly.call.handler.reply.failed</c> counter and sets the current activity status to
-    ///     <see cref="ActivityStatusCode.Error" />. Called when sending the response message throws.
+    ///     Increments the <c>flowly.call.handler.reply.failed</c> counter. Called when sending the response message throws.
     /// </summary>
     /// <param name="callQueueName">The call queue name used as a metric tag.</param>
     void RecordResponseFailed(string callQueueName);

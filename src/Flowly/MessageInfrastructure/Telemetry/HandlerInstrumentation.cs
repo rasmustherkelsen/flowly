@@ -96,8 +96,6 @@ internal sealed class HandlerInstrumentation : IHandlerInstrumentation, IDisposa
     /// <inheritdoc />
     public void RecordSucceeded(string handlerName, string queueName, double durationMs, long count = 1)
     {
-        Activity.Current?.SetTag("outcome", "success");
-
         var tags = new TagList { { "handler", handlerName }, { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } };
 
         _succeeded.Add(count, tags);
@@ -106,30 +104,15 @@ internal sealed class HandlerInstrumentation : IHandlerInstrumentation, IDisposa
 
     /// <inheritdoc />
     public void RecordFailed(string handlerName, string queueName, long count = 1)
-    {
-        Activity.Current?.SetStatus(ActivityStatusCode.Error);
-        Activity.Current?.SetTag("outcome", "failed");
-
-        _failed.Add(count, new TagList { { "handler", handlerName }, { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } });
-    }
+        => _failed.Add(count, new TagList { { "handler", handlerName }, { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } });
 
     /// <inheritdoc />
     public void RecordRetried(string handlerName, string queueName, long count = 1)
-    {
-        Activity.Current?.SetTag("outcome", "retry");
-
-        _retried.Add(count, new TagList { { "handler", handlerName }, { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } });
-    }
+        => _retried.Add(count, new TagList { { "handler", handlerName }, { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } });
 
     /// <inheritdoc />
     public void RecordHalted(string handlerName, string queueName, string reason)
-    {
-        Activity.Current?.SetStatus(ActivityStatusCode.Error);
-        Activity.Current?.SetTag("outcome", "halted");
-        Activity.Current?.AddEvent(new ActivityEvent("flowly.stream.halted", tags: new ActivityTagsCollection { { "reason", reason } }));
-
-        _halted.Add(1, new TagList { { "handler", handlerName }, { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } });
-    }
+        => _halted.Add(1, new TagList { { "handler", handlerName }, { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } });
 
     /// <inheritdoc />
     public void RecordStreamPartitionTransition(string handlerName, string queueName, string consumerName, int? partition, StreamPartitionState state)
@@ -219,8 +202,6 @@ internal sealed class HandlerInstrumentation : IHandlerInstrumentation, IDisposa
     /// <inheritdoc />
     public void RecordResponseSent(string callQueueName, double durationMs)
     {
-        Activity.Current?.SetTag("outcome", "success");
-
         var tags = new TagList { { FlowlyInstrumentationConstants.MessagingDestinationName, callQueueName } };
 
         _replied.Add(1, tags);
@@ -229,12 +210,7 @@ internal sealed class HandlerInstrumentation : IHandlerInstrumentation, IDisposa
 
     /// <inheritdoc />
     public void RecordResponseFailed(string callQueueName)
-    {
-        Activity.Current?.SetStatus(ActivityStatusCode.Error);
-        Activity.Current?.SetTag("outcome", "failed");
-
-        _replyFailed.Add(1, new TagList { { FlowlyInstrumentationConstants.MessagingDestinationName, callQueueName } });
-    }
+        => _replyFailed.Add(1, new TagList { { FlowlyInstrumentationConstants.MessagingDestinationName, callQueueName } });
 
     /// <summary>Disposes the underlying OTel <see cref="Meter" />.</summary>
     public void Dispose() => _meter.Dispose();

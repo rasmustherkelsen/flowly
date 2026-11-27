@@ -54,6 +54,10 @@ public class ReportController(IJobMessageSender jobSender)
 }
 ```
 
+### Tracing
+
+With telemetry enabled, `QueueJob` starts a `flowly.send {queueName}` producer span (`messaging.message.id` is the `JobId`) and records the `flowly.message.submitter.*` metrics. The span of the internal message that creates the job record is its child, and so is the job handler's `flowly.handle {queueName}` span on the first delivery (on RabbitMQ and Azure Service Bus a retry is a child of the previous attempt's span). The span of the internal message follows the sampling decision of the job's span, so both are exported or neither is. A job message that implements `IOpenTelemetryTagsProvider` gets its custom tags on the send span and the handler span. When the span is started, `GetOpenTelemetryTags()` runs before anything is sent: when it throws, `QueueJob` throws that exception and no job is created. When no span is started (no listener, or the sampler drops it), the tag code does not run.
+
 ## Job states
 
 A job is `Created` when it is queued, `Started` when a handler picks it up (each retry starts it again with the next `RetryAttempt`), and ends `Completed` or `Failed`. The tracking service records these states from internal messages that can arrive in any order, for example when a job fails within milliseconds. Every start, completion and failure carries its attempt number, and the tracker keeps the state of the latest attempt: a late start of an attempt whose end is recorded does not reopen the job, an end of an earlier attempt is ignored, and when a redelivered attempt both fails and completes, `Completed` wins. Job services of older Flowly versions send no attempt with completions and failures; their updates are applied in the order they arrive. Upgrading adds a database migration, and job and tracking services can be upgraded in any order; state messages queued before the upgrade and jobs recorded before it are applied in arrival order, as before.

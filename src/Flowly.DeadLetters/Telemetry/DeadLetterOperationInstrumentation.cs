@@ -48,20 +48,14 @@ internal sealed class DeadLetterOperationInstrumentation : IDeadLetterOperationI
     }
 
     public void RecordRequeued(string queueName)
-    {
-        Activity.Current?.SetTag("outcome", "success");
-        _requeued.Add(1, new TagList { { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } });
-    }
+        => _requeued.Add(1, new TagList { { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } });
 
     public void RecordDiscarded(string queueName, DeadLetterDiscardReason reason)
-    {
-        Activity.Current?.SetTag("outcome", "success");
-        _discarded.Add(1, new TagList
+        => _discarded.Add(1, new TagList
         {
             { FlowlyInstrumentationConstants.MessagingDestinationName, queueName },
             { "reason", ReasonToString(reason) },
         });
-    }
 
     public void Dispose() => _meter.Dispose();
 

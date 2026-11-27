@@ -56,13 +56,22 @@ internal class EventHandlerBackgroundService<TEvent, THandler>(
 
         if (IsBodyCorrupt(receivedMessage, out var deserializationException))
         {
+            activity.MarkFailed();
             instrumentation.RecordFailed(settings.HandlerName, settings.TopicName);
             logger.LogError(deserializationException, "{HandlerName} event body deserialization failed, dead-lettering poison message", settings.HandlerName);
             await receivedMessage.DeadLetter($"Deserialization failed: {deserializationException!.Message}", cancellationToken);
             return;
         }
 
-        activity.ApplyTagsFrom(receivedMessage.Body);
+        try
+        {
+            activity.ApplyTagsFrom(receivedMessage.Body);
+        }
+        catch
+        {
+            activity.MarkFailed();
+            throw;
+        }
 
         await using var scope = serviceScopeFactory.CreateAsyncScope();
 
@@ -92,6 +101,7 @@ internal class EventHandlerBackgroundService<TEvent, THandler>(
 
         if (handlingException == null)
         {
+            activity.MarkSucceeded();
             instrumentation.RecordSucceeded(settings.HandlerName, settings.TopicName, sw.Elapsed.TotalMilliseconds);
             logger.LogInformation("{HandlerName} handled event", settings.HandlerName);
             await receivedMessage.Complete(cancellationToken);
@@ -100,6 +110,7 @@ internal class EventHandlerBackgroundService<TEvent, THandler>(
 
         if (nonRetryableExceptionClassifier.IsNonRetryable(handlingException))
         {
+            activity.MarkFailed();
             instrumentation.RecordFailed(settings.HandlerName, settings.TopicName);
             await receivedMessage.DeadLetter(handlingException.Message, cancellationToken);
             logger.LogError(handlingException, "{HandlerName} event was rejected and not retried, dead-lettered", settings.HandlerName);
@@ -109,13 +120,24 @@ internal class EventHandlerBackgroundService<TEvent, THandler>(
         var currentRetry = receivedMessage.Properties.RetryCount;
         if (currentRetry < settings.MaxRetries)
         {
-            await RepublishForRetry(receivedMessage, currentRetry + 1, cancellationToken);
+            try
+            {
+                await RepublishForRetry(receivedMessage, currentRetry + 1, cancellationToken);
+            }
+            catch
+            {
+                activity.MarkFailed();
+                throw;
+            }
+
+            activity.MarkRetried();
             instrumentation.RecordRetried(settings.HandlerName, settings.TopicName);
             logger.LogWarning("{HandlerName} event handling failed, retrying (attempt {Next}/{Max})", settings.HandlerName, currentRetry + 1, settings.MaxRetries);
             await receivedMessage.Complete(cancellationToken);
             return;
         }
 
+        activity.MarkFailed();
         instrumentation.RecordFailed(settings.HandlerName, settings.TopicName);
         await receivedMessage.DeadLetter(handlingException.Message, cancellationToken);
         logger.LogError(handlingException, "{HandlerName} event handling failed after {MaxRetries} retries, dead-lettered", settings.HandlerName, settings.MaxRetries);

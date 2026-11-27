@@ -163,14 +163,33 @@ public static class FlowlyInstrumentationConstants
     /// <summary>
     ///     Resolves the <see cref="ActivityContext" /> to use as the parent for a producer (send/publish) span.
     /// </summary>
+    /// <returns>
+    ///     <c>default(ActivityContext)</c> when there is no <see cref="Activity.Current" />; the context of <see cref="Activity.Current" /> when it is
+    ///     recorded, or when it or any of its local ancestors (<see cref="Activity.Parent" />) was started by Flowly's activity source (compared by
+    ///     <see cref="ActivitySourceName" />); otherwise a fresh context with a new <see cref="ActivityTraceId" /> and the
+    ///     <see cref="ActivityTraceFlags.Recorded" /> flag.
+    /// </returns>
     /// <remarks>
-    ///     When <c>default(ActivityContext)</c> is passed to <c>ActivitySource.StartActivity</c>, the .NET
-    ///     runtime falls back to <c>Activity.Current.Context</c> before invoking OTel listeners. If
-    ///     <c>Activity.Current</c> is an unsampled activity — e.g. the ASP.NET Core request activity when
-    ///     <c>AddAspNetCoreInstrumentation()</c> is not registered — <c>ParentBasedSampler</c> propagates the
-    ///     "not sampled" decision and drops the Flowly span. Explicitly supplying a fresh context with a new
-    ///     <see cref="ActivityTraceId" /> bypasses the runtime's substitution and lets the sampler make an
-    ///     independent decision.
+    ///     <para>
+    ///         Without a current activity the span is the root of a new trace, and a recorded current activity is its parent.
+    ///     </para>
+    ///     <para>
+    ///         An unrecorded activity started by Flowly itself is a Flowly span the sampler decided not to record, which the OpenTelemetry SDK
+    ///         still creates to carry that decision when it has no local parent (for example the <c>flowly.send</c> span of a queued job, or a
+    ///         <c>flowly.handle</c> span of a received message). When the current activity is that span, or an unrecorded activity the handler
+    ///         or application started inside it, its context is kept as the parent, so a send made there follows the "not sampled" decision and
+    ///         is not recorded. The SDK usually creates no child activity of a local unrecorded parent at all; the send then has no span, and the
+    ///         trace context that still propagates with the message is that of the current activity. The source is compared by name, so a second
+    ///         load of the Flowly assembly behaves the same.
+    ///     </para>
+    ///     <para>
+    ///         Any other unrecorded current activity belongs to the caller, for example the ASP.NET Core request activity when
+    ///         <c>AddAspNetCoreInstrumentation()</c> is not registered. Passing <c>default(ActivityContext)</c> would not avoid it, because the .NET
+    ///         runtime then falls back to <c>Activity.Current.Context</c> before invoking the listeners, and <c>ParentBasedSampler</c> would
+    ///         propagate the "not sampled" decision and drop the Flowly span. A fresh context with a new <see cref="ActivityTraceId" /> and the
+    ///         <see cref="ActivityTraceFlags.Recorded" /> flag starts the span in a new trace instead; <c>ParentBasedSampler</c> treats that flag as
+    ///         a sampled parent and records the span.
+    ///     </para>
     /// </remarks>
     internal static ActivityContext ResolveProducerParentContext()
     {
@@ -179,9 +198,20 @@ public static class FlowlyInstrumentationConstants
         if (current == null)
             return default;
 
-        if (current.Recorded)
+        if (current.Recorded || HasFlowlyAncestorOrSelf(current))
             return current.Context;
 
         return new ActivityContext(ActivityTraceId.CreateRandom(), default, ActivityTraceFlags.Recorded);
+    }
+
+    private static bool HasFlowlyAncestorOrSelf(Activity activity)
+    {
+        for (var candidate = activity; candidate != null; candidate = candidate.Parent)
+        {
+            if (candidate.Source.Name == ActivitySourceName)
+                return true;
+        }
+
+        return false;
     }
 }

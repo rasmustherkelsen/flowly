@@ -31,17 +31,20 @@ internal class MessageSubmitter<TMessage>(
         var client = clientRegistry.GetTransportClient(providerName);
         var messageId = Guid.NewGuid().ToString();
         using var activity = submitterInstrumentation.StartSending(queueName, client.MessagingSystem, messageId);
-        activity.ApplyTagsFrom(message);
 
         try
         {
+            activity.ApplyTagsFrom(message);
+
             var sender = await CreateSender(client);
             await sender.SendMessage(message, new MessageProperties(messageId, string.Empty, PartitionKey: partitionKey) { CustomProperties = customProperties ?? CustomMessageProperties.Empty },
                 cancellationToken);
+            activity.MarkSucceeded();
             submitterInstrumentation.RecordSent(queueName, sw.Elapsed.TotalMilliseconds);
         }
         catch
         {
+            activity.MarkFailed();
             submitterInstrumentation.RecordFailed(queueName);
             throw;
         }
