@@ -5,8 +5,12 @@ using Microsoft.EntityFrameworkCore;
 namespace Flowly.Jobs.DatabaseModel;
 
 [PrimaryKey(nameof(JobIdentifier))]
+[Index(nameof(SubmittedBy), nameof(Created))]
+[Index(nameof(CorrelationId))]
 internal class Job
 {
+    public const int FaultReasonMaxLength = 1024;
+
     public required Guid JobIdentifier { get; init; }
 
     public long JobTypeId { get; set; }
@@ -27,7 +31,7 @@ internal class Job
 
     public DateTimeOffset? Completed { get; set; }
 
-    [MaxLength(1024)]
+    [MaxLength(FaultReasonMaxLength)]
     public string? FaultReason { get; set; }
 
     public bool IsRecurringJob { get; set; }
@@ -36,4 +40,14 @@ internal class Job
     public string? CronExpression { get; set; }
 
     public int RetryAttempt { get; set; }
+
+    public int? EndedAttempt { get; set; }
+
+    public DateTimeOffset? StartBefore { get; set; }
+
+    [MaxLength(256)]
+    public string? SubmittedBy { get; set; }
+
+    [MaxLength(128)]
+    public string? CorrelationId { get; set; }
 }
