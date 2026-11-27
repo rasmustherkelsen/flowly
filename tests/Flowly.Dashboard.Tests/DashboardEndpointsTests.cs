@@ -4,6 +4,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using Flowly.Dashboard.Tests.Fakes;
 using Flowly.DeadLetters;
+using Flowly.MessageInfrastructure.Registration;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
@@ -372,9 +373,106 @@ public class DashboardEndpointsTests
         }
     }
 
+    public class PostSubmit
+    {
+        [Fact]
+        public async Task ForARegisteredMessage_SendsItAndReturns200()
+        {
+            var messageSender = new RecordingMessageSender();
+            using var client = CreateClientWithServices(services => AddSubmitter<OrderMessage>(services, SubmitterKind.Message).AddSingleton<IMessageSender>(messageSender));
+
+            var response = await client.PostAsJsonAsync("/flowly/api/submit", new { type = nameof(OrderMessage), payload = new { orderId = 7 } });
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(new OrderMessage(7), Assert.Single(messageSender.Submissions).Message);
+        }
+
+        [Fact]
+        public async Task WithACount_SendsTheMessageThatManyTimes()
+        {
+            var messageSender = new RecordingMessageSender();
+            using var client = CreateClientWithServices(services => AddSubmitter<OrderMessage>(services, SubmitterKind.Message).AddSingleton<IMessageSender>(messageSender));
+
+            var response = await client.PostAsJsonAsync("/flowly/api/submit", new { type = nameof(OrderMessage), payload = new { orderId = 7 }, count = 3 });
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(3, messageSender.Submissions.Count);
+        }
+
+        [Fact]
+        public async Task ForACall_ReturnsTheSerializedReturnValue()
+        {
+            var messageCaller = new RecordingMessageCaller { OnCall = () => Task.FromResult<object?>(new OrderTotal(12.5m)) };
+            using var client = CreateClientWithServices(services => AddSubmitter<GetOrderTotal>(services, SubmitterKind.Call).AddSingleton<IMessageCaller>(messageCaller));
+
+            var response = await client.PostAsJsonAsync("/flowly/api/submit", new { type = nameof(GetOrderTotal), payload = new { orderId = 7 } });
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("""{"amount":12.5}""", await response.Content.ReadFromJsonAsync<string>());
+        }
+
+        [Fact]
+        public async Task ForAnUnknownType_Returns404()
+        {
+            using var client = CreateClient(null);
+
+            var response = await client.PostAsJsonAsync("/flowly/api/submit", new { type = "Unknown", payload = new { } });
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+
+        [Fact]
+        public async Task WhenTheCallerThrowsOperationCanceledSynchronously_Returns408()
+        {
+            var messageCaller = new RecordingMessageCaller { OnCall = () => throw new OperationCanceledException() };
+            using var client = CreateClientWithServices(services => AddSubmitter<GetOrderTotal>(services, SubmitterKind.Call).AddSingleton<IMessageCaller>(messageCaller));
+
+            var response = await client.PostAsJsonAsync("/flowly/api/submit", new { type = nameof(GetOrderTotal), payload = new { orderId = 7 } });
+
+            Assert.Equal(HttpStatusCode.RequestTimeout, response.StatusCode);
+        }
+
+        [Fact]
+        public async Task WhenTheSenderThrowsSynchronously_Returns400WithTheOriginalMessage()
+        {
+            var messageSender = new RecordingMessageSender { OnSend = () => throw new InvalidOperationException("broker unavailable") };
+            using var client = CreateClientWithServices(services => AddSubmitter<OrderMessage>(services, SubmitterKind.Message).AddSingleton<IMessageSender>(messageSender));
+
+            var response = await client.PostAsJsonAsync("/flowly/api/submit", new { type = nameof(OrderMessage), payload = new { orderId = 7 } });
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal("broker unavailable", await response.Content.ReadFromJsonAsync<string>());
+        }
+
+        private static IServiceCollection AddSubmitter<TMessage>(IServiceCollection services, SubmitterKind submitterKind)
+        {
+            var flowlySubmitterManifest = new FlowlySubmitterManifest();
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(TMessage), "orders", submitterKind));
+
+            return services.AddSingleton(flowlySubmitterManifest);
+        }
+    }
+
+    private record OrderMessage(int OrderId);
+
+    private record GetOrderTotal(int OrderId) : IReturns<OrderTotal>;
+
+    private record OrderTotal(decimal Amount);
+
     private static ClaimsPrincipal AuthenticatedUser(params Claim[] claims) => new(new ClaimsIdentity(claims, "test"));
 
     private static HttpClient CreateClient(RecordingDeadLetterService? deadLetterService, ClaimsPrincipal? user = null)
+        => CreateClientWithServices(
+            services =>
+            {
+                if (deadLetterService is not null)
+                {
+                    services.AddSingleton<IDeadLetterService>(deadLetterService);
+                }
+            },
+            user);
+
+    private static HttpClient CreateClientWithServices(Action<IServiceCollection> configureServices, ClaimsPrincipal? user = null)
     {
         var host = new HostBuilder()
             .ConfigureWebHost(webHost =>
@@ -385,11 +483,7 @@ public class DashboardEndpointsTests
                     services.AddLogging();
                     services.AddRouting();
                     services.AddFlowlyDashboard();
-
-                    if (deadLetterService is not null)
-                    {
-                        services.AddSingleton<IDeadLetterService>(deadLetterService);
-                    }
+                    configureServices(services);
                 });
                 webHost.Configure(app =>
                 {
