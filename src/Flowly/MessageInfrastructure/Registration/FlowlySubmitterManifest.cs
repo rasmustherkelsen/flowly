@@ -4,29 +4,39 @@ namespace Flowly.MessageInfrastructure.Registration;
 
 /// <summary>
 ///     A singleton that collects all submitter registrations made via <c>AddMessageSubmitter&lt;T&gt;</c>,
-///     <c>AddEventSubmitter&lt;T&gt;</c>, and <c>AddCallSubmitter&lt;T&gt;</c>. Consumed by
-///     <c>Flowly.Dashboard</c> to expose a list of sendable message types with their JSON schemas.
+///     <c>AddEventSubmitter&lt;T&gt;</c>, <c>AddCallSubmitter&lt;T&gt;</c>, <c>AddJobSubmitter&lt;T&gt;</c> and
+///     <c>AddMessageRecorder&lt;T&gt;</c>. Consumed by <c>Flowly.Dashboard</c> to expose a list of sendable message types
+///     with their JSON schemas; it leaves out <see cref="SubmitterKind.Stream" /> entries.
 /// </summary>
 public sealed class FlowlySubmitterManifest
 {
     private readonly List<DeferredSubmitterRegistration> _submitters = [];
 
     /// <summary>
-    ///     The deduplicated list of submitter registrations collected during application configuration.
+    ///     The submitter registrations collected during application configuration, at most one per message type.
     /// </summary>
     public IReadOnlyList<DeferredSubmitterRegistration> Submitters => _submitters;
 
     /// <summary>
-    ///     Adds a submitter registration to the manifest. Duplicate registrations for the same
-    ///     <see cref="DeferredSubmitterRegistration.MessageType" /> are silently ignored.
+    ///     Adds a submitter registration to the manifest. A registration for a
+    ///     <see cref="DeferredSubmitterRegistration.MessageType" /> that is already present is silently ignored, except that
+    ///     any other kind replaces a <see cref="SubmitterKind.Stream" /> entry, whatever the registration order. The
+    ///     replacing registration is moved to the end of <see cref="Submitters" />, as if the stream entry had never been added.
     /// </summary>
     /// <param name="registration">The submitter registration to add.</param>
     public void Add(DeferredSubmitterRegistration registration)
     {
-        if (_submitters.Any(s => s.MessageType == registration.MessageType))
-            return;
+        var existingIndex = _submitters.FindIndex(s => s.MessageType == registration.MessageType);
 
-        _submitters.Add(registration);
+        if (existingIndex < 0)
+        {
+            _submitters.Add(registration);
+        }
+        else if (_submitters[existingIndex].Kind is SubmitterKind.Stream && registration.Kind is not SubmitterKind.Stream)
+        {
+            _submitters.RemoveAt(existingIndex);
+            _submitters.Add(registration);
+        }
     }
 
     internal static FlowlySubmitterManifest GetOrCreate(IServiceCollection services)

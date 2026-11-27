@@ -2,7 +2,7 @@ namespace Flowly.MessageInfrastructure.Registration;
 
 /// <summary>
 ///     Identifies the kind of submitter registered in the Flowly framework, used by the dashboard
-///     to route submit requests to the correct sender abstraction.
+///     to route submit requests to the correct sender abstraction and to leave out message stream submitters.
 /// </summary>
 public enum SubmitterKind
 {
@@ -18,6 +18,9 @@ public enum SubmitterKind
     /// <summary>Job enqueued via <c>IJobMessageSender</c>, returning a <c>JobId</c> that can be used to track execution progress.</summary>
     Job,
 
-    /// <summary>Stream message recorded via <see cref="IMessageRecorder" /> onto an append-only, replayable stream queue.</summary>
+    /// <summary>
+    ///     Stream message recorded via <see cref="IMessageRecorder" /> onto an append-only, replayable stream queue. Not
+    ///     offered by the dashboard.
+    /// </summary>
     Stream
 }

@@ -22,7 +22,8 @@ public sealed class SubmitterDispatcher
     private readonly IReadOnlyList<SubmitterInfo> _submitters;
 
     /// <summary>
-    ///     Initialises the dispatcher and generates a JSON schema for each registered submitter type.
+    ///     Initialises the dispatcher and generates a JSON schema for each registered submitter type, except
+    ///     <see cref="SubmitterKind.Stream" /> submitters, which the dashboard does not offer.
     /// </summary>
     /// <param name="manifest">The submitter manifest populated during application configuration.</param>
     public SubmitterDispatcher(FlowlySubmitterManifest manifest)
@@ -30,6 +31,7 @@ public sealed class SubmitterDispatcher
         var exporterOptions = new JsonSchemaExporterOptions { TreatNullObliviousAsNonNullable = true };
 
         _submitters = manifest.Submitters
+            .Where(IsOffered)
             .Select(r =>
             {
                 var schema = JsonOptions.GetJsonSchemaAsNode(r.MessageType, exporterOptions);
@@ -38,8 +40,13 @@ public sealed class SubmitterDispatcher
             .ToList();
     }
 
-    /// <summary>All submittable message types with their resolved metadata and JSON schema.</summary>
+    /// <summary>
+    ///     All submittable message types with their resolved metadata and JSON schema. Message stream submitters
+    ///     (<see cref="SubmitterKind.Stream" />, registered with <c>AddMessageRecorder&lt;T&gt;</c>) are not included.
+    /// </summary>
     public IReadOnlyList<SubmitterInfo> Submitters => _submitters;
+
+    internal static bool IsOffered(DeferredSubmitterRegistration deferredSubmitterRegistration) => deferredSubmitterRegistration.Kind is not SubmitterKind.Stream;
 
     /// <summary>
     ///     Deserialises the payload and dispatches the message to the appropriate sender. An exception thrown by the sender
@@ -54,10 +61,14 @@ public sealed class SubmitterDispatcher
     ///     <see cref="SubmitterKind.Job" /> submitters (the <see cref="Flowly.Jobs.Model.JobId" />);
     ///     <see langword="null" /> for fire-and-forget kinds.
     /// </returns>
-    /// <exception cref="KeyNotFoundException">No submitter is registered for <paramref name="typeName" />.</exception>
+    /// <exception cref="KeyNotFoundException">
+    ///     No message, event, call or job submitter is registered for <paramref name="typeName" />; a
+    ///     <see cref="SubmitterKind.Stream" /> submitter does not count.
+    /// </exception>
+    /// <exception cref="JsonException"><paramref name="payload" /> is not valid JSON or does not fit the message type.</exception>
     /// <exception cref="InvalidOperationException">
-    ///     <paramref name="payload" /> deserialises to <see langword="null" />, the submitter kind is not supported, or a
-    ///     <see cref="SubmitterKind.Call" /> message type does not implement <see cref="IReturns{TReturn}" />.
+    ///     <paramref name="payload" /> deserialises to <see langword="null" />, or a <see cref="SubmitterKind.Call" /> message
+    ///     type does not implement <see cref="IReturns{TReturn}" />.
     /// </exception>
     public async Task<string?> Dispatch(
         string typeName,

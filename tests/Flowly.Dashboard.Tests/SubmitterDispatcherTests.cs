@@ -8,6 +8,33 @@ namespace Flowly.Dashboard.Tests;
 
 public class SubmitterDispatcherTests
 {
+    public class Submitters
+    {
+        [Fact]
+        public void IncludesMessageEventCallAndJobSubmitters()
+        {
+            var submitterDispatcher = CreateSubmitterDispatcher(
+                new DeferredSubmitterRegistration(typeof(OrderMessage), "order", SubmitterKind.Message),
+                new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed", SubmitterKind.Event),
+                new DeferredSubmitterRegistration(typeof(GetOrderTotal), "get-order-total", SubmitterKind.Call),
+                new DeferredSubmitterRegistration(typeof(ImportOrders), "import-orders", SubmitterKind.Job));
+
+            Assert.Equal(
+                [SubmitterKind.Message, SubmitterKind.Event, SubmitterKind.Call, SubmitterKind.Job],
+                submitterDispatcher.Submitters.Select(submitterInfo => submitterInfo.Kind));
+        }
+
+        [Fact]
+        public void LeavesOutStreamSubmitters()
+        {
+            var submitterDispatcher = CreateSubmitterDispatcher(
+                new DeferredSubmitterRegistration(typeof(OrderRecorded), "order-recorded", SubmitterKind.Stream),
+                new DeferredSubmitterRegistration(typeof(OrderMessage), "order", SubmitterKind.Message));
+
+            Assert.Equal(typeof(OrderMessage), Assert.Single(submitterDispatcher.Submitters).MessageType);
+        }
+    }
+
     public class Dispatch
     {
         private readonly RecordingMessageSender _messageSender = new();
@@ -101,6 +128,29 @@ public class SubmitterDispatcherTests
             Assert.Empty(AllSubmissions());
         }
 
+        [Fact]
+        public async Task ForAStreamSubmitter_ThrowsKeyNotFoundException()
+        {
+            var exception = await Assert.ThrowsAsync<KeyNotFoundException>(() => DispatchPayload(
+                nameof(OrderRecorded),
+                """{"orderId":7}""",
+                new DeferredSubmitterRegistration(typeof(OrderRecorded), "order-recorded", SubmitterKind.Stream)));
+
+            Assert.Contains(nameof(OrderRecorded), exception.Message);
+            Assert.Empty(AllSubmissions());
+        }
+
+        [Fact]
+        public async Task ForAMessageSharingItsTypeNameWithAStreamSubmitterRegisteredFirst_SendsTheMessage()
+        {
+            await DispatchPayload(
+                nameof(OrderMessage),
+                """{"orderId":7}""",
+                new DeferredSubmitterRegistration(typeof(StreamContracts.OrderMessage), "order-stream", SubmitterKind.Stream));
+
+            AssertOnlySubmission(new OrderMessage(7), _messageSender.Submissions);
+        }
+
         [Theory]
         [InlineData(nameof(OrderMessage))]
         [InlineData(nameof(OrderPlaced))]
@@ -137,15 +187,18 @@ public class SubmitterDispatcherTests
             Assert.Same(failure, exception);
         }
 
-        private async Task<string?> DispatchPayload(string typeName, string payload)
+        private async Task<string?> DispatchPayload(string typeName, string payload, params DeferredSubmitterRegistration[] precedingRegistrations)
         {
-            var flowlySubmitterManifest = new FlowlySubmitterManifest();
-            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderMessage), "order", SubmitterKind.Message));
-            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(StructMessage), "struct", SubmitterKind.Message));
-            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed", SubmitterKind.Event));
-            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(GetOrderTotal), "get-order-total", SubmitterKind.Call));
-            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(CallWithoutReturnType), "call-without-return-type", SubmitterKind.Call));
-            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(ImportOrders), "import-orders", SubmitterKind.Job));
+            var submitterDispatcher = CreateSubmitterDispatcher(
+            [
+                .. precedingRegistrations,
+                new DeferredSubmitterRegistration(typeof(OrderMessage), "order", SubmitterKind.Message),
+                new DeferredSubmitterRegistration(typeof(StructMessage), "struct", SubmitterKind.Message),
+                new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed", SubmitterKind.Event),
+                new DeferredSubmitterRegistration(typeof(GetOrderTotal), "get-order-total", SubmitterKind.Call),
+                new DeferredSubmitterRegistration(typeof(CallWithoutReturnType), "call-without-return-type", SubmitterKind.Call),
+                new DeferredSubmitterRegistration(typeof(ImportOrders), "import-orders", SubmitterKind.Job)
+            ]);
 
             await using var serviceProvider = new ServiceCollection()
                 .AddSingleton<IMessageSender>(_messageSender)
@@ -154,7 +207,7 @@ public class SubmitterDispatcherTests
                 .AddSingleton<IJobMessageSender>(_jobMessageSender)
                 .BuildServiceProvider();
 
-            return await new SubmitterDispatcher(flowlySubmitterManifest).Dispatch(typeName, payload, serviceProvider, _cancellationTokenSource.Token);
+            return await submitterDispatcher.Dispatch(typeName, payload, serviceProvider, _cancellationTokenSource.Token);
         }
 
         private void AssertOnlySubmission<TMessage>(TMessage message, IEnumerable<RecordedSubmission> submissionsOfExpectedSender)
@@ -172,7 +225,26 @@ public class SubmitterDispatcherTests
             => [.. _messageSender.Submissions, .. _eventSender.Submissions, .. _messageCaller.Submissions, .. _jobMessageSender.Submissions];
     }
 
+    private static SubmitterDispatcher CreateSubmitterDispatcher(params DeferredSubmitterRegistration[] deferredSubmitterRegistrations)
+    {
+        var flowlySubmitterManifest = new FlowlySubmitterManifest();
+
+        foreach (var deferredSubmitterRegistration in deferredSubmitterRegistrations)
+        {
+            flowlySubmitterManifest.Add(deferredSubmitterRegistration);
+        }
+
+        return new SubmitterDispatcher(flowlySubmitterManifest);
+    }
+
     private record OrderMessage(int OrderId);
+
+    private record OrderRecorded(int OrderId);
+
+    private static class StreamContracts
+    {
+        internal record OrderMessage(int OrderId);
+    }
 
     private readonly record struct StructMessage(int OrderId);
 

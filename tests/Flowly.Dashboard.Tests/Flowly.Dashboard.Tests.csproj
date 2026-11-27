@@ -29,5 +29,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Flowly.Dashboard\Flowly.Dashboard.csproj" />
+    <ProjectReference Include="..\..\src\Flowly.InMemory\Flowly.InMemory.csproj" />
   </ItemGroup>
 </Project>

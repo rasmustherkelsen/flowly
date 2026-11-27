@@ -84,6 +84,91 @@ public class FlowlySubmitterManifestTests
         }
     }
 
+    public class Add
+    {
+        [Theory]
+        [InlineData(SubmitterKind.Message)]
+        [InlineData(SubmitterKind.Event)]
+        [InlineData(SubmitterKind.Call)]
+        [InlineData(SubmitterKind.Job)]
+        public void WithAnotherKindAfterAStreamSubmitterOfTheSameType_ReplacesTheStreamSubmitter(SubmitterKind submitterKind)
+        {
+            var flowlySubmitterManifest = new FlowlySubmitterManifest();
+            var registration = new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed", submitterKind);
+
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed-stream", SubmitterKind.Stream));
+            flowlySubmitterManifest.Add(registration);
+
+            Assert.Equal(registration, Assert.Single(flowlySubmitterManifest.Submitters));
+        }
+
+        [Theory]
+        [InlineData(SubmitterKind.Message)]
+        [InlineData(SubmitterKind.Event)]
+        [InlineData(SubmitterKind.Call)]
+        [InlineData(SubmitterKind.Job)]
+        public void WithAStreamSubmitterAfterAnotherKindOfTheSameType_KeepsTheOtherKind(SubmitterKind submitterKind)
+        {
+            var flowlySubmitterManifest = new FlowlySubmitterManifest();
+            var registration = new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed", submitterKind);
+
+            flowlySubmitterManifest.Add(registration);
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed-stream", SubmitterKind.Stream));
+
+            Assert.Equal(registration, Assert.Single(flowlySubmitterManifest.Submitters));
+        }
+
+        [Fact]
+        public void WithTwoStreamSubmittersOfTheSameType_KeepsTheFirst()
+        {
+            var flowlySubmitterManifest = new FlowlySubmitterManifest();
+
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderPlaced), "first", SubmitterKind.Stream));
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderPlaced), "second", SubmitterKind.Stream));
+
+            Assert.Equal("first", Assert.Single(flowlySubmitterManifest.Submitters).QueueOrTopicName);
+        }
+
+        [Fact]
+        public void WithTwoNonStreamSubmittersOfTheSameType_KeepsTheFirst()
+        {
+            var flowlySubmitterManifest = new FlowlySubmitterManifest();
+
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed", SubmitterKind.Event));
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed", SubmitterKind.Message));
+
+            Assert.Equal(SubmitterKind.Event, Assert.Single(flowlySubmitterManifest.Submitters).Kind);
+        }
+
+        [Fact]
+        public void WhenReplacingAStreamSubmitter_AppendsTheReplacementAfterTheEntriesAddedBeforeIt()
+        {
+            var flowlySubmitterManifest = new FlowlySubmitterManifest();
+
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed-stream", SubmitterKind.Stream));
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderShipped), "order-shipped", SubmitterKind.Message));
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed", SubmitterKind.Event));
+
+            Assert.Equal(
+                [(typeof(OrderShipped), SubmitterKind.Message), (typeof(OrderPlaced), SubmitterKind.Event)],
+                flowlySubmitterManifest.Submitters.Select(submitter => (submitter.MessageType, submitter.Kind)));
+        }
+
+        [Fact]
+        public void WhenReplacingAStreamSubmitter_LeavesOtherTypesUntouched()
+        {
+            var flowlySubmitterManifest = new FlowlySubmitterManifest();
+
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderShipped), "order-shipped", SubmitterKind.Stream));
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed", SubmitterKind.Stream));
+            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(OrderPlaced), "order-placed", SubmitterKind.Event));
+
+            Assert.Equal(
+                [(typeof(OrderShipped), SubmitterKind.Stream), (typeof(OrderPlaced), SubmitterKind.Event)],
+                flowlySubmitterManifest.Submitters.Select(submitter => (submitter.MessageType, submitter.Kind)));
+        }
+    }
+
     public class GetOrCreate
     {
         [Fact]

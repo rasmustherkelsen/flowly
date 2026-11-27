@@ -373,6 +373,85 @@ public class DashboardEndpointsTests
         }
     }
 
+    public class GetConfig
+    {
+        [Fact]
+        public async Task WithoutSubmitters_ReportsNoSubmitters()
+        {
+            using var client = CreateClient(null);
+
+            Assert.False(await HasSubmitters(client));
+        }
+
+        [Fact]
+        public async Task WithOnlyStreamSubmitters_ReportsNoSubmitters()
+        {
+            using var client = CreateClientWithServices(services => AddSubmitter<OrderRecorded>(services, SubmitterKind.Stream));
+
+            Assert.False(await HasSubmitters(client));
+        }
+
+        [Fact]
+        public async Task WithOnlyInternalSubmitters_ReportsNoSubmitters()
+        {
+            using var client = CreateClientWithServices(services => AddSubmitters(
+                services,
+                new DeferredSubmitterRegistration(typeof(OrderMessage), "flowlysys-orders", SubmitterKind.Message)));
+
+            Assert.False(await HasSubmitters(client));
+        }
+
+        [Theory]
+        [InlineData(SubmitterKind.Message)]
+        [InlineData(SubmitterKind.Event)]
+        [InlineData(SubmitterKind.Call)]
+        [InlineData(SubmitterKind.Job)]
+        public async Task WithAStreamSubmitterAndAnotherKind_ReportsSubmitters(SubmitterKind submitterKind)
+        {
+            using var client = CreateClientWithServices(services => AddSubmitters(
+                services,
+                new DeferredSubmitterRegistration(typeof(OrderRecorded), "order-recorded", SubmitterKind.Stream),
+                new DeferredSubmitterRegistration(typeof(OrderMessage), "orders", submitterKind)));
+
+            Assert.True(await HasSubmitters(client));
+        }
+
+        private static async Task<bool> HasSubmitters(HttpClient client)
+        {
+            using var json = JsonDocument.Parse(await client.GetStringAsync("/flowly/api/config"));
+
+            return json.RootElement.GetProperty("hasSubmitters").GetBoolean();
+        }
+    }
+
+    public class GetSubmitters
+    {
+        [Fact]
+        public async Task WithOnlyStreamSubmitters_ReturnsAnEmptyList()
+        {
+            using var client = CreateClientWithServices(services => AddSubmitter<OrderRecorded>(services, SubmitterKind.Stream));
+
+            using var json = JsonDocument.Parse(await client.GetStringAsync("/flowly/api/submitters"));
+
+            Assert.Empty(json.RootElement.EnumerateArray());
+        }
+
+        [Fact]
+        public async Task WithAStreamAndAMessageSubmitter_ReturnsOnlyTheMessageSubmitter()
+        {
+            using var client = CreateClientWithServices(services => AddSubmitters(
+                services,
+                new DeferredSubmitterRegistration(typeof(OrderRecorded), "order-recorded", SubmitterKind.Stream),
+                new DeferredSubmitterRegistration(typeof(OrderMessage), "orders", SubmitterKind.Message)));
+
+            using var json = JsonDocument.Parse(await client.GetStringAsync("/flowly/api/submitters"));
+
+            var submitter = Assert.Single(json.RootElement.EnumerateArray());
+            Assert.Equal(nameof(OrderMessage), submitter.GetProperty("typeName").GetString());
+            Assert.Equal("message", submitter.GetProperty("kind").GetString());
+        }
+    }
+
     public class PostSubmit
     {
         [Fact]
@@ -422,6 +501,32 @@ public class DashboardEndpointsTests
         }
 
         [Fact]
+        public async Task ForAStreamSubmitter_Returns404WithTheNoSubmitterRegisteredMessage()
+        {
+            using var client = CreateClientWithServices(services => AddSubmitter<OrderRecorded>(services, SubmitterKind.Stream));
+
+            var response = await client.PostAsJsonAsync("/flowly/api/submit", new { type = nameof(OrderRecorded), payload = new { orderId = 7 } });
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            Assert.Equal($"No submitter registered for type '{nameof(OrderRecorded)}'.", await response.Content.ReadFromJsonAsync<string>());
+        }
+
+        [Fact]
+        public async Task ForAMessageSharingItsTypeNameWithAStreamSubmitterRegisteredFirst_SendsTheMessage()
+        {
+            var messageSender = new RecordingMessageSender();
+            using var client = CreateClientWithServices(services => AddSubmitters(
+                services,
+                new DeferredSubmitterRegistration(typeof(StreamContracts.OrderMessage), "order-stream", SubmitterKind.Stream),
+                new DeferredSubmitterRegistration(typeof(OrderMessage), "orders", SubmitterKind.Message)).AddSingleton<IMessageSender>(messageSender));
+
+            var response = await client.PostAsJsonAsync("/flowly/api/submit", new { type = nameof(OrderMessage), payload = new { orderId = 7 } });
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(new OrderMessage(7), Assert.Single(messageSender.Submissions).Message);
+        }
+
+        [Fact]
         public async Task WhenTheCallerThrowsOperationCanceledSynchronously_Returns408()
         {
             var messageCaller = new RecordingMessageCaller { OnCall = () => throw new OperationCanceledException() };
@@ -443,17 +548,31 @@ public class DashboardEndpointsTests
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
             Assert.Equal("broker unavailable", await response.Content.ReadFromJsonAsync<string>());
         }
+    }
 
-        private static IServiceCollection AddSubmitter<TMessage>(IServiceCollection services, SubmitterKind submitterKind)
+    private static IServiceCollection AddSubmitter<TMessage>(IServiceCollection services, SubmitterKind submitterKind)
+        => AddSubmitters(services, new DeferredSubmitterRegistration(typeof(TMessage), "orders", submitterKind));
+
+    private static IServiceCollection AddSubmitters(IServiceCollection services, params DeferredSubmitterRegistration[] deferredSubmitterRegistrations)
+    {
+        var flowlySubmitterManifest = new FlowlySubmitterManifest();
+
+        foreach (var deferredSubmitterRegistration in deferredSubmitterRegistrations)
         {
-            var flowlySubmitterManifest = new FlowlySubmitterManifest();
-            flowlySubmitterManifest.Add(new DeferredSubmitterRegistration(typeof(TMessage), "orders", submitterKind));
-
-            return services.AddSingleton(flowlySubmitterManifest);
+            flowlySubmitterManifest.Add(deferredSubmitterRegistration);
         }
+
+        return services.AddSingleton(flowlySubmitterManifest);
     }
 
     private record OrderMessage(int OrderId);
+
+    private record OrderRecorded(int OrderId);
+
+    private static class StreamContracts
+    {
+        internal record OrderMessage(int OrderId);
+    }
 
     private record GetOrderTotal(int OrderId) : IReturns<OrderTotal>;
 

@@ -94,7 +94,8 @@ internal class FlowlyConfiguration : Configuration
             // Use the same connection string name. Use the client variant — the Dashboard reads state only.
             // .AddDeadLetterTrackingClient("FlowlyDeadLetters")
 
-            // Register a submitter for every message type the dashboard should be able to send:
+            // Register a submitter for every message type the dashboard should be able to send.
+            // Not for message stream contracts (consumed by a MessageStreamHandler<T>): the dashboard cannot record onto a stream.
             .AddMessageSubmitter<MyMessage>();
             // .AddJobSubmitter<ProcessJobMessage>()      — if job tracking is enabled
             // .AddCallSubmitter<MyCallMessage>()         — if a CallHandler is registered in the Receiver (see InstanceName note below)
@@ -276,7 +277,7 @@ app.Run();
 
 No changes to `FlowlyConfiguration` are required for the dashboard to display jobs and dead letters — it feature-detects them from DI automatically.
 
-To let the dashboard **send** messages (the submission panel), add submitters in `FlowlyConfiguration` if not already present:
+To let the dashboard **send** messages (the submission panel), add submitters in `FlowlyConfiguration` if not already present. Do not add one for a message stream contract (consumed by a `MessageStreamHandler<T>`): the dashboard cannot record onto a stream.
 
 ```csharp
 builder.AddMessageSubmitter<MyMessage>();
@@ -384,7 +385,7 @@ Start the project and open the dashboard in a browser:
 The dashboard auto-detects which features are available:
 - **Jobs tab**: visible when `Flowly.Jobs.*` is registered and a DB connection is configured.
 - **Dead Letters tab**: visible when `Flowly.DeadLetters.*` is registered and a DB connection is configured.
-- **Submit panel**: visible when at least one submitter is registered in `FlowlyConfiguration`.
+- **Submit panel**: visible when at least one message, event, call or job submitter is registered in `FlowlyConfiguration`. Message stream submitters (`AddMessageRecorder<T>()`) are not offered, so a project with only those has no Submit panel. A type that has both a recorder and an event submitter is offered as an event, whatever the registration order. Do not combine a recorder with a call or job submitter for the same type on the same provider: they use the same queue name, which is a stream, so the job never runs and the call is never answered (the Dashboard still lists the type); use different providers for the two. `AddMessageSubmitter<T>()` and `AddMessageRecorder<T>()` for the same type exclude each other and the first one wins.
 
 ---
 
