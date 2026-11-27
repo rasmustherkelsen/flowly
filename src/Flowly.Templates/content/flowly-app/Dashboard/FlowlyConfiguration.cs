@@ -9,7 +9,9 @@ using Flowly.AzureServiceBus;
 #if (UseJobTracking)
 using Flowly.Jobs;
 #endif
+#if (UseCallHandler || !UseStream || UseJobTracking || UseDeadLetterTracking)
 using Messages;
+#endif
 
 namespace Dashboard;
 
@@ -28,10 +30,12 @@ internal class FlowlyConfiguration : Configuration
 #else
         builder.UseAzureServiceBus(connection: "AzureServiceBus");
 #endif
+#if (UseCallHandler || !UseStream || UseJobTracking || UseDeadLetterTracking)
 
+#endif
 #if (UseCallHandler)
         builder.AddCallSubmitter<MyMessage>();
-#elif (!UseAzureEventHubs)
+#elif (!UseStream)
         builder.AddMessageSubmitter<MyMessage>();
 #endif
 #if (UseDeadLetterTracking)

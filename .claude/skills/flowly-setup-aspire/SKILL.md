@@ -168,7 +168,7 @@ The App project still appears in the Aspire dashboard and reports health/OTel th
 
 ## Step 3 — Call handler + InstanceName in Aspire
 
-When using `AddCallSubmitter<TMessage>()`, Flowly creates a reply queue named `{callQueue}.reply.{InstanceName}`. In Aspire + Azure Service Bus, that reply queue must be pre-registered in the emulator at startup.
+When using `AddCallSubmitter<TMessage>()`, Flowly uses a reply queue per call queue, named `{callQueue}-reply-{InstanceName}` with the default kebab-case naming (e.g. `call-reply-sender` for `CallMessage` and the instance name `sender`). In Aspire + Azure Service Bus, these reply queues must be pre-registered in the emulator at startup.
 
 Override `InstanceName` on the sender's `FlowlyConfiguration` — both the runtime extension and Aspire's design-time discovery read it automatically:
 
@@ -176,7 +176,7 @@ Override `InstanceName` on the sender's `FlowlyConfiguration` — both the runti
 // Sender's FlowlyConfiguration.cs
 internal class FlowlyConfiguration : Configuration
 {
-    public override string? InstanceName => "sender";   // determines the reply queue name
+    public override string? InstanceName => "sender";   // determines the reply queue names
 
     public override void Configure(IFlowlyBuilder builder) { ... }
 }
@@ -186,12 +186,12 @@ builder.AddFlowly<FlowlyConfiguration>(options => options.CreateTopology = false
 
 // AppHost Program.cs
 azureServiceBus.AddFlowly(receiver);  // registers the main queue
-azureServiceBus.AddFlowly(sender);    // registers the reply queue (InstanceName read from FlowlyConfiguration)
+azureServiceBus.AddFlowly(sender);    // registers the reply queues (InstanceName read from FlowlyConfiguration)
 ```
 
-Without `InstanceName` overridden on the sender's `FlowlyConfiguration`, the queue will not exist in the emulator and calls will fail at runtime.
+Without `InstanceName` overridden on the sender's `FlowlyConfiguration`, the reply queues will not exist in the emulator and calls will fail at runtime.
 
-**RabbitMQ does not need this** — `CreateTopology = true` means Flowly creates the reply queue at startup; no design-time registration is required.
+**RabbitMQ does not need this** — `CreateTopology = true` means Flowly creates the reply queues at startup; no design-time registration is required.
 
 ---
 

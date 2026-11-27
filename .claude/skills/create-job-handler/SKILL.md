@@ -149,7 +149,8 @@ Rules:
   - `messageContext.Properties` — the transport-level `MessageProperties`, e.g. `messageContext.Properties.RetryCount` and the (unauthenticated) `messageContext.Properties.CustomProperties` passed to `QueueJob`
   - `messageContext.SaveState(object state)` — persist arbitrary JSON state visible in the Dashboard
   - `messageContext.CancellationToken`
-- Apply `[RetryPolicy(maxRetries: 3, delaySeconds: 60)]` on the class to retry on failure.
+- Apply `[RetryPolicy(maxRetries: 3, delaySeconds: 60)]` on the class to retry on failure. The delay may be long: a job waiting for its retry is not considered hung.
+- Flowly does not fail a job for its run time: it sends an alive signal every 30 seconds while the handler runs, and only a started job with no sign of life for 30 minutes is marked `Failed` (fault reason `Hung job`). The broker's limit for an unacknowledged message still applies: the RabbitMQ `consumer_timeout` (30 minutes by default, depending on the broker version and configuration; raise it for longer jobs) and 6 hours of lock renewal on Azure Service Bus. When RabbitMQ ends a delivery for its acknowledgement timeout, the job's completion is not recorded even if the handler finishes, and that process stops consuming the queue: the message is delivered again only to another instance, or after the process restarts, and the job is shown as `Failed` (`Hung job`) until then. Pass `messageContext.CancellationToken` on, so that the handler stops when the broker ends the delivery.
 - Apply `[MaxConcurrentCalls(n)]` to allow parallel processing.
 - **Job handlers do NOT support dead letter tracking** — the job DB record is the failure artifact. Do not chain `.WithDeadLetterTracking()` on the registration.
 

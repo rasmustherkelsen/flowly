@@ -13,7 +13,7 @@ internal class FakeJobStateRepository : IJobStateRepository
     public List<FlowlysysJobFailedMessage> FailedJobs { get; } = [];
     public List<TimeSpan> CompletedJobsRemovedOlderThan { get; } = [];
     public List<TimeSpan> FailedJobsRemovedOlderThan { get; } = [];
-    public List<TimeSpan> UncompletedFailedOlderThan { get; } = [];
+    public List<TimeSpan> HungJobThresholds { get; } = [];
     public List<JobQuery> QueriesExecuted { get; } = [];
 
     public IReadOnlyCollection<RecurringJob> RecurringJobsToReturn { get; set; } = [];
@@ -68,9 +68,9 @@ internal class FakeJobStateRepository : IJobStateRepository
         return Task.FromResult(JobInfosToReturn);
     }
 
-    public Task FailUncompletedJobsOlderThan(TimeSpan age)
+    public Task FailHungJobs(TimeSpan threshold)
     {
-        UncompletedFailedOlderThan.Add(age);
+        HungJobThresholds.Add(threshold);
         return Task.CompletedTask;
     }
 }

@@ -19,7 +19,8 @@ public abstract class FlowlyDesignTimeFactory
 {
     /// <summary>
     ///     The unique name for this service instance. Override to declare the instance name used to derive reply queue
-    ///     names for call submitters (format: <c>{callQueue}-reply-{InstanceName}</c>). When overridden,
+    ///     names for call submitters, one per call queue (<c>{callQueue}-reply-{InstanceName}</c> with the default
+    ///     kebab-case resolver). When overridden,
     ///     <see cref="AddFlowlyExtension.AddFlowly{TFlowlyConfiguration}(Microsoft.Extensions.Hosting.IHostApplicationBuilder,System.Action{FlowlyOptions}?)" />
     ///     and Aspire's <c>AddFlowly</c> read it automatically — no need to set
     ///     <see cref="FlowlyOptions.InstanceName" /> separately. Defaults to <see langword="null" />.

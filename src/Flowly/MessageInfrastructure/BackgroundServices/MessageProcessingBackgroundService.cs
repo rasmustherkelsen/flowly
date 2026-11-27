@@ -118,9 +118,10 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
         var currentRetry = receivedMessage.Properties.RetryCount;
         if (currentRetry < handlerSettings.MaxRetries)
         {
+            DateTimeOffset scheduledTime;
             try
             {
-                await RepublishForRetry(receivedMessage, currentRetry + 1, cancellationToken);
+                scheduledTime = await RepublishForRetry(receivedMessage, currentRetry + 1, cancellationToken);
             }
             catch
             {
@@ -134,6 +135,8 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
                 handlerSettings.HandlerName, currentRetry + 1, handlerSettings.MaxRetries);
             if (!handlerSettings.ReadAndDelete)
                 await receivedMessage.Complete(cancellationToken);
+
+            await NotifyRetryScheduled(receivedMessage, scheduledTime, scope.ServiceProvider, cancellationToken);
             return;
         }
 
@@ -143,7 +146,7 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
         _logger.LogError(handlingException, "{HandlerName} message handling failed after {MaxRetries} retries", handlerSettings.HandlerName, handlerSettings.MaxRetries);
     }
 
-    private async Task RepublishForRetry(IReceivedMessage<TMessage> receivedMessage, int retryCount, CancellationToken cancellationToken)
+    private async Task<DateTimeOffset> RepublishForRetry(IReceivedMessage<TMessage> receivedMessage, int retryCount, CancellationToken cancellationToken)
     {
         var scheduledTime = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(handlerSettings.RetryDelaySeconds);
         var props = receivedMessage.Properties with { RetryCount = retryCount, ScheduledEnqueueTime = scheduledTime };
@@ -151,6 +154,20 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
         var client = clientRegistry.GetClient(handlerSettings.ProviderName);
         var sender = await client.CreateMessageBusSender(handlerSettings.QueueName);
         await sender.SendMessage(receivedMessage.Body, props, cancellationToken);
+
+        return scheduledTime;
+    }
+
+    private async Task NotifyRetryScheduled(IReceivedMessage<TMessage> receivedMessage, DateTimeOffset scheduledTime, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await strategy.OnRetryScheduled(receivedMessage, scheduledTime, serviceProvider, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "{HandlerName} scheduled a retry, but the message handling strategy failed to react to it", handlerSettings.HandlerName);
+        }
     }
 
     private async Task OnProcessError(ErrorDetails errorDetails)

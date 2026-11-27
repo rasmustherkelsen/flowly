@@ -1,6 +1,9 @@
 using Flowly;
 using Flowly.Dashboard;
 using Dashboard;
+#if (UseRabbitMQ)
+using Flowly.MessageInfrastructure;
+#endif
 #if (UseOpenTelemetry)
 using Flowly.OpenTelemetry;
 #endif
@@ -15,9 +18,9 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddFlowlyDashboard(options => options.PathPrefix = string.Empty);
 #if (UseRabbitMQ && UseOpenTelemetry)
-builder.AddFlowly<FlowlyConfiguration>(options => { options.CreateTopology = true; options.EnableTelemetry = true; });
+builder.AddFlowly<FlowlyConfiguration>(options => { options.CreateTopology = true; options.WithTopologyNameResolver<DotCaseTopologyNameResolver>(); options.EnableTelemetry = true; });
 #elif (UseRabbitMQ)
-builder.AddFlowly<FlowlyConfiguration>(options => options.CreateTopology = true);
+builder.AddFlowly<FlowlyConfiguration>(options => { options.CreateTopology = true; options.WithTopologyNameResolver<DotCaseTopologyNameResolver>(); });
 #elif (UseOpenTelemetry)
 builder.AddFlowly<FlowlyConfiguration>(options => { options.CreateTopology = false; options.EnableTelemetry = true; });
 #else

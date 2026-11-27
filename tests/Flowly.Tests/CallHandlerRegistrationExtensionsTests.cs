@@ -12,6 +12,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Flowly.Tests;
 
@@ -52,15 +54,103 @@ public class CallHandlerRegistrationExtensionsTests
         }
 
         [Fact]
-        public void WithInstanceName_RegistersCallReturnQueueBackgroundService()
+        public async Task WithInstanceName_RegistersCallReturnQueueBackgroundService()
         {
-            var (flowlyBuilder, _) = CreateBuilder("primary", instanceName: "sender");
+            var primaryClient = new RecordingMessageBusClient();
+            var (flowlyBuilder, _) = CreateBuilder("primary", instanceName: "sender", client: primaryClient);
 
             flowlyBuilder.AddCallSubmitter<PingMessage>();
+            await StartReturnQueueConsumers(flowlyBuilder);
 
-            Assert.Contains(flowlyBuilder.Services, s =>
-                s.ServiceType == typeof(IHostedService) &&
-                s.ImplementationType == typeof(CallReturnQueueBackgroundService<PongMessage>));
+            Assert.Equal([("ping-reply-sender", typeof(PongMessage))], primaryClient.ConsumedQueues);
+        }
+
+        [Fact]
+        public async Task WithTwoMessagesSharingAReturnType_ConsumesBothReplyQueues()
+        {
+            var primaryClient = new RecordingMessageBusClient();
+            var (flowlyBuilder, manifest) = CreateBuilder("primary", instanceName: "sender", client: primaryClient);
+
+            flowlyBuilder.AddCallSubmitter<PingMessage>();
+            flowlyBuilder.AddCallSubmitter<SlowPingMessage>();
+            await StartReturnQueueConsumers(flowlyBuilder);
+
+            Assert.Equal([("ping-reply-sender", typeof(PongMessage)), ("slow-ping-reply-sender", typeof(PongMessage))], primaryClient.ConsumedQueues);
+            Assert.Equal(["ping", "ping-reply-sender", "slow-ping", "slow-ping-reply-sender"], manifest.Queues.Select(queue => queue.QueueName).Order());
+        }
+
+        [Fact]
+        public async Task WithAnotherReturnTypeAmongThem_ConsumesEachReplyQueueWithItsOwnReturnType()
+        {
+            var primaryClient = new RecordingMessageBusClient();
+            var (flowlyBuilder, _) = CreateBuilder("primary", instanceName: "sender", client: primaryClient);
+
+            flowlyBuilder.AddCallSubmitter<PingMessage>();
+            flowlyBuilder.AddCallSubmitter<CountMessage>();
+            flowlyBuilder.AddCallSubmitter<SlowPingMessage>();
+            await StartReturnQueueConsumers(flowlyBuilder);
+
+            Assert.Equal(
+                [("ping-reply-sender", typeof(PongMessage)), ("count-reply-sender", typeof(CountReply)), ("slow-ping-reply-sender", typeof(PongMessage))],
+                primaryClient.ConsumedQueues);
+        }
+
+        [Fact]
+        public async Task WithMessagesOnDifferentProvidersSharingAReturnType_ConsumesEachReplyQueueOnItsProvider()
+        {
+            var primaryClient = new RecordingMessageBusClient();
+            var secondaryClient = new RecordingMessageBusClient();
+            var (flowlyBuilder, _) = CreateBuilder("primary", instanceName: "sender", client: primaryClient);
+            AddProvider(flowlyBuilder.Services, "secondary", secondaryClient);
+
+            flowlyBuilder.AddCallSubmitter<PingMessage>();
+            flowlyBuilder.AddCallSubmitter<SecondaryPingMessage>();
+            await StartReturnQueueConsumers(flowlyBuilder);
+
+            Assert.Equal([("ping-reply-sender", typeof(PongMessage))], primaryClient.ConsumedQueues);
+            Assert.Equal([("secondary-ping-reply-sender", typeof(PongMessage))], secondaryClient.ConsumedQueues);
+        }
+
+        [Fact]
+        public async Task WithTheSameQueueNameOnDifferentProviders_ConsumesTheReplyQueueOnBothProviders()
+        {
+            var primaryClient = new RecordingMessageBusClient();
+            var secondaryClient = new RecordingMessageBusClient();
+            var (flowlyBuilder, _) = CreateBuilder("primary", instanceName: "sender", client: primaryClient);
+            AddProvider(flowlyBuilder.Services, "secondary", secondaryClient);
+
+            flowlyBuilder.AddCallSubmitter<PingMessage>();
+            flowlyBuilder.AddCallSubmitter<SameQueueSecondaryPingMessage>();
+            await StartReturnQueueConsumers(flowlyBuilder);
+
+            Assert.Equal([("ping-reply-sender", typeof(PongMessage))], primaryClient.ConsumedQueues);
+            Assert.Equal([("ping-reply-sender", typeof(PongMessage))], secondaryClient.ConsumedQueues);
+        }
+
+        [Fact]
+        public async Task RegisteredTwice_ConsumesTheReplyQueueOnce()
+        {
+            var primaryClient = new RecordingMessageBusClient();
+            var (flowlyBuilder, manifest) = CreateBuilder("primary", instanceName: "sender", client: primaryClient);
+
+            flowlyBuilder.AddCallSubmitter<PingMessage>();
+            flowlyBuilder.AddCallSubmitter<SlowPingMessage>();
+            flowlyBuilder.AddCallSubmitter<PingMessage>();
+            await StartReturnQueueConsumers(flowlyBuilder);
+
+            Assert.Equal([("ping-reply-sender", typeof(PongMessage)), ("slow-ping-reply-sender", typeof(PongMessage))], primaryClient.ConsumedQueues);
+            Assert.Equal(["ping", "ping-reply-sender", "slow-ping", "slow-ping-reply-sender"], manifest.Queues.Select(queue => queue.QueueName).Order());
+        }
+
+        [Fact]
+        public async Task RegisteredTwice_UsesTheTimeoutOfTheLastRegistration()
+        {
+            var (flowlyBuilder, _) = CreateBuilder("primary", instanceName: "sender", client: new FakeMessageBusClient(new FakeMessageBusSender()));
+
+            flowlyBuilder.AddCallSubmitter<PingMessage>(opts => opts.Timeout = TimeSpan.FromMinutes(5));
+            flowlyBuilder.AddCallSubmitter<PingMessage>(opts => opts.Timeout = TimeSpan.FromMilliseconds(50));
+
+            await AssertCallTimesOutBeforeGuard(flowlyBuilder);
         }
 
         [Fact]
@@ -131,6 +221,19 @@ public class CallHandlerRegistrationExtensionsTests
             await Assert.ThrowsAsync<InvalidOperationException>(() => callSubmitter.Submit(new PingMessage("hi"), CancellationToken.None));
 
             Assert.Equal(1, sendStepRunner.Runs);
+        }
+
+        private static async Task StartReturnQueueConsumers(IFlowlyBuilder flowlyBuilder)
+        {
+            flowlyBuilder.Services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+            flowlyBuilder.Services.AddSingleton<ICallerInstrumentation, NullCallerInstrumentation>();
+            await using var serviceProvider = flowlyBuilder.Services.BuildServiceProvider();
+
+            foreach (var backgroundService in serviceProvider.GetServices<IHostedService>().Cast<BackgroundService>())
+            {
+                await backgroundService.StartAsync(CancellationToken.None);
+                await backgroundService.ExecuteTask!;
+            }
         }
 
         private static async Task AssertCallTimesOutBeforeGuard(IFlowlyBuilder flowlyBuilder)
@@ -212,8 +315,25 @@ public class CallHandlerRegistrationExtensionsTests
         return (new StubFlowlyBuilder(services), manifest);
     }
 
+    private static void AddProvider(IServiceCollection services, string providerName, IMessageBusClient messageBusClient)
+    {
+        ProviderNameResolver.GetRegistry(services).Register(providerName, messageBusClient, null);
+        services.AddSingleton(new ProviderQueueManifest(providerName, false, "Stub"));
+    }
+
     private record PingMessage(string Payload) : IReturns<PongMessage>;
+    private record SlowPingMessage(string Payload) : IReturns<PongMessage>;
+
+    [ProviderAffinity("secondary")]
+    private record SecondaryPingMessage(string Payload) : IReturns<PongMessage>;
+
+    [QueueName("ping")]
+    [ProviderAffinity("secondary")]
+    private record SameQueueSecondaryPingMessage(string Payload) : IReturns<PongMessage>;
+
+    private record CountMessage : IReturns<CountReply>;
     private record PongMessage(string Echo);
+    private record CountReply(int Count);
     private record PlainMessage(string Text);
 
     private sealed class PingCallHandler : CallHandler<PingMessage, PongMessage>
@@ -244,6 +364,35 @@ public class CallHandlerRegistrationExtensionsTests
         public IServiceCollection Services => services;
         public IConfiguration Configuration => new ConfigurationBuilder().Build();
         public ITopologyNameResolver TopologyNameResolver => new KebabCaseTopologyNameResolver();
+    }
+
+    private sealed class RecordingMessageBusClient : IMessageBusClient
+    {
+        public List<(string QueueName, Type MessageType)> ConsumedQueues { get; } = [];
+        public string MessagingSystem => "Stub";
+
+        public Task<IMessageBusProcessor<TMessage>> CreateProcessor<TMessage>(string queueName, MessageBusProcessorOptions options)
+        {
+            ConsumedQueues.Add((queueName, typeof(TMessage)));
+
+            return Task.FromResult<IMessageBusProcessor<TMessage>>(new IdleMessageBusProcessor<TMessage>());
+        }
+
+        public Task<IMessageBusReceiver> CreateReceiver(string queueName) => throw new NotSupportedException();
+        public Task<IExecutionLaneProcessor> CreateExecutionLaneProcessor(string queueName, string laneFilter, MessageBusProcessorOptions options) => throw new NotSupportedException();
+        public Task<IMessageBusSender> CreateMessageBusSender(string queueName) => throw new NotSupportedException();
+        public Task<IDeadLetterReceiver> CreateDeadLetterReceiver(string queueName) => throw new NotSupportedException();
+        public Task<long> GetDeadLetterMessageCount(string queueName, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private sealed class IdleMessageBusProcessor<TMessage> : IMessageBusProcessor<TMessage>
+    {
+        public event Func<IReceivedMessage<TMessage>, CancellationToken, Task> ProcessMessage { add { } remove { } }
+        public event Func<ErrorDetails, Task> ProcessError { add { } remove { } }
+
+        public Task StartProcessingMessages(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopProcessing(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class StubMessageBusClient : IMessageBusClient

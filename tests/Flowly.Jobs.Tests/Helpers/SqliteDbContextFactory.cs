@@ -1,6 +1,7 @@
 using Flowly.Jobs.DatabaseModel;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Flowly.Jobs.Tests.Helpers;
 
@@ -9,13 +10,14 @@ internal sealed class SqliteDbContextFactory : IDbContextFactory<JobStateDataCon
     private readonly SqliteConnection _connection;
     private readonly DbContextOptions<JobStateDataContext> _options;
 
-    public SqliteDbContextFactory()
+    public SqliteDbContextFactory(params IInterceptor[] interceptors)
     {
         _connection = new SqliteConnection("Data Source=:memory:");
         _connection.Open();
 
         _options = new DbContextOptionsBuilder<JobStateDataContext>()
             .UseSqlite(_connection)
+            .AddInterceptors(interceptors)
             .Options;
 
         using var context = new JobStateDataContext(_options);

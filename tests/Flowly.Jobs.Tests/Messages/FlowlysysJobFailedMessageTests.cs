@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
 
@@ -18,6 +19,29 @@ public class FlowlysysJobFailedMessageTests
             Assert.Equal(jobId, jobFailed.JobId);
             Assert.Equal("handler threw", jobFailed.FaultReason);
             Assert.Equal(timeStamp, jobFailed.TimeStamp);
+            Assert.Null(jobFailed.EndedAttempt);
+        }
+
+        [Fact]
+        public void WithEndedAttempt_StoresValue()
+        {
+            var jobFailed = new FlowlysysJobFailedMessage(new JobId(), "handler threw", DateTime.UtcNow, 2);
+
+            Assert.Equal(2, jobFailed.EndedAttempt);
+        }
+    }
+
+    public class Deserialize
+    {
+        [Fact]
+        public void WithoutEndedAttempt_LeavesEndedAttemptUnset()
+        {
+            var json = $$"""{"JobId":{"InnerId":"{{Guid.NewGuid()}}"},"FaultReason":"handler threw","TimeStamp":"2026-04-19T12:00:00Z"}""";
+
+            var jobFailed = JsonSerializer.Deserialize<FlowlysysJobFailedMessage>(json)!;
+
+            Assert.Equal("handler threw", jobFailed.FaultReason);
+            Assert.Null(jobFailed.EndedAttempt);
         }
     }
 

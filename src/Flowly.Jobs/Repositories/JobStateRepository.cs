@@ -8,9 +8,15 @@ namespace Flowly.Jobs.Repositories;
 
 internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStateDataContextFactory) : IJobStateRepository
 {
+    internal const string HungJobFaultReason = "Hung job";
+
     private static readonly ConcurrentDictionary<string, long> JobTypeCache = new();
 
     private static readonly SemaphoreSlim ReadSemaphore = new(1, 1);
+
+    private const int MaxWaitsForJob = 10;
+
+    internal TimeSpan WaitForJobInterval { get; init; } = TimeSpan.FromSeconds(1);
 
     public async Task CreateJobState(FlowlysysCreateJobStateMessage flowlysysCreateJobStateMessage)
     {
@@ -65,47 +71,30 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
         await context.SaveChangesAsync();
     }
 
-    public async Task UpdateJobState(FlowlysysUpdateJobStateMessage flowlysysUpdateJobStateMessage)
-    {
-        await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
-
-        var job = await ResilientGetJob(context, flowlysysUpdateJobStateMessage.JobId);
-
-        job.CurrentState = flowlysysUpdateJobStateMessage.JobState;
-
-        switch (flowlysysUpdateJobStateMessage.JobState)
+    public Task UpdateJobState(FlowlysysUpdateJobStateMessage flowlysysUpdateJobStateMessage)
+        => flowlysysUpdateJobStateMessage.JobState switch
         {
-            case JobState.Started:
-                job.Started = flowlysysUpdateJobStateMessage.TimeStamp;
-                job.Completed = null;
-                job.RetryAttempt = flowlysysUpdateJobStateMessage.RetryAttempt;
-                break;
-
-            case JobState.Completed:
-                job.Completed = flowlysysUpdateJobStateMessage.TimeStamp;
-                job.FaultReason = null;
-                break;
-
-            default:
-                throw new InvalidOperationException($"Unsupported JobState: {flowlysysUpdateJobStateMessage.JobState}");
-        }
-
-        await context.SaveChangesAsync();
-    }
+            JobState.Started => UpdateJobStarted(flowlysysUpdateJobStateMessage),
+            JobState.Completed => UpdateJobCompleted(flowlysysUpdateJobStateMessage),
+            _ => throw new InvalidOperationException($"Unsupported JobState: {flowlysysUpdateJobStateMessage.JobState}")
+        };
 
     public async Task UpdateJobFailed(FlowlysysJobFailedMessage flowlysysJobFailedMessage)
     {
         await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
 
-        var faultReason = flowlysysJobFailedMessage.FaultReason;
-        DateTimeOffset? completedAt = flowlysysJobFailedMessage.TimeStamp;
+        var faultReason = Truncate(flowlysysJobFailedMessage.FaultReason, Job.FaultReasonMaxLength);
+        DateTimeOffset? completed = flowlysysJobFailedMessage.TimeStamp;
+        var endedAttempt = flowlysysJobFailedMessage.EndedAttempt;
 
-        await context.Jobs
-            .Where(x => x.JobIdentifier == flowlysysJobFailedMessage.JobId.InnerId)
+        var job = await WaitForJob(context, flowlysysJobFailedMessage.JobId);
+
+        await ThatMayFail(job, endedAttempt)
             .ExecuteUpdateAsync(x => x
                 .SetProperty(p => p.CurrentState, _ => JobState.Failed)
                 .SetProperty(p => p.FaultReason, _ => faultReason)
-                .SetProperty(p => p.Completed, _ => completedAt));
+                .SetProperty(p => p.Completed, _ => completed)
+                .SetProperty(p => p.EndedAttempt, p => endedAttempt ?? p.EndedAttempt));
     }
 
     public async Task RemoveCompletedJobsOlderThan(TimeSpan age)
@@ -167,41 +156,99 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
             .ToListAsync();
     }
 
-    public async Task FailUncompletedJobsOlderThan(TimeSpan age)
+    public async Task FailHungJobs(TimeSpan threshold)
     {
         await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
 
         DateTimeOffset? now = DateTimeOffset.UtcNow;
-        var cutoffTime = now.Value - age;
+        var cutoffTime = now.Value - threshold;
 
         await context.Jobs
             .Where(x => x.IsRecurringJob == false &&
-                        x.CurrentState != JobState.Completed &&
-                        x.CurrentState != JobState.Failed &&
-                        x.Started < cutoffTime)
+                        x.CurrentState == JobState.Started &&
+                        x.Started < cutoffTime &&
+                        context.JobAliveStatuses.Any(y => y.JobIdentifier == x.JobIdentifier && y.LastAliveTimestamp >= cutoffTime) == false)
             .ExecuteUpdateAsync(x => x
                 .SetProperty(p => p.Completed, _ => now)
-                .SetProperty(p => p.FaultReason, _ => "Hung job")
+                .SetProperty(p => p.FaultReason, _ => HungJobFaultReason)
                 .SetProperty(p => p.CurrentState, _ => JobState.Failed));
     }
 
-    private async Task<Job> ResilientGetJob(JobStateDataContext context, JobId jobId)
+    private async Task UpdateJobStarted(FlowlysysUpdateJobStateMessage flowlysysUpdateJobStateMessage)
     {
-        int retryCount = 0;
+        await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
 
-        retry:
-        var job = await context.Jobs.SingleOrDefaultAsync(x => x.JobIdentifier == jobId.InnerId);
-        if (job == null)
+        DateTimeOffset? started = flowlysysUpdateJobStateMessage.TimeStamp;
+        var retryAttempt = flowlysysUpdateJobStateMessage.RetryAttempt;
+
+        var job = await WaitForJob(context, flowlysysUpdateJobStateMessage.JobId);
+
+        var startedJobs = await ThatMayStart(job, retryAttempt)
+            .ExecuteUpdateAsync(x => x
+                .SetProperty(p => p.CurrentState, _ => JobState.Started)
+                .SetProperty(p => p.Started, _ => started)
+                .SetProperty(p => p.Completed, _ => null)
+                .SetProperty(p => p.FaultReason, p => p.FaultReason == HungJobFaultReason || p.EndedAttempt != null ? null : p.FaultReason)
+                .SetProperty(p => p.RetryAttempt, _ => retryAttempt));
+
+        if (startedJobs == 0)
+            await RecordLateStart(job, started, retryAttempt);
+    }
+
+    private static async Task RecordLateStart(IQueryable<Job> job, DateTimeOffset? started, int retryAttempt)
+        => await job
+            .Where(x => x.Started == null || x.RetryAttempt < retryAttempt)
+            .ExecuteUpdateAsync(x => x
+                .SetProperty(p => p.Started, _ => started)
+                .SetProperty(p => p.RetryAttempt, _ => retryAttempt));
+
+    private async Task UpdateJobCompleted(FlowlysysUpdateJobStateMessage flowlysysUpdateJobStateMessage)
+    {
+        await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
+
+        DateTimeOffset? completed = flowlysysUpdateJobStateMessage.TimeStamp;
+        var endedAttempt = flowlysysUpdateJobStateMessage.EndedAttempt;
+
+        var job = await WaitForJob(context, flowlysysUpdateJobStateMessage.JobId);
+
+        await ThatMayComplete(job, endedAttempt)
+            .ExecuteUpdateAsync(x => x
+                .SetProperty(p => p.CurrentState, _ => JobState.Completed)
+                .SetProperty(p => p.Completed, _ => completed)
+                .SetProperty(p => p.FaultReason, _ => null)
+                .SetProperty(p => p.EndedAttempt, p => endedAttempt ?? p.EndedAttempt));
+    }
+
+    private static IQueryable<Job> ThatMayStart(IQueryable<Job> job, int retryAttempt)
+        => job.Where(x => x.IsRecurringJob || (x.RetryAttempt <= retryAttempt && (x.EndedAttempt == null || x.EndedAttempt < retryAttempt)));
+
+    private static IQueryable<Job> ThatMayComplete(IQueryable<Job> job, int? endedAttempt)
+        => job.Where(x => endedAttempt == null || (x.RetryAttempt <= endedAttempt && (x.EndedAttempt == null || x.EndedAttempt <= endedAttempt)));
+
+    private static IQueryable<Job> ThatMayFail(IQueryable<Job> job, int? endedAttempt)
+        => ThatMayComplete(job, endedAttempt).Where(x => endedAttempt == null || x.EndedAttempt != endedAttempt || x.CurrentState != JobState.Completed);
+
+    private async Task<IQueryable<Job>> WaitForJob(JobStateDataContext context, JobId jobId)
+    {
+        var job = context.Jobs.Where(x => x.JobIdentifier == jobId.InnerId);
+
+        for (var waits = 0; await job.AnyAsync() == false; waits++)
         {
-            if (retryCount == 10)
+            if (waits == MaxWaitsForJob)
                 throw new InvalidOperationException("Unable to get job for state update");
 
-            await Task.Delay(TimeSpan.FromSeconds(1));
-            retryCount++;
-            goto retry;
+            await Task.Delay(WaitForJobInterval);
         }
 
         return job;
+    }
+
+    private static string? Truncate(string? value, int maxLength)
+    {
+        if (value is null || value.Length <= maxLength)
+            return value;
+
+        return value[..(char.IsHighSurrogate(value[maxLength - 1]) ? maxLength - 1 : maxLength)];
     }
 
     private async Task<long> GetOrCreateJobTypeId(JobStateDataContext jobStateDataContext, string jobTypeName)

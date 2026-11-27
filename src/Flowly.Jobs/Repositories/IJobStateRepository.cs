@@ -22,5 +22,5 @@ internal interface IJobStateRepository
 
     Task<IReadOnlyCollection<JobInfo>> Query(JobQuery query);
 
-    Task FailUncompletedJobsOlderThan(TimeSpan age);
+    Task FailHungJobs(TimeSpan threshold);
 }

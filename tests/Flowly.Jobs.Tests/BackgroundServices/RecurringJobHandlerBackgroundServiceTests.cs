@@ -141,6 +141,17 @@ public class RecurringJobHandlerBackgroundServiceTests
         }
 
         [Fact]
+        public async Task SendsStateUpdatesWithoutEndedAttempt()
+        {
+            var (service, processor, messageSender, _) = BuildServiceWithProcessor();
+            await service.ExecuteAsync(CancellationToken.None);
+
+            await processor.SimulateMessage(MakeReceivedMessage(Guid.NewGuid()));
+
+            Assert.All(messageSender.SentMessages.OfType<FlowlysysUpdateJobStateMessage>(), m => Assert.Null(m.EndedAttempt));
+        }
+
+        [Fact]
         public async Task WhenHandlerThrows_WrapsExceptionInJobException()
         {
             var (service, processor, _, handler) = BuildServiceWithProcessor();
@@ -234,6 +245,7 @@ public class RecurringJobHandlerBackgroundServiceTests
 
             var message = Assert.Single(messageSender.SentMessages.OfType<FlowlysysJobFailedMessage>());
             Assert.Equal(jobId, message.JobId);
+            Assert.Null(message.EndedAttempt);
         }
 
         [Fact]
