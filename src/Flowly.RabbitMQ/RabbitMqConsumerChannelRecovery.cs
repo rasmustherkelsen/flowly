@@ -18,6 +18,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 {
     private const ushort ReplySuccess = 200;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Lock _recoveryStartLock = new();
     private readonly CancellationTokenSource _stopped = new();
     private Func<IChannel, CancellationToken, Task<string>>? _startConsuming;
     private int _recovering;
@@ -86,6 +87,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
                 }
 
                 await Discard(Channel);
+                Channel = null;
             }
 
             _stopped.Dispose();
@@ -101,7 +103,14 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         if (!_stopped.IsCancellationRequested)
             await _stopped.CancelAsync();
 
-        await RecoveryCompleted;
+        Task recoveryCompleted;
+
+        lock (_recoveryStartLock)
+        {
+            recoveryCompleted = RecoveryCompleted;
+        }
+
+        await recoveryCompleted;
     }
 
     private async Task CancelConsumer(CancellationToken cancellationToken)
@@ -140,14 +149,19 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
             return Task.CompletedTask;
         }
 
-        settings.Logger().LogError(
-            "The broker closed the channel consuming queue {QueueName} ({ReplyCode} {ReplyText}); a handler running longer than the broker's consumer " +
-            "acknowledgement timeout is one cause, and the broker redelivers its message. Consuming resumes on a new channel",
-            queueName,
-            shutdownEventArgs.ReplyCode,
-            shutdownEventArgs.ReplyText);
+        lock (_recoveryStartLock)
+        {
+            if (_stopped.IsCancellationRequested) return Task.CompletedTask;
 
-        StartRecovery(settings);
+            settings.Logger().LogError(
+                "The broker closed the channel consuming queue {QueueName} ({ReplyCode} {ReplyText}); a handler running longer than the broker's consumer " +
+                "acknowledgement timeout is one cause, and the broker redelivers its message. Consuming resumes on a new channel",
+                queueName,
+                shutdownEventArgs.ReplyCode,
+                shutdownEventArgs.ReplyText);
+
+            StartRecovery(settings);
+        }
 
         return Task.CompletedTask;
     }
@@ -183,7 +197,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
         try
         {
-            if (Channel is null) return;
+            if (Channel is null || _stopped.IsCancellationRequested) return;
 
             var closed = Channel;
             closed.ChannelShutdownAsync -= OnChannelShutdown;
@@ -212,8 +226,10 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         {
             logger.LogDebug(exception, "The channel of queue {QueueName} that the broker closed was already closed", queueName);
         }
-
-        await closed.DisposeAsync();
+        finally
+        {
+            await closed.DisposeAsync();
+        }
     }
 
     private async Task<bool> ResumeUntilConsuming(RabbitMqChannelRecoverySettings recoverySettings)

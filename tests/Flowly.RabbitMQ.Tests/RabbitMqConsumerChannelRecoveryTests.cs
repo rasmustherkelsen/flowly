@@ -242,48 +242,99 @@ public class RabbitMqConsumerChannelRecoveryTests
         }
 
         [Fact]
-        public async Task WhileARecoveryWaitsForTheConnection_DoesNotStartASecondRecovery()
+        public async Task WhileTheRecoveryStartsConsumingOnTheNewChannel_DoesNotStartASecondRecovery()
         {
             var original = new ConsumingChannel("original-tag");
+            var consumeReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var replacement = new ConsumingChannel("replacement-tag") { ConsumeGate = consumeReleased.Task };
+            var secondReplacement = new ConsumingChannel("second-replacement-tag");
+            var attempts = 0;
+            var recovery = CreateRecovery(original, new RecordingLogger(), _ => Task.FromResult<IChannel?>(Interlocked.Increment(ref attempts) == 1 ? replacement : secondReplacement));
+            await recovery.Start(StartConsuming, CancellationToken.None);
+            await original.RaiseChannelShutdown(BrokerClose());
+            await replacement.ConsumeStarted.WaitAsync(WaitLimit);
+            var runningRecovery = recovery.RecoveryCompleted;
+
+            await replacement.RaiseChannelShutdown(BrokerClose());
+            consumeReleased.SetResult();
+            await runningRecovery.WaitAsync(WaitLimit);
+
+            Assert.Same(runningRecovery, recovery.RecoveryCompleted);
+            Assert.Equal(2, attempts);
+            Assert.Equal(1, secondReplacement.ConsumeCount);
+            Assert.True(replacement.WasDisposed);
+            Assert.Same(secondReplacement, recovery.Channel);
+        }
+
+        [Fact]
+        public async Task ClosedByBroker_WhenClosingTheOldChannelFailsForAnotherReason_LogsAWarningDisposesItAndResumes()
+        {
+            var original = new ConsumingChannel("original-tag") { CloseException = new TimeoutException("close timed out") };
             var replacement = new ConsumingChannel("replacement-tag");
-            var firstAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var connectionOpened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var connectionOpen = true;
+            var logger = new RecordingLogger();
+            var recovery = CreateRecovery(original, logger, replacement);
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await original.RaiseChannelShutdown(BrokerClose());
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            Assert.True(original.WasDisposed);
+            Assert.Same(replacement, recovery.Channel);
+            Assert.Equal("replacement-tag", recovery.ConsumerTag);
+            Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning && entry.Message.Contains("Releasing the channel of queue test-queue"));
+        }
+
+        [Fact]
+        public async Task ClosedByBroker_WhenDisposingTheOldChannelFails_LogsAWarningAndResumes()
+        {
+            var original = new ConsumingChannel("original-tag") { DisposeException = new InvalidOperationException("dispose failed") };
+            var replacement = new ConsumingChannel("replacement-tag");
+            var logger = new RecordingLogger();
+            var recovery = CreateRecovery(original, logger, replacement);
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await original.RaiseChannelShutdown(BrokerClose());
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            Assert.Equal(1, original.DisposeCount);
+            Assert.Same(replacement, recovery.Channel);
+            Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning && entry.Message.Contains("Releasing the channel of queue test-queue"));
+        }
+
+        [Fact]
+        public async Task ClosedByBrokerWhileDisposing_DoesNotTouchTheDisposedChannelOrLog()
+        {
+            var original = new ConsumingChannel("original-tag");
+            var logger = new RecordingLogger();
+            var connectionChecked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var attempts = 0;
             var recovery = new RabbitMqConsumerChannelRecovery(
                 original,
                 "test-queue",
                 new RabbitMqChannelRecoverySettings(
-                    async _ =>
+                    _ => Task.FromResult<IChannel?>(new ConsumingChannel($"tag-{++attempts}")),
+                    () =>
                     {
-                        if (Interlocked.Increment(ref attempts) > 1)
-                        {
-                            await connectionOpened.Task;
-                            return replacement;
-                        }
-
-                        firstAttempt.SetResult();
-                        return null;
+                        connectionChecked.SetResult();
+                        return disposed.Task.Wait(WaitLimit);
                     },
-                    () => Volatile.Read(ref connectionOpen),
-                    () => new RecordingLogger(),
+                    () => logger,
                     TimeSpan.FromMilliseconds(10)));
             await recovery.Start(StartConsuming, CancellationToken.None);
-            await original.RaiseChannelShutdown(BrokerClose());
-            await firstAttempt.Task.WaitAsync(WaitLimit);
-            var runningRecovery = recovery.RecoveryCompleted;
+            var shutdown = Task.Run(() => original.RaiseChannelShutdown(BrokerClose()));
+            await connectionChecked.Task.WaitAsync(WaitLimit);
 
-            Volatile.Write(ref connectionOpen, false);
-            await original.RaiseChannelShutdown(new ShutdownEventArgs(ShutdownInitiator.Library, 541, "Unexpected Exception"));
-            Volatile.Write(ref connectionOpen, true);
-            await original.RaiseChannelShutdown(BrokerClose());
-            connectionOpened.SetResult();
-            await runningRecovery.WaitAsync(WaitLimit);
+            await recovery.DisposeAsync().AsTask().WaitAsync(WaitLimit);
+            disposed.SetResult();
+            await shutdown.WaitAsync(WaitLimit);
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
 
-            Assert.Same(runningRecovery, recovery.RecoveryCompleted);
-            Assert.Equal(2, attempts);
-            Assert.Equal(1, replacement.ConsumeCount);
-            Assert.Same(replacement, recovery.Channel);
+            Assert.Equal(0, attempts);
+            Assert.Equal(1, original.CloseCount);
+            Assert.Equal(1, original.DisposeCount);
+            Assert.Null(recovery.Channel);
+            Assert.Empty(logger.Entries);
         }
 
         [Fact]
@@ -488,43 +539,7 @@ public class RabbitMqConsumerChannelRecoveryTests
         }
 
         [Fact]
-        public async Task WhileWaitingForTheConnection_StopsRetryingAndLeavesNoChannelOpen()
-        {
-            var original = new ConsumingChannel("original-tag");
-            var replacement = new ConsumingChannel("replacement-tag");
-            var firstAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var attempts = 0;
-            var recovery = new RabbitMqConsumerChannelRecovery(
-                original,
-                "test-queue",
-                new RabbitMqChannelRecoverySettings(
-                    _ =>
-                    {
-                        if (++attempts > 1)
-                            return Task.FromResult<IChannel?>(replacement);
-
-                        firstAttempt.SetResult();
-                        return Task.FromResult<IChannel?>(null);
-                    },
-                    () => true,
-                    () => new RecordingLogger(),
-                    TimeSpan.FromHours(1)));
-            await recovery.Start(StartConsuming, CancellationToken.None);
-            await original.RaiseChannelShutdown(BrokerClose());
-            await firstAttempt.Task.WaitAsync(WaitLimit);
-
-            await recovery.Stop(CancellationToken.None).WaitAsync(WaitLimit);
-
-            Assert.True(recovery.RecoveryCompleted.IsCompleted);
-            Assert.Equal(1, attempts);
-            Assert.Equal(0, replacement.ConsumeCount);
-            Assert.False(replacement.WasClosed);
-            Assert.Null(recovery.Channel);
-            Assert.Null(recovery.ConsumerTag);
-        }
-
-        [Fact]
-        public async Task WhileWaitingForTheConnectionAfterTheOldChannelWasDiscarded_DoesNotTouchTheDiscardedChannel()
+        public async Task WhileWaitingForTheConnection_StopsRetryingWithoutTouchingTheDiscardedChannel()
         {
             var original = new ConsumingChannel("original-tag");
             var firstAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -536,6 +551,7 @@ public class RabbitMqConsumerChannelRecoveryTests
 
             await recovery.Stop(CancellationToken.None).WaitAsync(WaitLimit);
 
+            Assert.True(recovery.RecoveryCompleted.IsCompleted);
             Assert.Equal(1, attempts);
             Assert.Empty(original.CancelledTags);
             Assert.Equal(1, original.CloseCount);
@@ -547,6 +563,52 @@ public class RabbitMqConsumerChannelRecoveryTests
 
     public class DisposeAsync
     {
+        [Fact]
+        public async Task AfterStart_ClosesTheChannelAndLeavesNoChannel()
+        {
+            var original = new ConsumingChannel("original-tag");
+            var recovery = CreateRecovery(original, new RecordingLogger());
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await recovery.DisposeAsync();
+
+            Assert.Equal(["original-tag"], original.CancelledTags);
+            Assert.True(original.WasDisposed);
+            Assert.Null(recovery.Channel);
+        }
+
+        [Fact]
+        public async Task WhenDisposingTheChannelFails_DoesNotThrow()
+        {
+            var original = new ConsumingChannel("original-tag") { DisposeException = new InvalidOperationException("dispose failed") };
+            var recovery = CreateRecovery(original, new RecordingLogger());
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await recovery.DisposeAsync();
+
+            Assert.Equal(1, original.DisposeCount);
+            Assert.Null(recovery.Channel);
+        }
+
+        [Fact]
+        public async Task AfterDisposingTheBrokerClosedChannelFailed_StopsAndDisposesWithoutThrowing()
+        {
+            var original = new ConsumingChannel("original-tag") { DisposeException = new InvalidOperationException("dispose failed") };
+            var replacement = new ConsumingChannel("replacement-tag");
+            var recovery = CreateRecovery(original, new RecordingLogger(), replacement);
+            await recovery.Start(StartConsuming, CancellationToken.None);
+            await original.RaiseChannelShutdown(BrokerClose());
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            await recovery.Stop(CancellationToken.None);
+            await recovery.DisposeAsync();
+
+            Assert.Equal(1, original.DisposeCount);
+            Assert.Equal(["replacement-tag"], replacement.CancelledTags);
+            Assert.True(replacement.WasDisposed);
+            Assert.Null(recovery.Channel);
+        }
+
         [Fact]
         public async Task AfterRecovery_ClosesTheNewChannel()
         {
@@ -657,6 +719,8 @@ public class RabbitMqConsumerChannelRecoveryTests
 
         public Exception? CloseException { get; init; }
 
+        public Exception? DisposeException { get; init; }
+
         public Task? ConsumeGate { get; init; }
 
         public ShutdownEventArgs? CloseAfterConsuming { get; init; }
@@ -710,19 +774,21 @@ public class RabbitMqConsumerChannelRecoveryTests
 
         public override async Task CloseAsync(ushort replyCode, string replyText, bool abort, CancellationToken cancellationToken = default)
         {
-            ObjectDisposedException.ThrowIf(WasDisposed, this);
             CloseCount++;
+            ObjectDisposedException.ThrowIf(WasDisposed, this);
             await base.CloseAsync(replyCode, replyText, abort, cancellationToken);
 
             if (CloseException is not null)
                 throw CloseException;
         }
 
-        public override ValueTask DisposeAsync()
+        public override async ValueTask DisposeAsync()
         {
             DisposeCount++;
+            await base.DisposeAsync();
 
-            return base.DisposeAsync();
+            if (DisposeException is not null)
+                throw DisposeException;
         }
 
         private bool IsRecordedConsumer => ConsumeCount > 0 && !WasClosed && !WasDisposed;
