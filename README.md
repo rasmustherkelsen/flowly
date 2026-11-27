@@ -1440,6 +1440,16 @@ Flowly uses the [Cronos](https://github.com/HangfireIO/Cronos) library. Both 5-f
 
 The scheduler polls every 5 seconds and submits a trigger message when a job is due. Execution uses session-based queues so only one instance of each recurring job runs at a time, even across multiple service replicas.
 
+### Database and broker outages
+
+A database or broker that becomes unavailable while the host runs does not stop the scheduler or job maintenance, and neither of them stops the host. The scheduler and the job maintenance service (which looks for hung jobs and deletes old jobs once a minute) log the failure and try again on their next run; a failing maintenance step does not keep the other steps from running. The first failure is logged as an error with its exception, then at most one warning every five minutes while it lasts, and the recovery once. A host that cannot apply its migrations at startup still stops.
+
+- **Runs that became due during a database outage** are submitted at the first check after it, one run per job however many CRON ticks were missed.
+- **A submission that failed** is tried again after one minute rather than five seconds, because the trigger may have reached the broker all the same; the same pause applies to a job that was submitted just before the database became unavailable. It ends as soon as the job's record shows that the run started, and afterwards the run is submitted again. A run can therefore be executed twice around an outage, so make recurring jobs idempotent.
+- **A job that cannot be submitted**, for example because its stored CRON expression is invalid, does not keep the other jobs from being submitted.
+
+Job state changes that the tracking service receives while the database is unavailable are not retried: they end up in the dead letter queue of Flowly's internal queues, and the affected records stay as they were. A recurring job whose completion is lost this way is considered running, and is not submitted again until the service that handles it restarts.
+
 ### Job state integration
 
 If `AddJobStateTracking` is configured, recurring jobs are tracked in the database alongside regular jobs. Recurring jobs do not support retry or dead letter tracking — if a run fails, the next CRON tick triggers a new attempt.
