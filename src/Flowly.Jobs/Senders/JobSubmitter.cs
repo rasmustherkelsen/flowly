@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.MessageInfrastructure.SendSteps;
+using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
 
 namespace Flowly.Jobs.Senders;
@@ -11,6 +13,7 @@ internal class JobSubmitter<TMessage>(
     string queueName,
     string providerName,
     IMessageSender messageSender,
+    ISubmitterInstrumentation submitterInstrumentation,
     ISendStepRunner sendStepRunner) : IJobSubmitter<TMessage> where TMessage : IJobMessage
 {
     public async Task<JobId> SubmitJob(TMessage message, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? customProperties = null)
@@ -29,15 +32,28 @@ internal class JobSubmitter<TMessage>(
     private async Task<JobId> SubmitJobCore(TMessage message, CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? customProperties)
     {
         var jobId = new JobId(Guid.NewGuid());
+        var messageId = jobId.InnerId.ToString();
         var createJobState = new FlowlysysCreateJobStateMessage(jobId, message.JobTypeName, message.Description, DateTime.UtcNow);
-
-        await messageSender.Send(createJobState, cancellationToken);
-
         var client = clientRegistry.GetClient(providerName);
-        var messageBusSender = await client.CreateMessageBusSender(queueName);
+        using var activity = submitterInstrumentation.StartSending(queueName, client.MessagingSystem, messageId);
 
-        await messageBusSender.SendMessage(message, new MessageProperties(jobId.InnerId.ToString(), string.Empty) { CustomProperties = customProperties ?? CustomMessageProperties.Empty },
-            cancellationToken);
+        try
+        {
+            activity.ApplyTagsFrom(message);
+
+            await messageSender.Send(createJobState, cancellationToken);
+
+            var sw = Stopwatch.StartNew();
+            var messageBusSender = await client.CreateMessageBusSender(queueName);
+            await messageBusSender.SendMessage(message, new MessageProperties(messageId, string.Empty) { CustomProperties = customProperties ?? CustomMessageProperties.Empty },
+                cancellationToken);
+            submitterInstrumentation.RecordSent(queueName, sw.Elapsed.TotalMilliseconds);
+        }
+        catch
+        {
+            submitterInstrumentation.RecordFailed(queueName);
+            throw;
+        }
 
         return jobId;
     }

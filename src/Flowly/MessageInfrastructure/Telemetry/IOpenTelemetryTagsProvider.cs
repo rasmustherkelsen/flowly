@@ -1,11 +1,12 @@
 namespace Flowly.MessageInfrastructure.Telemetry;
 
 /// <summary>
-///     Opt-in interface that a message contract can implement to attach custom OpenTelemetry span tags.
+///     Opt-in interface that a message, event, call or job contract can implement to attach custom OpenTelemetry span tags.
 ///     Flowly automatically calls <see cref="GetOpenTelemetryTags" /> and sets the returned key-value pairs on
-///     the active <see cref="System.Diagnostics.Activity" /> whenever a producer span (<c>flowly.send</c> /
-///     <c>flowly.event.raise</c>) or a consumer span (<c>flowly.handle</c> / <c>flowly.event.handle</c>) is
-///     started for that message type.
+///     the active <see cref="System.Diagnostics.Activity" /> whenever a producer span (<c>flowly.send</c>, which
+///     includes queued jobs, <c>flowly.event.raise</c> or <c>flowly.call</c>) or a consumer span
+///     (<c>flowly.handle</c> / <c>flowly.event.handle</c>) is started for that message type. Batch and stream
+///     handlers are the exception: their consumer span gets no custom tags.
 /// </summary>
 /// <remarks>
 ///     Tags appear on the span in Jaeger (and any OTel-compatible backend) and can be used to filter and

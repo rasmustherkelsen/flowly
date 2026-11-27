@@ -2086,7 +2086,7 @@ All metrics use the meter name `"Flowly"` and follow the `messaging.*` semantic 
 | `flowly.message.handler.failed` | Counter | Messages that failed processing |
 | `flowly.message.handler.retried` | Counter | Messages scheduled for retry |
 | `flowly.message.handler.duration` | Histogram (ms) | Processing time per message |
-| `flowly.message.submitter.sent` | Counter | Messages sent by submitters |
+| `flowly.message.submitter.sent` | Counter | Messages sent by submitters, including job messages queued with `QueueJob` |
 | `flowly.message.submitter.failed` | Counter | Send failures |
 | `flowly.message.submitter.duration` | Histogram (ms) | Send duration |
 | `flowly.message.handler.halted` | Counter | Stream handlers that halted after exhausting their in-process retries |
@@ -2116,6 +2116,8 @@ All metrics use the meter name `"Flowly"` and follow the `messaging.*` semantic 
 
 ### Traces
 
+Each message sent with `IMessageSender`, `IMessageRecorder` or `IJobMessageSender.QueueJob` creates a span named `flowly.send {queueName}` with kind `Producer` and the attributes `messaging.system`, `messaging.destination.name`, `messaging.operation.type` and `messaging.message.id`. Raising an event creates `flowly.event.raise {topicName}` and a call creates `flowly.call {queueName}`. The trace context travels with the message, so for the first delivery the receiver's span is a child of the sender's span; on RabbitMQ and Azure Service Bus the span of a retry is a child of the previous attempt's handling span. The span of a batch or stream handler links to the senders' spans instead. For a job, `messaging.message.id` is the `JobId`, and the span covers the whole submission: the internal message that creates the job record is sent inside it and its own `flowly.send` span is a child of the job's span and follows its sampling decision, so a job is one trace. If that message cannot be sent, the job's span is marked as failed and the failure is counted in `flowly.message.submitter.failed` for the job queue as well; `flowly.message.submitter.duration` measures only the send of the job message itself.
+
 Each message or event handled creates a span named `flowly.handle {queueName}` with kind `Consumer`. The span includes `handler`, `messaging.system`, `messaging.destination.name`, `messaging.message.id`, and `messaging.message.conversation_id` attributes.
 
 ### Custom tags on spans
@@ -2133,7 +2135,7 @@ public record SubmitOrderMessage(string OrderId, string CustomerId) : IOpenTelem
 }
 ```
 
-Flowly applies these tags to both the producer span (`flowly.send`) and the consumer span (`flowly.handle`) for that message type. Tags appear in Jaeger and any other OTel backend — they can be used as search filters to correlate traces by business values.
+Flowly applies these tags to both the producer span (`flowly.send`, `flowly.event.raise`, `flowly.call`) and the consumer span (`flowly.handle`, `flowly.event.handle`) for that message type. This includes jobs: the tags of a job message are set on the span `QueueJob` starts and on the span of the job handler, but not on the spans of Flowly's internal job state messages. Batch and stream handlers get no custom tags on the consumer span. Tags appear in Jaeger and any other OTel backend — they can be used as search filters to correlate traces by business values.
 
 ---
 

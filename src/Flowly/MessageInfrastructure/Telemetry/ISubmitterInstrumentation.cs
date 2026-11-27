@@ -4,7 +4,7 @@ using Flowly.Transport;
 namespace Flowly.MessageInfrastructure.Telemetry;
 
 /// <summary>
-///     Provides OpenTelemetry tracing and metrics instrumentation for message submitters. The framework resolves this
+///     Provides OpenTelemetry tracing and metrics instrumentation for message and job submitters. The framework resolves this
 ///     interface from the DI container and calls its methods at defined points in the message send lifecycle.
 ///     Two implementations are registered depending on <see cref="FlowlyOptions.EnableTelemetry" />:
 ///     <c>SubmitterInstrumentation</c> (active) and <c>NullSubmitterInstrumentation</c> (no-op).
