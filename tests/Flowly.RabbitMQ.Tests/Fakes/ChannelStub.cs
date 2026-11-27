@@ -20,8 +20,11 @@ internal class ChannelStub : IChannel
     public event AsyncEventHandler<BasicNackEventArgs>? BasicNacksAsync { add { } remove { } }
     public event AsyncEventHandler<BasicReturnEventArgs>? BasicReturnAsync { add { } remove { } }
     public event AsyncEventHandler<CallbackExceptionEventArgs>? CallbackExceptionAsync { add { } remove { } }
-    public event AsyncEventHandler<ShutdownEventArgs>? ChannelShutdownAsync { add { } remove { } }
+    public event AsyncEventHandler<ShutdownEventArgs>? ChannelShutdownAsync;
     public event AsyncEventHandler<FlowControlEventArgs>? FlowControlAsync { add { } remove { } }
+
+    public Task RaiseChannelShutdown(ShutdownEventArgs shutdownEventArgs)
+        => ChannelShutdownAsync is null ? Task.CompletedTask : ChannelShutdownAsync.Invoke(this, shutdownEventArgs);
 
     public virtual ValueTask BasicAckAsync(ulong deliveryTag, bool multiple, CancellationToken cancellationToken = default) => throw new NotImplementedException();
     public virtual ValueTask BasicNackAsync(ulong deliveryTag, bool multiple, bool requeue, CancellationToken cancellationToken = default) => throw new NotImplementedException();

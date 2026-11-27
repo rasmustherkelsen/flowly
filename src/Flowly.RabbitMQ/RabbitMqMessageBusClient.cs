@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using RabbitMQ.Client;
 
 namespace Flowly.RabbitMQ;
@@ -39,6 +40,8 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
         }
     }
 
+    internal ILogger Logger { get; set; } = NullLogger.Instance;
+
     public async Task<IMessageBusProcessor<TEvent>> CreateEventProcessor<TEvent>(
         string topicName,
         string subscriptionName,
@@ -53,7 +56,7 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
 
         var channel = await connection.CreateChannelAsync(channelOptions);
 
-        return new RabbitMqEventProcessor<TEvent>(channel, perHandlerQueueName, options);
+        return new RabbitMqEventProcessor<TEvent>(channel, perHandlerQueueName, options, CreateRecoverySettings(options.MaxConcurrentCalls));
     }
 
     public Task<IMessageBusSender> CreateEventRetrySender(string topicName, string subscriptionName)
@@ -106,7 +109,7 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
 
         var channel = await connection.CreateChannelAsync(channelOptions);
 
-        return new RabbitMqMessageBusProcessor<TMessage>(channel, queueName, options);
+        return new RabbitMqMessageBusProcessor<TMessage>(channel, queueName, options, recoverySettings: CreateRecoverySettings(options.MaxConcurrentCalls));
     }
 
     public async Task<IMessageBusProcessor<TMessage>> CreateStreamProcessor<TMessage>(string queueName, StartPosition startPosition, MessageBusProcessorOptions options)
@@ -160,7 +163,7 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
 
         var channel = await connection.CreateChannelAsync(channelOptions);
 
-        return new RabbitMqExecutionLaneProcessor(channel, queueName, laneFilter, options);
+        return new RabbitMqExecutionLaneProcessor(channel, queueName, laneFilter, options, CreateRecoverySettings(1));
     }
 
     public async Task<IMessageBusSender> CreateMessageBusSender(string queueName)
@@ -209,6 +212,19 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
 
         return result.MessageCount;
     }
+
+    private RabbitMqChannelRecoverySettings CreateRecoverySettings(int maxConcurrentCalls)
+        => new(
+            async cancellationToken =>
+            {
+                var connection = await connectionPool.GetConsumerConnection(cancellationToken);
+
+                return connection.IsOpen
+                    ? await connection.CreateChannelAsync(new CreateChannelOptions(false, false, consumerDispatchConcurrency: (ushort)Math.Max(1, maxConcurrentCalls)), cancellationToken)
+                    : null;
+            },
+            () => Logger,
+            RabbitMqChannelRecoverySettings.DefaultRetryDelay);
 
     public async ValueTask DisposeAsync()
     {

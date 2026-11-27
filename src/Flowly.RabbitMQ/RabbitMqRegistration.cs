@@ -4,6 +4,7 @@ using Flowly.Transport;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Flowly.RabbitMQ;
 
@@ -116,6 +117,7 @@ public static class RabbitMqRegistration
         clientRegistry.Register(effectiveName, messageBusClient, createTopology);
 
         services.AddSingleton<IHostedService>(new RabbitMqConnectionLifetime(connectionPool, messageBusClient));
+        services.AddSingleton<IHostedService>(serviceProvider => new RabbitMqClientLoggerBinding(messageBusClient, serviceProvider.GetRequiredService<ILoggerFactory>()));
 
         if (enableHealthCheck)
             services
