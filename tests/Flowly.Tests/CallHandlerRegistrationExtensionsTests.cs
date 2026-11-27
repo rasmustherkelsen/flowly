@@ -177,6 +177,30 @@ public class CallHandlerRegistrationExtensionsTests
         }
 
         [Fact]
+        public void AfterMessageRecorderForTheSameType_ThrowsNamingBothRegistrationsAndTheProvider()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageRecorder<PingMessage>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddCallSubmitter<PingMessage>());
+
+            Assert.Contains("'ping' on provider 'primary'", exception.Message);
+            Assert.Contains("as a message stream by AddMessageRecorder<PingMessage>()", exception.Message);
+            Assert.Contains("as a queue by AddCallSubmitter<PingMessage>()", exception.Message);
+        }
+
+        [Fact]
+        public void WithAReplyQueueNamedLikeAStream_Throws()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageRecorder<ReplyQueueNamedReading>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddCallSubmitter<PingMessage>());
+
+            Assert.Contains("as a queue by AddCallSubmitter<PingMessage>() (reply queue)", exception.Message);
+        }
+
+        [Fact]
         public void WithInstanceName_RegistersCallQueueInManifest()
         {
             var (flowlyBuilder, manifest) = CreateBuilder("primary", instanceName: "sender");
@@ -303,6 +327,18 @@ public class CallHandlerRegistrationExtensionsTests
         }
 
         [Fact]
+        public void AfterMessageStreamHandlerForTheSameType_Throws()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageStreamHandler<PingMessage, PingStreamHandler>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddCallHandler<PingMessage, PingCallHandler>());
+
+            Assert.Contains("as a message stream by AddMessageStreamHandler<PingMessage, PingStreamHandler>()", exception.Message);
+            Assert.Contains("as a queue by handler PingCallHandler for PingMessage", exception.Message);
+        }
+
+        [Fact]
         public void WithMessageTypeThatDoesNotImplementIReturns_Throws()
         {
             var (flowlyBuilder, _) = CreateBuilder("primary", instanceName: null);
@@ -361,8 +397,15 @@ public class CallHandlerRegistrationExtensionsTests
     private record CountReply(int Count);
     private record PlainMessage(string Text);
 
-    [ProviderAffinity("Secondary")]
-    private record SecondaryPingMessage(string Payload) : IReturns<PongMessage>;
+    [QueueName("ping-reply-sender")]
+    private record ReplyQueueNamedReading;
+
+    private sealed class PingStreamHandler : MessageStreamHandler<PingMessage>
+    {
+        public override void Configure(MessageStreamHandlerOptions options) => options.StartPosition = StartPosition.First();
+
+        public override Task Handle(IMessageStreamContext<PingMessage> messageContext) => Task.CompletedTask;
+    }
 
     private sealed class SecondaryPingCallHandler : CallHandler<SecondaryPingMessage, PongMessage>
     {

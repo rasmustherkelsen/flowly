@@ -22,6 +22,12 @@ public static class JobHandlerRegistrationExtensions
     /// <typeparam name="TMessage">The job message type. Must implement <see cref="IJobMessage" />.</typeparam>
     /// <typeparam name="THandler">The job handler type. Must inherit <see cref="JobHandler{TMessage}" />.</typeparam>
     /// <returns>The same <see cref="IFlowlyBuilder" /> instance for further configuration.</returns>
+    /// <exception cref="InvalidOperationException">
+    ///     Thrown when the queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
+    ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
+    ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
+    ///     registrations and the provider.
+    /// </exception>
     public static IFlowlyBuilder AddJobHandler<TMessage, THandler>(this IFlowlyBuilder flowlyBuilder)
         where THandler : JobHandler<TMessage>
         where TMessage : class, IJobMessage

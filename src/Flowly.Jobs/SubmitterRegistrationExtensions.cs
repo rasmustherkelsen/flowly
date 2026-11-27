@@ -39,6 +39,12 @@ public static class SubmitterRegistrationExtensions
         ///     The job message type. Must implement <see cref="IJobMessage" /> and be a reference type.
         /// </typeparam>
         /// <returns>The same <see cref="IFlowlyBuilder" /> instance for further configuration.</returns>
+        /// <exception cref="InvalidOperationException">
+        ///     Thrown when the queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
+        ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
+        ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
+        ///     registrations and the provider.
+        /// </exception>
         public IFlowlyBuilder AddJobSubmitter<TMessage>() where TMessage : class, IJobMessage
         {
             if (flowlyBuilder.Services.Any(s => s.ServiceType == typeof(IJobSubmitter<TMessage>)))
@@ -46,6 +52,9 @@ public static class SubmitterRegistrationExtensions
 
             var queueName = flowlyBuilder.TopologyNameResolver.ResolveQueueName<TMessage>();
             var providerName = ProviderNameResolver.Resolve<IMessageBusClient>(flowlyBuilder.Services, typeof(TMessage));
+
+            QueueAndStreamNameRegistry.GetOrCreate(flowlyBuilder.Services)
+                .AddQueue(providerName, queueName, $"AddJobSubmitter<{typeof(TMessage).Name}>()");
 
             flowlyBuilder.Services
                 .AddSingleton<IJobSubmitter<TMessage>>(serviceProvider => new JobSubmitter<TMessage>(

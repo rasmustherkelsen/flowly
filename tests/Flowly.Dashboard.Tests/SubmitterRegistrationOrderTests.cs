@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Flowly.Dashboard.Tests.Helpers;
-using Flowly.Jobs;
 using Flowly.MessageInfrastructure.Registration;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
@@ -22,26 +21,6 @@ public class SubmitterRegistrationOrderTests
             await using var app = CreateApp(recorderFirst, builder => builder.AddMessageRecorder<OrderPlaced>(), builder => builder.AddEventSubmitter<OrderPlaced>());
 
             AssertOffersOnly<OrderPlaced>(app, SubmitterKind.Event);
-        }
-
-        [Theory]
-        [InlineData(true)]
-        [InlineData(false)]
-        public async Task WithACallSubmitter_ListsTheCallWithoutImplyingThatItCanBeAnswered(bool recorderFirst)
-        {
-            await using var app = CreateApp(recorderFirst, builder => builder.AddMessageRecorder<GetOrderTotal>(), builder => builder.AddCallSubmitter<GetOrderTotal>());
-
-            AssertOffersOnly<GetOrderTotal>(app, SubmitterKind.Call);
-        }
-
-        [Theory]
-        [InlineData(true)]
-        [InlineData(false)]
-        public async Task WithAJobSubmitter_ListsTheJobWithoutImplyingThatItCanRun(bool recorderFirst)
-        {
-            await using var app = CreateApp(recorderFirst, builder => builder.AddMessageRecorder<ImportOrders>(), builder => builder.AddJobSubmitter<ImportOrders>());
-
-            AssertOffersOnly<ImportOrders>(app, SubmitterKind.Job);
         }
 
         [Theory]
@@ -100,15 +79,4 @@ public class SubmitterRegistrationOrderTests
     }
 
     private record OrderPlaced(int OrderId);
-
-    private record GetOrderTotal(int OrderId) : IReturns<OrderTotal>;
-
-    private record OrderTotal(decimal Amount);
-
-    private record ImportOrders(int OrderId) : IJobMessage
-    {
-        public string Description => "Import orders";
-
-        public string JobTypeName => nameof(ImportOrders);
-    }
 }

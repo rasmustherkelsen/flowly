@@ -484,6 +484,16 @@ public class SensorService(IMessageRecorder messageRecorder)
 }
 ```
 
+#### A stream and a queue cannot share a name on one provider
+
+A stream is named like a queue: from the contract, or from `[QueueName]`. On RabbitMQ and InMemory a name that is a stream is a stream for every send, so a job, call or message sent to a queue of the same name would be appended to the stream and never reach its handler. Registration therefore throws `InvalidOperationException` when one service registers a stream (`AddMessageRecorder`, `AddMessageStreamHandler`, partitioned or not) and a queue (`AddMessageHandler`, `AddBatchMessageHandler`, `AddCallHandler`, `AddCallSubmitter` including its reply queue, `AddMessageSubmitter`, `AddJobHandler`, `AddJobSubmitter`, the `AddRecurringJob` execution lane) with the same name on the same provider, in either order. The message names both registrations and the provider:
+
+```text
+The name 'import' on provider 'in-memory' is registered as a message stream by AddMessageRecorder<Import>() and as a queue by AddJobSubmitter<Import>(). ...
+```
+
+Use separate contracts for the stream and the queue, with different names. `AddMessageRecorder<T>()` and `AddMessageSubmitter<T>()` for the same `T` share one submitter: whichever is registered first wins and the second call is ignored without an error, so do not register both for one type.
+
 ### Consuming a stream
 
 ```csharp

@@ -33,6 +33,12 @@ public static class CallHandlerRegistrationExtensions
     /// </typeparam>
     /// <typeparam name="THandler">The call handler implementation type.</typeparam>
     /// <returns>The same <see cref="IFlowlyBuilder" /> for further configuration.</returns>
+    /// <exception cref="InvalidOperationException">
+    ///     Thrown when the call queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
+    ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
+    ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
+    ///     registrations and the provider.
+    /// </exception>
     public static IFlowlyBuilder AddCallHandler<TMessage, THandler>(this IFlowlyBuilder flowlyBuilder)
         where TMessage : class
         where THandler : class
@@ -43,7 +49,7 @@ public static class CallHandlerRegistrationExtensions
             .GetMethod(nameof(RegisterCallHandler), BindingFlags.NonPublic | BindingFlags.Static)!
             .MakeGenericMethod(typeof(TMessage), typeof(THandler), returnType);
 
-        registerMethod.Invoke(null, [flowlyBuilder]);
+        registerMethod.Invoke(null, BindingFlags.DoNotWrapExceptions, null, [flowlyBuilder], null);
 
         return flowlyBuilder;
     }
@@ -71,6 +77,12 @@ public static class CallHandlerRegistrationExtensions
     ///     <c>TReturn</c>.
     /// </typeparam>
     /// <returns>The same <see cref="IFlowlyBuilder" /> for further configuration.</returns>
+    /// <exception cref="InvalidOperationException">
+    ///     Thrown when the call queue or the reply queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
+    ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
+    ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
+    ///     registrations and the provider.
+    /// </exception>
     public static IFlowlyBuilder AddCallSubmitter<TMessage>(
         this IFlowlyBuilder flowlyBuilder,
         Action<CallSubmitterOptions>? configure = null)
@@ -92,6 +104,10 @@ public static class CallHandlerRegistrationExtensions
         var callQueueName = flowlyBuilder.TopologyNameResolver.ResolveQueueName<TMessage>();
         var returnQueueName = flowlyBuilder.TopologyNameResolver.ResolveReplyQueueName(callQueueName, options.InstanceName);
         var providerName = ProviderNameResolver.Resolve<IMessageBusClient>(flowlyBuilder.Services, typeof(TMessage));
+
+        var queueAndStreamNames = QueueAndStreamNameRegistry.GetOrCreate(flowlyBuilder.Services);
+        queueAndStreamNames.AddQueue(providerName, callQueueName, $"AddCallSubmitter<{typeof(TMessage).Name}>()");
+        queueAndStreamNames.AddQueue(providerName, returnQueueName, $"AddCallSubmitter<{typeof(TMessage).Name}>() (reply queue)");
 
         var queueRegistrar = serviceProvider.GetRequiredService<IQueueRegistrar>();
         queueRegistrar.Register(

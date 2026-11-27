@@ -112,6 +112,19 @@ public class JobHandlerRegistrationExtensionsTests
         }
 
         [Fact]
+        public void AfterMessageStreamHandlerForTheSameType_ThrowsNamingBothRegistrationsAndTheProvider()
+        {
+            var builder = FakeQueueAndStreamFlowlyBuilder.WithProvider("in-memory");
+            builder.AddMessageStreamHandler<SomeJobMessage, SomeJobStreamHandler>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => builder.AddJobHandler<SomeJobMessage, SomeJobHandler>());
+
+            Assert.Contains("'some-job' on provider 'in-memory'", exception.Message);
+            Assert.Contains("as a message stream by AddMessageStreamHandler<SomeJobMessage, SomeJobStreamHandler>()", exception.Message);
+            Assert.Contains("as a queue by handler SomeJobHandler for SomeJobMessage", exception.Message);
+        }
+
+        [Fact]
         public void ReturnsSameBuilderInstance()
         {
             var builder = BuildBuilder();
@@ -141,6 +154,13 @@ public class JobHandlerRegistrationExtensionsTests
         {
             return Task.CompletedTask;
         }
+    }
+
+    private class SomeJobStreamHandler : MessageStreamHandler<SomeJobMessage>
+    {
+        public override void Configure(MessageStreamHandlerOptions options) => options.StartPosition = StartPosition.First();
+
+        public override Task Handle(IMessageStreamContext<SomeJobMessage> messageContext) => Task.CompletedTask;
     }
 
     [ProviderAffinity("Secondary")]

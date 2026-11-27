@@ -198,6 +198,64 @@ public class MessageStreamHandlerRegistrationExtensionsTests
         }
 
         [Fact]
+        public void AfterMessageHandlerForTheSameType_ThrowsNamingBothRegistrationsAndTheProvider()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageHandler<Order, OrderHandler>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddMessageStreamHandler<Order, OrderStreamHandler>());
+
+            Assert.Contains("'order' on provider 'primary'", exception.Message);
+            Assert.Contains("as a message stream by AddMessageStreamHandler<Order, OrderStreamHandler>()", exception.Message);
+            Assert.Contains("as a queue by handler OrderHandler for Order", exception.Message);
+        }
+
+        [Fact]
+        public void AfterCallSubmitterForTheSameType_Throws()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddCallSubmitter<Quote>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddMessageStreamHandler<Quote, QuoteStreamHandler>());
+
+            Assert.Contains("as a queue by AddCallSubmitter<Quote>()", exception.Message);
+        }
+
+        [Fact]
+        public void AfterMessageSubmitterForTheSameType_Throws()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageSubmitter<Order>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddMessageStreamHandler<Order, OrderStreamHandler>());
+
+            Assert.Contains("as a queue by AddMessageSubmitter<Order>()", exception.Message);
+        }
+
+        [Fact]
+        public void OnAPartitionedStreamAfterMessageHandlerWithTheSameQueueName_Throws()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageHandler<Order, OrderHandler>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddMessageStreamHandler<PartitionedOrder, PartitionedOrderStreamHandler>());
+
+            Assert.Contains("as a message stream by AddMessageStreamHandler<PartitionedOrder, PartitionedOrderStreamHandler>()", exception.Message);
+            Assert.Contains("as a queue by handler OrderHandler for Order", exception.Message);
+        }
+
+        [Fact]
+        public void AfterMessageRecorderForTheSameType_DoesNotThrow()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageRecorder<Order>();
+
+            flowlyBuilder.AddMessageStreamHandler<Order, OrderStreamHandler>();
+
+            Assert.Contains(flowlyBuilder.Services, s => s.ServiceType == typeof(MessageStreamHandlerSettings<Order, OrderStreamHandler>));
+        }
+
+        [Fact]
         public void RegistersStreamProcessingBackgroundService()
         {
             var flowlyBuilder = CreateBuilder("primary");
@@ -575,5 +633,41 @@ public class MessageStreamHandlerRegistrationExtensionsTests
             string queueName, int partitionCount, Func<int, CancellationToken, Task<StartPosition>> resolveStartPosition, MessageBusProcessorOptions options,
             ILogger logger)
             => throw new NotImplementedException();
+    }
+
+    private record Order;
+
+    private class OrderHandler : MessageHandler<Order>
+    {
+        public override Task Handle(IMessageContext<Order> messageContext) => Task.CompletedTask;
+    }
+
+    private class OrderStreamHandler : MessageStreamHandler<Order>
+    {
+        public override void Configure(MessageStreamHandlerOptions options) => options.StartPosition = StartPosition.First();
+
+        public override Task Handle(IMessageStreamContext<Order> messageContext) => Task.CompletedTask;
+    }
+
+    [QueueName("order")]
+    [StreamPartitions(2)]
+    private record PartitionedOrder;
+
+    private class PartitionedOrderStreamHandler : MessageStreamHandler<PartitionedOrder>
+    {
+        public override void Configure(MessageStreamHandlerOptions options) => options.StartPosition = StartPosition.First();
+
+        public override Task Handle(IMessageStreamContext<PartitionedOrder> messageContext) => Task.CompletedTask;
+    }
+
+    private record Quote(string Symbol) : IReturns<QuoteResult>;
+
+    private record QuoteResult(decimal Price);
+
+    private class QuoteStreamHandler : MessageStreamHandler<Quote>
+    {
+        public override void Configure(MessageStreamHandlerOptions options) => options.StartPosition = StartPosition.First();
+
+        public override Task Handle(IMessageStreamContext<Quote> messageContext) => Task.CompletedTask;
     }
 }

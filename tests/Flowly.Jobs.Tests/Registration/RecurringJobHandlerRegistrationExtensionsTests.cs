@@ -108,6 +108,18 @@ public class RecurringJobHandlerRegistrationExtensionsTests
         }
 
         [Fact]
+        public void WhenAStreamHasTheNameOfTheExecutionLane_ThrowsNamingBothRegistrationsAndTheProvider()
+        {
+            var builder = FakeQueueAndStreamFlowlyBuilder.WithProvider("in-memory");
+            builder.AddMessageRecorder<ExecutionLaneNamedReading>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => builder.AddRecurringJob<SomeRecurringJob>());
+
+            Assert.Contains("'flowlysys-recurring-jobs' on provider 'in-memory'", exception.Message);
+            Assert.Contains("as a queue by AddRecurringJob<SomeRecurringJob>() (execution lane)", exception.Message);
+        }
+
+        [Fact]
         public void RegistersRecurringJobsQueueOnPrimaryProviderManifest()
         {
             var (builder, manifest) = BuildBuilderWithManifest();
@@ -133,4 +145,7 @@ public class RecurringJobHandlerRegistrationExtensionsTests
             return Task.CompletedTask;
         }
     }
+
+    [QueueName("flowlysys-recurring-jobs")]
+    private record ExecutionLaneNamedReading;
 }
