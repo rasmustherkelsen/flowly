@@ -5,6 +5,7 @@ using System.Text.Json;
 using Flowly.Dashboard.Tests.Fakes;
 using Flowly.DeadLetters;
 using Flowly.MessageInfrastructure.Registration;
+using Flowly.MessageInfrastructure.SendSteps;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
@@ -394,11 +395,19 @@ public class DashboardEndpointsTests
         [Fact]
         public async Task WithOnlyInternalSubmitters_ReportsNoSubmitters()
         {
+            using var client = CreateClientWithServices(services => AddSubmitter<InternalMessage>(services, SubmitterKind.Message));
+
+            Assert.False(await HasSubmitters(client));
+        }
+
+        [Fact]
+        public async Task WithAMessageWhoseQueueNameLooksInternal_ReportsSubmitters()
+        {
             using var client = CreateClientWithServices(services => AddSubmitters(
                 services,
                 new DeferredSubmitterRegistration(typeof(OrderMessage), "flowlysys-orders", SubmitterKind.Message)));
 
-            Assert.False(await HasSubmitters(client));
+            Assert.True(await HasSubmitters(client));
         }
 
         [Theory]
@@ -449,6 +458,28 @@ public class DashboardEndpointsTests
             var submitter = Assert.Single(json.RootElement.EnumerateArray());
             Assert.Equal(nameof(OrderMessage), submitter.GetProperty("typeName").GetString());
             Assert.Equal("message", submitter.GetProperty("kind").GetString());
+        }
+
+        [Fact]
+        public async Task WithOnlyInternalSubmitters_ReturnsAnEmptyList()
+        {
+            using var client = CreateClientWithServices(services => AddSubmitter<InternalMessage>(services, SubmitterKind.Message));
+
+            using var json = JsonDocument.Parse(await client.GetStringAsync("/flowly/api/submitters"));
+
+            Assert.Empty(json.RootElement.EnumerateArray());
+        }
+
+        [Fact]
+        public async Task WithAMessageWhoseQueueNameLooksInternal_ReturnsIt()
+        {
+            using var client = CreateClientWithServices(services => AddSubmitters(
+                services,
+                new DeferredSubmitterRegistration(typeof(OrderMessage), "flowlysys-orders", SubmitterKind.Message)));
+
+            using var json = JsonDocument.Parse(await client.GetStringAsync("/flowly/api/submitters"));
+
+            Assert.Equal(nameof(OrderMessage), Assert.Single(json.RootElement.EnumerateArray()).GetProperty("typeName").GetString());
         }
     }
 
@@ -568,6 +599,8 @@ public class DashboardEndpointsTests
     private record OrderMessage(int OrderId);
 
     private record OrderRecorded(int OrderId);
+
+    private record InternalMessage(int OrderId) : IFlowlySystemMessage;
 
     private static class StreamContracts
     {

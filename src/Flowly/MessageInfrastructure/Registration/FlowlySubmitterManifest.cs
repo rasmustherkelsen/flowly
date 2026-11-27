@@ -6,7 +6,8 @@ namespace Flowly.MessageInfrastructure.Registration;
 ///     A singleton that collects all submitter registrations made via <c>AddMessageSubmitter&lt;T&gt;</c>,
 ///     <c>AddEventSubmitter&lt;T&gt;</c>, <c>AddCallSubmitter&lt;T&gt;</c>, <c>AddJobSubmitter&lt;T&gt;</c> and
 ///     <c>AddMessageRecorder&lt;T&gt;</c>. Consumed by <c>Flowly.Dashboard</c> to expose a list of sendable message types
-///     with their JSON schemas; it leaves out <see cref="SubmitterKind.Stream" /> entries.
+///     with their JSON schemas; it leaves out <see cref="SubmitterKind.Stream" /> entries and
+///     Flowly's internal messages.
 /// </summary>
 public sealed class FlowlySubmitterManifest
 {
