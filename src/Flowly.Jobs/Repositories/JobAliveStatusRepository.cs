@@ -18,14 +18,33 @@ internal class JobAliveStatusRepository(IDbContextFactory<JobStateDataContext> j
     {
         await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
 
+        if (await MoveOrInsert(context, jobId, lastAliveTimeStamp))
+            await ReturnHungJobToStarted(context, jobId, lastAliveTimeStamp);
+    }
+
+    private static async Task<bool> MoveOrInsert(JobStateDataContext context, JobId jobId, DateTimeOffset lastAliveTimeStamp)
+    {
         if (await MoveForward(context, jobId, lastAliveTimeStamp))
-            return;
+            return true;
 
         if (await Exists(context, jobId) == false && await TryInsert(context, jobId, lastAliveTimeStamp))
-            return;
+            return true;
 
-        await MoveForward(context, jobId, lastAliveTimeStamp);
+        return await MoveForward(context, jobId, lastAliveTimeStamp);
     }
+
+    private static async Task ReturnHungJobToStarted(JobStateDataContext context, JobId jobId, DateTimeOffset lastAliveTimeStamp)
+        => await context.Jobs
+            .Where(x => x.JobIdentifier == jobId.InnerId &&
+                        x.IsRecurringJob == false &&
+                        x.CurrentState == JobState.Failed &&
+                        x.FaultReason == JobStateRepository.HungJobFaultReason &&
+                        (x.EndedAttempt == null || x.EndedAttempt < x.RetryAttempt) &&
+                        x.Completed < lastAliveTimeStamp)
+            .ExecuteUpdateAsync(x => x
+                .SetProperty(p => p.CurrentState, _ => JobState.Started)
+                .SetProperty(p => p.Completed, _ => null)
+                .SetProperty(p => p.FaultReason, _ => null));
 
     private static async Task<bool> TryInsert(JobStateDataContext context, JobId jobId, DateTimeOffset lastAliveTimeStamp)
     {
