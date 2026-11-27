@@ -22,7 +22,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
     private Func<IChannel, CancellationToken, Task<string>>? _startConsuming;
     private int _recovering;
 
-    public IChannel Channel { get; private set; } = channel;
+    public IChannel? Channel { get; private set; } = channel;
 
     public string? ConsumerTag { get; private set; }
 
@@ -35,8 +35,9 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
         try
         {
-            ConsumerTag = await startConsuming(Channel, cancellationToken);
-            Channel.ChannelShutdownAsync += OnChannelShutdown;
+            var current = Channel ?? throw new ObjectDisposedException(nameof(RabbitMqConsumerChannelRecovery));
+            ConsumerTag = await startConsuming(current, cancellationToken);
+            current.ChannelShutdownAsync += OnChannelShutdown;
         }
         finally
         {
@@ -66,23 +67,27 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
         try
         {
-            Channel.ChannelShutdownAsync -= OnChannelShutdown;
-
-            if (ConsumerTag != null)
+            if (Channel is not null)
             {
-                try
+                Channel.ChannelShutdownAsync -= OnChannelShutdown;
+
+                if (ConsumerTag != null)
                 {
-                    await Channel.BasicCancelAsync(ConsumerTag);
-                }
-                catch
-                {
-                    /* ignore errors during disposal */
+                    try
+                    {
+                        await Channel.BasicCancelAsync(ConsumerTag);
+                    }
+                    catch
+                    {
+                        /* ignore errors during disposal */
+                    }
+
+                    ConsumerTag = null;
                 }
 
-                ConsumerTag = null;
+                await Discard(Channel);
             }
 
-            await Discard(Channel);
             _stopped.Dispose();
         }
         finally
@@ -103,7 +108,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
     {
         if (ConsumerTag == null) return;
 
-        if (Channel.IsOpen)
+        if (Channel is { IsOpen: true })
         {
             try
             {
@@ -162,6 +167,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
         do
         {
+            await DiscardClosedChannel(recoverySettings);
             resumedOnNewChannel = await ResumeUntilConsuming(recoverySettings);
             Volatile.Write(ref _recovering, 0);
         }
@@ -169,7 +175,46 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
     }
 
     private bool WasNewChannelClosedDuringRecovery(RabbitMqChannelRecoverySettings recoverySettings)
-        => !_stopped.IsCancellationRequested && Channel.IsClosed && recoverySettings.IsConnectionOpen();
+        => !_stopped.IsCancellationRequested && Channel is { IsClosed: true } && recoverySettings.IsConnectionOpen();
+
+    private async Task DiscardClosedChannel(RabbitMqChannelRecoverySettings recoverySettings)
+    {
+        await _gate.WaitAsync();
+
+        try
+        {
+            if (Channel is null) return;
+
+            var closed = Channel;
+            closed.ChannelShutdownAsync -= OnChannelShutdown;
+            Channel = null;
+            ConsumerTag = null;
+
+            await ReleaseClosedChannel(closed, recoverySettings.Logger());
+        }
+        catch (Exception exception)
+        {
+            recoverySettings.Logger().LogWarning(exception, "Releasing the channel of queue {QueueName} that the broker closed failed; consuming resumes on a new channel", queueName);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task ReleaseClosedChannel(IChannel closed, ILogger logger)
+    {
+        try
+        {
+            await closed.CloseAsync();
+        }
+        catch (OperationInterruptedException exception)
+        {
+            logger.LogDebug(exception, "The channel of queue {QueueName} that the broker closed was already closed", queueName);
+        }
+
+        await closed.DisposeAsync();
+    }
 
     private async Task<bool> ResumeUntilConsuming(RabbitMqChannelRecoverySettings recoverySettings)
     {
@@ -231,13 +276,8 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
             if (next is null) return ResumeOutcome.ConnectionClosed;
 
-            var consumerTag = await StartConsumingOn(next);
-            var previous = Channel;
-            previous.ChannelShutdownAsync -= OnChannelShutdown;
+            ConsumerTag = await StartConsumingOn(next);
             Channel = next;
-            ConsumerTag = consumerTag;
-
-            await Discard(previous);
 
             recoverySettings.Logger().LogInformation("Consumption of queue {QueueName} resumed on a new channel", queueName);
 

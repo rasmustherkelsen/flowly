@@ -14,6 +14,8 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
     private readonly ConcurrentDictionary<string, IMessageBusSender> _senders = new();
     private readonly IStreamStartOffsetResolver _startOffsetResolver = new RabbitMqStreamStartOffsetResolver(new RabbitMqStreamOffsetProbe(connectionPool));
 
+    internal ILogger Logger { get; set; } = NullLogger.Instance;
+
     public async Task<IMessageBusSender> CreateEventPublisher(string topicName)
     {
         var key = $"exchange:{topicName}";
@@ -39,8 +41,6 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
             _senderLock.Release();
         }
     }
-
-    internal ILogger Logger { get; set; } = NullLogger.Instance;
 
     public async Task<IMessageBusProcessor<TEvent>> CreateEventProcessor<TEvent>(
         string topicName,
