@@ -31,11 +31,12 @@ internal class FlowlyConfiguration : Configuration
 #else
         builder.UseAzureServiceBus(connection: "AzureServiceBus");
 #endif
-#if (UseCallHandler)
+#if (UseCallHandler || !UseStream || UseJobTracking || UseDeadLetterTracking)
 
+#endif
+#if (UseCallHandler)
         builder.AddCallSubmitter<MyMessage>();
 #elif (!UseStream)
-
         builder.AddMessageSubmitter<MyMessage>();
 #endif
 #if (UseDeadLetterTracking)
