@@ -30,9 +30,11 @@ public class FlowlyOptions
 
     /// <summary>
     ///     The name of this application instance. Required when registering a call submitter with
-    ///     <c>AddCallSubmitter&lt;TMessage&gt;()</c>. Used to derive a unique reply queue name in the format
-    ///     <c>{callQueue}-reply-{InstanceName}</c>. Flowly throws <see cref="InvalidOperationException" /> at
-    ///     startup if a call submitter is registered without this value being set.
+    ///     <c>AddCallSubmitter&lt;TMessage&gt;()</c>. Used to derive a unique reply queue name for
+    ///     each call queue this instance submits to, through
+    ///     <see cref="ITopologyNameResolver.ResolveReplyQueueName" />: <c>{callQueue}-reply-{InstanceName}</c> with the
+    ///     default kebab-case resolver. Flowly throws <see cref="InvalidOperationException" /> at startup if a call
+    ///     submitter is registered without this value being set.
     /// </summary>
     public string? InstanceName { get; set; }
 

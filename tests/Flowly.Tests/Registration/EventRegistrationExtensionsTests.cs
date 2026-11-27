@@ -75,6 +75,19 @@ public class EventRegistrationExtensionsTests
         }
 
         [Fact]
+        public void WithProviderNameDifferingOnlyInCase_AddsToNamedProviderManifest()
+        {
+            var (flowlyBuilder, primaryManifest) = CreateBuilder("primary", "secondary");
+
+            flowlyBuilder.AddEventRegistration(new DeferredEventRegistration("order-placed", "audit"), "Secondary");
+
+            Assert.Empty(primaryManifest.Events);
+            Assert.Contains(
+                flowlyBuilder.Services.Select(s => s.ImplementationInstance).OfType<ProviderQueueManifest>().Single(m => m.ProviderName == "secondary").Events,
+                e => e.TopicName == "order-placed");
+        }
+
+        [Fact]
         public void WithUnknownProviderName_Throws()
         {
             var (flowlyBuilder, _) = CreateBuilder("primary");

@@ -8,7 +8,7 @@ Flowly is a queue-based messaging abstraction for .NET. It sits between your app
 
 ## Dashboard
 
-Flowly ships an embedded management dashboard at `/flowly` — inspect job history, browse dead letters, trigger recurring jobs, and submit messages directly from the browser. OAuth2/OIDC authentication (Azure Entra ID, Google, or any OpenID Connect provider) is opt-in via `AddFlowlyDashboard(options => options.Authentication = new OAuthAuthenticationOptions(...))`, with optional role and policy restrictions to separate read-only viewers from users who can submit messages. See the [Dashboard Authentication guide](docs/dashboard-authentication.md) for step-by-step Azure Entra ID and Google setup.
+Flowly ships an embedded management dashboard at `/flowly` — inspect job history, browse dead letters, trigger recurring jobs, and submit messages, events, calls and jobs directly from the browser (message stream submitters registered with `AddMessageRecorder<T>()` are not offered on the submit page). OAuth2/OIDC authentication (Azure Entra ID, Google, or any OpenID Connect provider) is opt-in via `AddFlowlyDashboard(options => options.Authentication = new OAuthAuthenticationOptions(...))`, with optional role and policy restrictions to separate read-only viewers from users who can submit messages. See the [Dashboard Authentication guide](docs/dashboard-authentication.md) for step-by-step Azure Entra ID and Google setup.
 
 The dead letters page requeues or discards a message, and the requeue dialog shows the stored body in an editable text area: change it to republish a corrected body instead (it is sent only when changed, must be valid JSON when the stored body is JSON, and the original stays in the record), or leave it as it is to requeue the stored message. The detail view shows the replacement next to the original. Requeue and discard use the same role or policy as message submission. See [Fix and requeue a dead letter](#fix-and-requeue-a-dead-letter).
 
@@ -431,7 +431,7 @@ Set `InstanceName` in options and register a call submitter:
 ```csharp
 builder.AddFlowly<FlowlyConfiguration>(options =>
 {
-    options.InstanceName = "my-service";  // required — used for the reply queue name
+    options.InstanceName = "my-service";  // required — used for the reply queue names
 });
 
 // In FlowlyConfiguration.Configure:
@@ -457,7 +457,7 @@ public class MyService(IMessageCaller caller, ILogger<MyService> logger)
 
 ### Infrastructure
 
-Each sender gets a dedicated reply queue named `{callQueue}.reply.{instanceName}` (e.g. `call-message.reply.my-service`). Flowly creates this queue at startup, routes responses to it via `CorrelationId`, and resolves the waiting `Call` task. The sender also declares the call queue itself at its own startup, so on RabbitMQ a call made before the `CallHandler` process has ever started is queued for delivery rather than silently dropped — the queue exists regardless of which process starts first.
+Each sender gets a dedicated reply queue per call queue it submits to (on each provider), also when several call messages share a return type; only call messages with the same `[QueueName]` on one provider share a reply queue. The name comes from the [topology name resolver](#topology-name-resolution): `{callQueue}-reply-{instanceName}` with the default kebab-case resolver (e.g. `call-reply-my-service` for `CallMessage` and the instance name `my-service`), `call.reply.my.service` with `DotCaseTopologyNameResolver`. The instance name is lowercased and characters other than letters, digits and the separator are replaced by the separator. Flowly creates these queues at startup, routes responses to them via `CorrelationId`, and resolves the waiting `Call` task. The sender also declares the call queue itself at its own startup, so on RabbitMQ a call made before the `CallHandler` process has ever started is queued for delivery rather than silently dropped — the queue exists regardless of which process starts first.
 
 > **Note:** Attributes on the return message type (`[QueueName]`, `[RetryPolicy]`, `[ProviderAffinity]`, etc.) are **silently ignored** on the reply path. The response is delivered via the infrastructure reply queue and these attributes only apply if `ReturnMessage` is also independently registered as a normal handler or submitter elsewhere.
 
@@ -1379,7 +1379,27 @@ Created → Started → Completed
                  → Failed
 ```
 
-During retries the job remains in `Started`. The `RetryAttempt` field on the job record increments with each attempt. A heartbeat signal is sent every 30 seconds while the handler runs; jobs with no heartbeat for >30 minutes are automatically marked `Failed`.
+During retries the job remains in `Started`. The `RetryAttempt` field on the job record increments with each attempt.
+
+**Order of state updates.** The job state tracking service records the states from internal messages that can arrive in any order, in particular when a job fails or completes within milliseconds or several tracking instances run. Every start, completion and failure carries the number of its attempt, and the tracker keeps the state of the latest attempt, so the final state does not depend on the order:
+
+| Update | Effect |
+|---|---|
+| Start of a later attempt than the recorded one | the job is `Started` again; `Hung job` and a fault reason reported for an earlier attempt are cleared |
+| Start of an attempt whose completion or failure is already recorded (late or redelivered) | the state, completion time and fault reason stay; the start time and `RetryAttempt` are recorded when no start was recorded yet or the attempt is later than the recorded one |
+| Start of the same attempt without a recorded end (redelivery after a crash or after the job was marked as hung) | the job is `Started` again |
+| Completion or failure of an earlier attempt than the recorded start (the attempt was delivered twice) | ignored |
+| Completion and failure of the same attempt (a redelivered attempt ran twice) | `Completed` wins, whatever the order |
+
+Recurring jobs are not affected. Job services of older Flowly versions send no attempt with completions and failures; those updates are applied in the order they arrive, as before. The fault reason of such a failure stays on a job that starts again only as long as no end with an attempt was recorded for the job; once a job service of the new version has reported an end, a later start clears whatever reason is recorded. The tracking database gets a new migration (applied at startup unless `enableMigrations: false`); job services and tracking services can be upgraded in any order, and the ordering takes effect once both run the new version. State messages already queued at the time of the upgrade carry no attempt, and jobs recorded before it have no recorded end attempt, so these are applied in arrival order like before; only jobs handled after the upgrade are ordered by the new rules. A failure reason longer than 1024 characters is stored cut to that length.
+
+**Hung jobs.** While a handler runs, Flowly sends an alive signal every 30 seconds. Once a minute the service with job state tracking looks for `Started` jobs that have shown no sign of life for 30 minutes and marks them `Failed` with the fault reason `Hung job`:
+
+- A sign of life is the start of the current attempt or an alive signal, whichever is later. Flowly does not fail a job for its run time: as long as its alive signals arrive, it stays `Started`. The broker's limit for an unacknowledged delivery still applies. RabbitMQ closes the channel of a consumer that exceeds its acknowledgement timeout (`consumer_timeout`, 30 minutes by default, depending on the broker version and configuration): the cancellation token of the delivery is cancelled and the alive signal of that attempt ends, although a handler that ignores the token keeps running. Its completion is then not recorded, even when the handler finishes successfully, and that process stops consuming the queue: the broker delivers the message again only to another instance, or to this one after it restarts. Until then the job is marked `Failed` with `Hung job` 30 minutes after its last alive signal and stays so. Raise the timeout, or split the work, for jobs that run longer. On Azure Service Bus Flowly renews the message lock for at most 6 hours; after that the message can be delivered again while the handler is still running.
+- A failed attempt that waits for a delayed retry is reported alive until the time the retry is scheduled for, so a `[RetryPolicy]` delay may be longer than 30 minutes. The 30 minutes count from the scheduled time, and the retry must be picked up within them.
+- `Created` jobs and recurring jobs are not checked.
+
+Marking a job as hung only changes its record. It does not stop a handler that is still running, and the record corrects itself when the job starts again or completes, which also clears the fault reason `Hung job` (see "Order of state updates" for the reason of a reported failure), unless a short `DeleteFailedJobsAfter` has already removed it. Until then a working job can be shown as `Failed` when no sign of life reached the database for 30 minutes: the broker ended the delivery (see above) or the job service could not reach it, the retry or the alive signals waited longer than that in a backlog, the database was unavailable, or the job state tracking service was down and checks for hung jobs before it has worked through the waiting messages. An alive signal alone does not turn a `Failed` job back into `Started`. The timestamps come from the machines that run the handlers and are compared with the clock of the tracking service, so keep the clocks synchronized.
 
 ### Enable job state persistence
 
@@ -1430,6 +1450,16 @@ Flowly uses the [Cronos](https://github.com/HangfireIO/Cronos) library. Both 5-f
 
 The scheduler polls every 5 seconds and submits a trigger message when a job is due. Execution uses session-based queues so only one instance of each recurring job runs at a time, even across multiple service replicas.
 
+### Database and broker outages
+
+A database or broker that becomes unavailable while the host runs does not stop the scheduler or job maintenance, and neither of them stops the host. The scheduler and the job maintenance service (which looks for hung jobs and deletes old jobs once a minute) log the failure and try again on their next run; a failing maintenance step does not keep the other steps from running. The first failure is logged as an error with its exception, then at most one warning every five minutes while it lasts, and the recovery once. A host that cannot apply its migrations at startup still stops.
+
+- **Runs that became due during a database outage** are submitted at the first check after it, one run per job however many CRON ticks were missed.
+- **A submission that failed** is tried again after one minute rather than five seconds, because the trigger may have reached the broker all the same; the same pause applies to a job that was submitted just before the database became unavailable. It ends as soon as the job's record shows that the run started, and afterwards the run is submitted again. A run can therefore be executed twice around an outage, so make recurring jobs idempotent.
+- **A job that cannot be submitted**, for example because its stored CRON expression is invalid, does not keep the other jobs from being submitted.
+
+Job state changes that the tracking service receives while the database is unavailable are not retried: they end up in the dead letter queue of Flowly's internal queues, and the affected records stay as they were. A recurring job whose completion is lost this way is considered running, and is not submitted again until the service that handles it restarts.
+
 ### Job state integration
 
 If `AddJobStateTracking` is configured, recurring jobs are tracked in the database alongside regular jobs. Recurring jobs do not support retry or dead letter tracking — if a run fails, the next CRON tick triggers a new attempt.
@@ -1475,12 +1505,12 @@ backendFinanceProcessor
 
 `IFlowlyAspireTopologyBuilder` supports `.AddQueue(name)` and `.AddEventSubscription<TEvent>(subscriptionName)`. The topic name for `AddEventSubscription` is derived from the event type the same way as at runtime.
 
-**RPC call handlers:** When a sender uses `AddCallSubmitter<TMessage>()` it owns a reply queue named `{callQueue}.reply.{InstanceName}`. The emulator must have this queue pre-created, so call `AddFlowly` for the sender project as well and pass the `instanceName` that matches `FlowlyOptions.InstanceName` in the sender's `Program.cs`:
+**RPC call handlers:** When a sender uses `AddCallSubmitter<TMessage>()` it owns a reply queue per call queue, named `{callQueue}-reply-{InstanceName}` with the default kebab-case resolver. The emulator must have these queues pre-created, so call `AddFlowly` for the sender project as well and pass the `instanceName` that matches `FlowlyOptions.InstanceName` in the sender's `Program.cs`:
 
 ```csharp
 // AppHost Program.cs
 azureServiceBus.AddFlowly(receiver);                         // registers the main queue
-azureServiceBus.AddFlowly(sender, instanceName: "sender");   // registers the reply queue
+azureServiceBus.AddFlowly(sender, instanceName: "sender");   // registers the reply queues
 ```
 
 Reference `Flowly.AzureServiceBus.Aspire` in the AppHost `.csproj` with `IsAspireProjectResource="false"`:
@@ -1646,7 +1676,7 @@ Optional features:
 | `--deadlettertracking` | `--deadletter` | Dead-letter tracking — adds `DeadLetterSampleMessage`, `DeadLetterSampleMessageHandler` with `[RetryPolicy]`, and `FailingMessageSenderService`. Requires a DB flag. Rejected with `--transport eventhubs`. |
 | `--opentelemetry` | `--otel` | Add Flowly.OpenTelemetry instrumentation. No exporter — signals are collected but not emitted unless `--otel-export` is also specified. Each instrumented project passes a default service name to `AddFlowlyOpenTelemetry(serviceName)` — `<Solution>.Sender`, `<Solution>.Receiver`, `<Solution>.Dashboard`, `<Solution>.DeadLetterTracker`, or just `<Solution>` for the InMemory `App` (the `JobTracker` project has no OpenTelemetry wiring) — so Jaeger/Zipkin show real application names; `OTEL_SERVICE_NAME` or a `service.name` entry in `OTEL_RESOURCE_ATTRIBUTES` overrides it. HTTP-hosting projects (Sender, Dashboard, InMemory `App` with `--dashboard`) also register `AddAspNetCoreInstrumentation()` so each request is a span. |
 | `--otel-export <value>` | `--oe` | Add Flowly.OpenTelemetry instrumentation **and** wire an exporter. Values: `default` (OTLP, gated on `OTEL_EXPORTER_OTLP_ENDPOINT`), `jaeger` (OTLP unconditional + Jaeger in docker-compose), `zipkin` (Zipkin + Zipkin in docker-compose). Implies `--otel`. |
-| `--dashboard` | | Scaffold a standalone `Dashboard/` project hosting the Flowly management UI at `/`. Its port is randomly assigned per instantiation (HTTP 5000–5300, HTTPS 7000–7300 for `flowlyapp`; HTTP 5400–5499, HTTPS 7400–7499 for `flowlyaspireapp`) — see `Dashboard/Properties/launchSettings.json`. For InMemory transport the dashboard is embedded in `App/` instead. |
+| `--dashboard` | | Scaffold a standalone `Dashboard/` project hosting the Flowly management UI at `/`. Its port is randomly assigned per instantiation (HTTP 5000–5300, HTTPS 7000–7300 for `flowlyapp`; HTTP 5400–5499, HTTPS 7400–7499 for `flowlyaspireapp`) — see `Dashboard/Properties/launchSettings.json`. For InMemory transport the dashboard is embedded in `App/` instead. With `--stream` the dashboard, standalone or embedded, does not offer the stream message on its submit page, and without `--jobs` or `--deadletter` it has no submit page at all: with no submitters and no job or dead letter store it shows no data and opens on an empty Jobs page. |
 
 Database backend (required when `--jobs` or `--deadletter` is used): `--db sqlserver|postgres|sqlite`.
 
@@ -1870,7 +1900,7 @@ A message type without an attribute is routed per capability (queue message, eve
 public record AnalyticsEvent(Guid UserId, string EventName);
 ```
 
-The string in `[ProviderAffinity]` must match the `name` given at registration (`"Rabbit"` above).
+The string in `[ProviderAffinity]` must match the `name` given at registration (`"Rabbit"` above). Provider names are case-insensitive everywhere, so `[ProviderAffinity("rabbit")]` reaches the same provider; for the same reason two providers whose names differ only in case (`"Rabbit"` and `"rabbit"`) are one name, and registering the second throws `InvalidOperationException`.
 
 At startup, Flowly validates cross-provider topology consistency:
 

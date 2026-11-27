@@ -42,7 +42,7 @@ There is no single-project `dotnet new flowly` option for Event Hubs. To add Eve
 |---|---|---|
 | Partitioned stream | `--partitions <n>` | Sets `[StreamPartitions(n)]` and the partition count of the event hub in the emulator configuration. Without it the event hub has exactly one partition. |
 | Restart-survival (built-in checkpoint store) | `--stream-checkpoint sqlserver`, `--stream-checkpoint postgres`, or `--stream-checkpoint sqlite` | Adds the matching `Flowly.MessageStreams.*` package, `Add<Provider>MessageStreamPersistence("MsgStreamDb")` and `UseMessageStreamCheckpoint<MyMessage>()` to the Receiver |
-| Dashboard | `--dashboard` | Registers only the Event Hubs provider; the dashboard's job and dead letter views do not apply |
+| Dashboard | `--dashboard` | Registers only the Event Hubs provider; the dashboard's job and dead letter views do not apply, and message stream submitters are not offered on its submit page |
 | OpenTelemetry (`flowlyapp`) | `--otel` or `--otel-export <default\|jaeger\|zipkin>` | — |
 | OpenTelemetry (`flowlyaspireapp`) | Always enabled | — |
 
@@ -353,7 +353,7 @@ builder
 - `/add-message-stream-persistence` — restart-survival with the built-in SQL Server, PostgreSQL or SQLite checkpoint store
 - `/add-message-stream-checkpoint` — restart-survival with custom storage
 - `/add-opentelemetry` — metrics and traces
-- `/add-dashboard` — add the Flowly management Dashboard (jobs and dead letters do not apply to Event Hubs)
+- `/add-dashboard` — add the Flowly management Dashboard (jobs, dead letters and the submit page do not apply to Event Hubs: message stream submitters are not offered)
 
 ## Final step — Verify the build
 

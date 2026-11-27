@@ -10,6 +10,8 @@ using Flowly.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Flowly;
 
@@ -55,7 +57,9 @@ public static class CallHandlerRegistrationExtensions
     /// <summary>
     ///     Registers a call submitter for <typeparamref name="TMessage" /> so that calls can be made using
     ///     <see cref="IMessageCaller.Call{TMessage,TReturn}" />. Stands up a background listener on the per-instance
-    ///     reply queue and registers <see cref="IMessageCaller" /> in the DI container.
+    ///     reply queue of the message's call queue, one listener per reply queue also when several call messages share a
+    ///     return type, and registers <see cref="IMessageCaller" /> in the DI container. Registering the same message
+    ///     again does not start a second listener.
     ///     Requires <see cref="FlowlyOptions.InstanceName" /> to be set; throws
     ///     <see cref="InvalidOperationException" /> if it is not.
     ///     Also declares the call/request queue's topology at this process's own startup (with default queue
@@ -153,9 +157,29 @@ public static class CallHandlerRegistrationExtensions
         where TReturn : class
     {
         services.TryAddSingleton<IPendingCallRegistry<TReturn>, PendingCallRegistry<TReturn>>();
-        services.AddSingleton(new CallReturnQueueSettings<TReturn>(returnQueueName, providerName));
-        services.AddHostedService<CallReturnQueueBackgroundService<TReturn>>();
+
+        if (IsReturnQueueRegistered<TReturn>(services, returnQueueName, providerName))
+            return;
+
+        var settings = new CallReturnQueueSettings<TReturn>(returnQueueName, providerName);
+        services.AddSingleton(settings);
+        services.AddSingleton<IHostedService>(serviceProvider => new CallReturnQueueBackgroundService<TReturn>(
+            serviceProvider.GetRequiredService<IMessageBusClientRegistry>(),
+            settings,
+            serviceProvider.GetRequiredService<IPendingCallRegistry<TReturn>>(),
+            serviceProvider.GetRequiredService<ICallerInstrumentation>(),
+            serviceProvider.GetRequiredService<ILogger<CallReturnQueueBackgroundService<TReturn>>>()));
     }
+
+    private static bool IsReturnQueueRegistered<TReturn>(IServiceCollection services, string returnQueueName, string providerName)
+        where TReturn : class
+        => services
+            .Where(service => service.ServiceType == typeof(CallReturnQueueSettings<TReturn>))
+            .Select(service => service.ImplementationInstance)
+            .OfType<CallReturnQueueSettings<TReturn>>()
+            .Any(settings =>
+                string.Equals(settings.ReturnQueueName, returnQueueName, StringComparison.Ordinal) &&
+                string.Equals(settings.ProviderName, providerName, StringComparison.OrdinalIgnoreCase));
 
     private static void RegisterCallSubmitter<TMessage, TReturn>(
         IServiceCollection services,

@@ -45,7 +45,7 @@ builder.Services.AddFlowlyDashboard(options =>
 Access is split into two tiers:
 
 - **Viewer** — gates the entire dashboard: the UI itself and all read APIs (jobs, recurring jobs, dead letters). An authenticated user who does not satisfy the viewer restriction gets a plain `403` and sees nothing.
-- **Submitter** — gates every mutating action as one unit: submitting messages, triggering recurring jobs, requeuing/discarding dead letters, and even listing the available message types to submit.
+- **Submitter** — gates every mutating action as one unit: submitting messages, triggering recurring jobs, requeuing/discarding dead letters, and even listing the available message types to submit. Message stream submitters (`AddMessageRecorder<T>()`) are never listed and cannot be submitted; a type that also has an event submitter is listed as an event. A call or job submitter for a type that also has a recorder on the same provider shares the stream's queue name and does not work (the job never runs, the call is never answered), so it needs a different provider. The messages Flowly sends internally (for example to record job state) can be neither listed nor submitted.
 
 Rules that follow from this model:
 
@@ -259,7 +259,7 @@ The policy names in `viewerPolicies`/`submitterPolicies` must match the names re
 | `InvalidOperationException: Flowly Dashboard: authorization policy '...' is not registered` at startup | A name in `viewerPolicies`/`submitterPolicies` has no matching `AddPolicy` registration — register it with `services.AddAuthorization(...)` |
 | Token exchange fails after sign-in (Entra `AADSTS7000218`: request body must contain `client_assertion` or `client_secret`) | The registration is a confidential client but no `clientSecret` was passed — create a secret and pass it via configuration |
 | `403` immediately after a successful sign-in | The user authenticated but satisfies no entry in `viewerRoles`/`viewerPolicies` — assign the role (Entra: Enterprise applications → Users and groups) or add the user's claim to the policy |
-| Viewer can see the dashboard but the Submit panel is missing | Expected when `submitterRoles`/`submitterPolicies` are set and the user satisfies none of them — the whole submit surface is gated as one unit |
+| Viewer can see the dashboard but the Submit panel is missing | Expected when `submitterRoles`/`submitterPolicies` are set and the user satisfies none of them — the whole submit surface is gated as one unit. Also expected when the host registers no message, event, call or job submitters: message stream submitters (`AddMessageRecorder<T>()`) are not offered |
 | Policy on `ClaimTypes.Email` never matches (Google) | The email claim is only present when the `email` scope is granted — key the policy off `ClaimTypes.NameIdentifier` (`sub`) instead |
 | Google shows "This app sent an invalid request" and the request details include `response_mode=form_post` | Google does not support the form_post response mode — `Flowly.Dashboard` versions prior to the fix left ASP.NET Core's form_post default in place; update the `Flowly.Dashboard` package |
 | Google shows `Error 403: access_denied` before the sign-in form (consumer account) | The consent screen is in Testing status and the account is not a test user — add it under **Test users**, or publish the app |

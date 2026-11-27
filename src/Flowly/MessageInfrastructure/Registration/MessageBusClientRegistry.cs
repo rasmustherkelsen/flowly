@@ -5,7 +5,7 @@ namespace Flowly.MessageInfrastructure.Registration;
 internal sealed class MessageBusClientRegistry : IMessageBusClientRegistry
 {
     private readonly Dictionary<string, (ITransportClient Client, RegisteredTransport Transport)> _entries
-        = new(StringComparer.OrdinalIgnoreCase);
+        = new(ProviderNames.Comparer);
 
     public string PrimaryProviderName => _entries.Values
                                              .FirstOrDefault(e => e.Transport.IsPrimary).Transport?.Name
@@ -16,8 +16,8 @@ internal sealed class MessageBusClientRegistry : IMessageBusClientRegistry
 
     public void Register(string providerName, ITransportClient client, bool? createTopologyOverride)
     {
-        if (_entries.ContainsKey(providerName))
-            throw new InvalidOperationException($"A transport provider named '{providerName}' is already registered.");
+        if (_entries.TryGetValue(providerName, out var existing))
+            throw new InvalidOperationException(DescribeDuplicate(providerName, existing.Transport.Name));
 
         var isPrimary = client is IMessageBusClient && !_entries.Values.Any(e => e.Transport.IsPrimary);
         _entries[providerName] = (client, new RegisteredTransport(providerName, isPrimary, createTopologyOverride));
@@ -47,6 +47,12 @@ internal sealed class MessageBusClientRegistry : IMessageBusClientRegistry
     {
         return _entries.Values.Select(e => e.Transport).ToList();
     }
+
+    private static string DescribeDuplicate(string providerName, string registeredName)
+        => registeredName == providerName
+            ? $"A transport provider named '{providerName}' is already registered."
+            : $"A transport provider named '{providerName}' cannot be registered because provider '{registeredName}' is already registered. " +
+              "Provider names are case-insensitive, so names that differ only in case identify the same provider. Give each provider a distinct name.";
 
     private string DescribeMissingPrimary()
         => _entries.Count == 0

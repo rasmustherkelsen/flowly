@@ -37,4 +37,18 @@ public class JobIsAliveMessageHandlerTests
             Assert.Empty(jobAliveStatusRepository.CreatedStatuses);
         }
     }
+
+    public class Configure
+    {
+        [Fact]
+        public void SetsMaxConcurrentCallsToProcessorCount()
+        {
+            var jobIsAliveMessageHandler = new JobIsAliveMessageHandler(new FakeJobAliveStatusRepository());
+            var options = new HandlerQueueOptions();
+
+            jobIsAliveMessageHandler.Configure(options);
+
+            Assert.Equal(Environment.ProcessorCount, options.MaxConcurrentCalls);
+        }
+    }
 }

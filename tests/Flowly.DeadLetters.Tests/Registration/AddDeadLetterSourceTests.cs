@@ -118,6 +118,25 @@ public class AddDeadLetterSourceTests
             Assert.Equal(1, count);
         }
 
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public void WithProviderAffinity_RegistersIngestionSettingsWithTheProviderNameAsRegistered(string registeredProviderName)
+        {
+            var services = new ServiceCollection();
+            var registry = new MessageBusClientRegistry();
+            registry.Register("primary", new FakeMessageBusClient(), null);
+            registry.Register(registeredProviderName, new FakeMessageBusClient(), null);
+            services.AddSingleton<IMessageBusClientRegistry>(registry);
+            var flowlyBuilder = new StubFlowlyBuilder(services);
+            flowlyBuilder.AddDeadLetterTracking(_ => { });
+
+            flowlyBuilder.AddDeadLetterSource<SecondaryMessage>();
+
+            var settings = flowlyBuilder.Services.Select(s => s.ImplementationInstance).OfType<DeadLetterIngestionSettings>().Single();
+            Assert.Equal(registeredProviderName, settings.ProviderName);
+        }
+
         [Fact]
         public void TwoDistinctMessages_BothRegistered()
         {
@@ -168,6 +187,9 @@ public class AddDeadLetterSourceTests
     }
 
     private record OrderMessage;
+
+    [ProviderAffinity("Secondary")]
+    private record SecondaryMessage;
     private record PaymentMessage;
 
     [QueueName("custom-queue")]

@@ -21,8 +21,8 @@ public static class JobStateTrackerRegistrationExtension
     ///     called before registering a database-specific provider (e.g. <c>AddSqlServerJobStateTracking</c> or
     ///     <c>AddPostgresJobStateTracking</c>), which supplies the EF Core context and repository implementations
     ///     required by the tracking infrastructure. Calling this method also registers the recurring job scheduler
-    ///     background service and the job maintenance service that cleans up completed and failed jobs according to
-    ///     <see cref="JobStateTrackingOptions" />.
+    ///     background service and the job maintenance service, which fails jobs that have shown no sign of life for 30
+    ///     minutes and cleans up completed and failed jobs according to <see cref="JobStateTrackingOptions" />.
     /// </summary>
     /// <param name="flowlyBuilder">The Flowly builder to register job state tracking with.</param>
     /// <returns>The same <see cref="IFlowlyBuilder" /> instance for further configuration.</returns>

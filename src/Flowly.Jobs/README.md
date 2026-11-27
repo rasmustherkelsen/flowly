@@ -54,6 +54,14 @@ public class ReportController(IJobMessageSender jobSender)
 }
 ```
 
+## Job states
+
+A job is `Created` when it is queued, `Started` when a handler picks it up (each retry starts it again with the next `RetryAttempt`), and ends `Completed` or `Failed`. The tracking service records these states from internal messages that can arrive in any order, for example when a job fails within milliseconds. Every start, completion and failure carries its attempt number, and the tracker keeps the state of the latest attempt: a late start of an attempt whose end is recorded does not reopen the job, an end of an earlier attempt is ignored, and when a redelivered attempt both fails and completes, `Completed` wins. Job services of older Flowly versions send no attempt with completions and failures; their updates are applied in the order they arrive. Upgrading adds a database migration, and job and tracking services can be upgraded in any order; state messages queued before the upgrade and jobs recorded before it are applied in arrival order, as before.
+
+## Hung jobs
+
+Flowly sends an alive signal every 30 seconds while a job handler runs. A `Started` job with no sign of life for 30 minutes (neither a start nor an alive signal) is marked `Failed` with the fault reason `Hung job`; Flowly does not fail a job for its run time while its alive signals arrive. The broker's limit for an unacknowledged delivery still applies: when a job exceeds the RabbitMQ `consumer_timeout` (30 minutes by default, depending on the broker version and configuration), the delivery is cancelled and its alive signal ends, its completion is not recorded even when the handler finishes, and that process stops consuming the queue, so the job is shown as `Failed` (`Hung job`) until the message is delivered again to another instance or to this one after a restart; on Azure Service Bus the lock is renewed for at most 6 hours, after which the message can be delivered again. A job waiting for a delayed `[RetryPolicy]` retry is reported alive until the time the retry is scheduled for, so the delay may exceed 30 minutes. A job that was marked as hung but starts again or completes after all is corrected, unless `DeleteFailedJobsAfter` has already removed it. Keep the clocks of the job and tracking services synchronized.
+
 ## Recurring Jobs
 
 ```csharp
@@ -70,6 +78,8 @@ builder.AddRecurringJob<NightlyReportJob>();
 ```
 
 The scheduler polls every 5 seconds and guarantees single execution across replicas using session-based queues.
+
+A database or broker that becomes unavailable while the host runs does not stop it: the scheduler and the job maintenance service log the failure and try again on their next run. Runs that became due during a database outage are submitted once at the first check after it. A failed submission is tried again after one minute and a run can be executed twice around an outage, so make recurring jobs idempotent. Job state changes received while the database is unavailable are dead-lettered, not retried.
 
 ## Documentation
 

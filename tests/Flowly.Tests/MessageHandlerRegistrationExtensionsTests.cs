@@ -127,6 +127,20 @@ public class MessageHandlerRegistrationExtensionsTests
             Assert.Equal(5, settings.RetryDelaySeconds);
         }
 
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public void WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var (flowlyBuilder, manifest) = CreateBuilder(registeredProviderName);
+
+            flowlyBuilder.AddMessageHandler<SecondaryMessage, SecondaryMessageHandler>();
+
+            var settings = flowlyBuilder.Services.Select(s => s.ImplementationInstance).OfType<IHandlerSettings<SecondaryMessage>>().Single();
+            Assert.Equal(registeredProviderName, settings.ProviderName);
+            Assert.Equal("secondary", Assert.Single(manifest.Queues).QueueName);
+        }
+
         [Fact]
         public void AfterMessageRecorderForTheSameType_ThrowsNamingBothRegistrationsAndTheProvider()
         {
@@ -211,6 +225,20 @@ public class MessageHandlerRegistrationExtensionsTests
 
             Assert.Single(manifest.Queues);
             Assert.Equal("order-placed", manifest.Queues[0].QueueName);
+        }
+
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public void WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var (flowlyBuilder, manifest) = CreateBuilder(registeredProviderName);
+
+            flowlyBuilder.AddBatchMessageHandler<SecondaryMessage, SecondaryBatchHandler>();
+
+            var settings = flowlyBuilder.Services.Select(s => s.ImplementationInstance).OfType<IHandlerSettings<SecondaryMessage>>().Single();
+            Assert.Equal(registeredProviderName, settings.ProviderName);
+            Assert.Equal("secondary", Assert.Single(manifest.Queues).QueueName);
         }
 
         [Fact]
@@ -306,6 +334,19 @@ public class MessageHandlerRegistrationExtensionsTests
         {
             return Task.CompletedTask;
         }
+    }
+
+    [ProviderAffinity("Secondary")]
+    private record SecondaryMessage;
+
+    private class SecondaryMessageHandler : MessageHandler<SecondaryMessage>
+    {
+        public override Task Handle(IMessageContext<SecondaryMessage> messageContext) => Task.CompletedTask;
+    }
+
+    private class SecondaryBatchHandler : BatchMessageHandler<SecondaryMessage>
+    {
+        public override Task Handle(IBatchMessageContext<SecondaryMessage> messageContext) => Task.CompletedTask;
     }
 
     private class OrderPlacedBatchHandler : BatchMessageHandler<OrderPlaced>

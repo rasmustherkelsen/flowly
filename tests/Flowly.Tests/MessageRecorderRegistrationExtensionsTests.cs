@@ -111,6 +111,19 @@ public class MessageRecorderRegistrationExtensionsTests
             Assert.Equal(1, sendStepRunner.Runs);
         }
 
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public void WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var flowlyBuilder = CreateBuilder(registeredProviderName);
+
+            flowlyBuilder.AddMessageRecorder<SecondaryReading>();
+
+            var manifest = flowlyBuilder.Services.Select(s => s.ImplementationInstance).OfType<ProviderQueueManifest>().Single();
+            Assert.Contains(manifest.Queues, q => q.QueueName == "secondary-reading");
+        }
+
         [Fact]
         public void AfterCallSubmitterForTheSameType_ThrowsNamingBothRegistrationsAndTheProvider()
         {
@@ -373,6 +386,9 @@ public class MessageRecorderRegistrationExtensionsTests
     }
 
     private record TelemetryReading;
+
+    [ProviderAffinity("Secondary")]
+    private record SecondaryReading;
 
     [StreamRetention(maxAgeSeconds: 3600, maxLengthBytes: 9_000_000)]
     private record RetainedReading;

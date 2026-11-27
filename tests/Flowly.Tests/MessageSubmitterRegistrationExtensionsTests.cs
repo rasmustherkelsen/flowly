@@ -135,6 +135,22 @@ public class MessageSubmitterRegistrationExtensionsTests
             Assert.Null(primaryClient.CreatedSenderForQueue);
         }
 
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public async Task WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var primaryClient = new FakeMessageBusClient(new FakeMessageBusSender());
+            var secondaryClient = new FakeMessageBusClient(new FakeMessageBusSender());
+            var flowlyBuilder = CreateBuilder("primary", registeredProviderName, primaryClient, secondaryClient);
+
+            flowlyBuilder.AddMessageSubmitter<CapitalizedAffinityMessage>();
+
+            await ResolveSubmitter<CapitalizedAffinityMessage>(flowlyBuilder).Submit(new CapitalizedAffinityMessage());
+            Assert.Equal("capitalized-affinity", secondaryClient.CreatedSenderForQueue);
+            Assert.Null(primaryClient.CreatedSenderForQueue);
+        }
+
         [Fact]
         public void AfterMessageStreamHandlerForTheSameType_ThrowsNamingBothRegistrationsAndTheProvider()
         {
@@ -201,4 +217,7 @@ public class MessageSubmitterRegistrationExtensionsTests
 
         public override Task Handle(IMessageStreamContext<OrderPlaced> messageContext) => Task.CompletedTask;
     }
+
+    [ProviderAffinity("Secondary")]
+    private record CapitalizedAffinityMessage;
 }

@@ -33,7 +33,8 @@ public static class ProviderNameResolver
     /// <summary>
     ///     Returns the provider name that hosts the capability <typeparamref name="TClient" /> for
     ///     <paramref name="messageType" />. If the type carries <see cref="ProviderAffinityAttribute" />, that provider is
-    ///     returned after verifying it is registered and supports the capability. Otherwise the first registered provider
+    ///     returned after verifying it is registered and supports the capability; the attribute's name is matched
+    ///     case-insensitively and the name is returned as it was registered. Otherwise the first registered provider
     ///     whose client implements <typeparamref name="TClient" /> is returned, so a stream contract can route to a
     ///     stream-capable provider registered after a queue-only provider, and a queue message can skip a stream-only
     ///     provider registered first. Used at registration time so that an unsatisfiable registration fails at startup with a
@@ -94,8 +95,11 @@ public static class ProviderNameResolver
                 $"but provider '{affinity.ProviderName}' does not support {TransportClientCapability.Describe<TClient>()}. " +
                 $"The client must implement {typeof(TClient).Name}. {DescribeProviders(registry)}");
 
-        return affinity.ProviderName;
+        return RegisteredName(registry, affinity.ProviderName);
     }
+
+    private static string RegisteredName(IMessageBusClientRegistry registry, string providerName)
+        => registry.GetAll().First(transport => ProviderNames.AreEqual(transport.Name, providerName)).Name;
 
     private static string DescribeProviders(IMessageBusClientRegistry registry)
         => registry.GetAll().Count == 0

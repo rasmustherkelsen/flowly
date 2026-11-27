@@ -17,7 +17,7 @@ namespace Flowly.Jobs.SqlServer.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.5")
+                .HasAnnotation("ProductVersion", "10.0.11")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -45,6 +45,10 @@ namespace Flowly.Jobs.SqlServer.Migrations
                     b.Property<DateTimeOffset?>("Completed")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<string>("CorrelationId")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
                     b.Property<DateTimeOffset>("Created")
                         .HasColumnType("datetimeoffset");
 
@@ -61,6 +65,9 @@ namespace Flowly.Jobs.SqlServer.Migrations
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
+
+                    b.Property<int?>("EndedAttempt")
+                        .HasColumnType("int");
 
                     b.Property<string>("FaultReason")
                         .HasMaxLength(1024)
@@ -80,12 +87,23 @@ namespace Flowly.Jobs.SqlServer.Migrations
                     b.Property<int>("RetryAttempt")
                         .HasColumnType("int");
 
+                    b.Property<DateTimeOffset?>("StartBefore")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<DateTimeOffset?>("Started")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<string>("SubmittedBy")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
                     b.HasKey("JobIdentifier");
 
+                    b.HasIndex("CorrelationId");
+
                     b.HasIndex("JobTypeId");
+
+                    b.HasIndex("SubmittedBy", "Created");
 
                     b.ToTable("Jobs");
                 });
