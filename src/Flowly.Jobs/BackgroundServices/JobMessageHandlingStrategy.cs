@@ -53,7 +53,7 @@ internal class JobMessageHandlingStrategy<TMessage>(
         await aliveSignalCts.CancelAsync();
         await aliveSignalTask;
 
-        await messageSender.Send(new FlowlysysUpdateJobStateMessage(jobId, JobState.Completed, DateTime.UtcNow), cancellationToken);
+        await messageSender.Send(new FlowlysysUpdateJobStateMessage(jobId, JobState.Completed, DateTime.UtcNow, EndedAttempt: receivedMessage.Properties.RetryCount), cancellationToken);
     }
 
     public async Task OnRetryScheduled(IReceivedMessage<TMessage> receivedMessage, DateTimeOffset scheduledTime, IServiceProvider serviceProvider, CancellationToken cancellationToken)
@@ -65,7 +65,7 @@ internal class JobMessageHandlingStrategy<TMessage>(
         var reason = exception is JobException je2 ? je2.InnerException?.Message ?? je2.Message : exception.Message;
 
         var messageSender = serviceProvider.GetRequiredService<IMessageSender>();
-        await messageSender.Send(new FlowlysysJobFailedMessage(jobId, reason, DateTime.UtcNow), cancellationToken);
+        await messageSender.Send(new FlowlysysJobFailedMessage(jobId, reason, DateTime.UtcNow, receivedMessage.Properties.RetryCount), cancellationToken);
         await receivedMessage.Complete(cancellationToken);
     }
 

@@ -725,7 +725,7 @@ The single process handles regular messages, runs job handlers, and writes job s
 
 **Automatic migrations** — `enableMigrations: true` (the default) runs EF Core migrations on startup. No manual migration commands are needed in development.
 
-**Job state lifecycle** — `Created → Started → Completed / Failed`. Each transition is published as an internal Flowly message, consumed by `JobTracker`, and persisted.
+**Job state lifecycle** — `Created → Started → Completed / Failed`. Each transition is published as an internal Flowly message, consumed by `JobTracker`, and persisted. The messages can arrive in any order; `JobTracker` applies them by attempt number, so a job that fails or completes within milliseconds still ends in its true state. See [Job lifecycle](../README.md#job-lifecycle).
 
 **Hung jobs** — while the handler runs, an alive signal is sent every 30 seconds. `JobTracker` marks a `Started` job `Failed` (fault reason `Hung job`) when it has shown no sign of life for 30 minutes, not because it runs for a long time. The broker's own limit for a long delivery still applies. See [Job lifecycle](../README.md#job-lifecycle).
 
