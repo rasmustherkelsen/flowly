@@ -97,6 +97,9 @@ namespace Flowly.Jobs.Postgres.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<DateTimeOffset?>("Triggered")
+                        .HasColumnType("timestamp with time zone");
+
                     b.HasKey("JobIdentifier");
 
                     b.HasIndex("CorrelationId");

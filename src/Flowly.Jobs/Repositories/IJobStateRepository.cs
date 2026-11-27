@@ -20,6 +20,8 @@ internal interface IJobStateRepository
 
     Task<IReadOnlyCollection<RecurringJob>> GetRecurringJobs();
 
+    Task<bool> TryRecordTrigger(RecurringJob recurringJob, DateTimeOffset triggered);
+
     Task<IReadOnlyCollection<JobInfo>> Query(JobQuery query);
 
     Task FailHungJobs(TimeSpan threshold);
