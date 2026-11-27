@@ -11,7 +11,8 @@ internal class RecurringJob
         string cronExpression,
         DateTimeOffset created,
         DateTimeOffset? started,
-        DateTimeOffset? completed)
+        DateTimeOffset? completed,
+        DateTimeOffset? triggered = null)
     {
         JobId = jobId;
         JobTypeName = jobTypeName;
@@ -20,7 +21,10 @@ internal class RecurringJob
         Created = created;
         Started = started;
         Completed = completed;
+        Triggered = triggered;
     }
+
+    public static readonly TimeSpan TriggerExpiry = TimeSpan.FromMinutes(5);
 
     public Guid JobId { get; }
 
@@ -35,6 +39,11 @@ internal class RecurringJob
     public DateTimeOffset? Started { get; }
 
     public DateTimeOffset? Completed { get; }
+
+    public DateTimeOffset? Triggered { get; }
+
+    public bool IsTriggerPending(DateTimeOffset now)
+        => Triggered is { } triggered && now - triggered < TriggerExpiry;
 
     public bool IsDue()
     {

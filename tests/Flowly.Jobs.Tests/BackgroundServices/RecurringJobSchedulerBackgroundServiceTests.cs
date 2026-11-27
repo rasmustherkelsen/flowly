@@ -234,7 +234,101 @@ public class RecurringJobSchedulerBackgroundServiceTests
         }
 
         [Fact]
-        public async Task WhenASubmissionFails_DoesNotRepeatItOnEveryCheck()
+        public async Task WhenTheStartIsNotRecorded_DoesNotSubmitTheRunAgainOnEveryCheck()
+        {
+            using var cts = new CancellationTokenSource();
+            const int readsInOneMinute = 60 / 5;
+            var reads = 0;
+            var repository = new FakeJobStateRepository { RecurringJobsToReturn = [MakeDueJob()] };
+            repository.OnGetRecurringJobsCalled = () =>
+            {
+                if (++reads == readsInOneMinute) cts.Cancel();
+            };
+            var invoker = new CapturingRecurringJobInvoker();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BuildScheduler(repository, invoker).ExecuteAsync(cts.Token));
+
+            Assert.Single(invoker.SubmittedJobs);
+        }
+
+        [Fact]
+        public async Task WhenTheStartIsNotRecordedBeforeTheTriggerExpires_SubmitsTheRunAgain()
+        {
+            using var cts = new CancellationTokenSource();
+            var readsUntilTheTriggerExpires = (int)(RecurringJob.TriggerExpiry / TimeSpan.FromSeconds(5)) + 2;
+            var reads = 0;
+            var repository = new FakeJobStateRepository { RecurringJobsToReturn = [MakeDueJob()] };
+            repository.OnGetRecurringJobsCalled = () =>
+            {
+                if (++reads == readsUntilTheTriggerExpires) cts.Cancel();
+            };
+            var invoker = new CapturingRecurringJobInvoker();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BuildScheduler(repository, invoker).ExecuteAsync(cts.Token));
+
+            Assert.Equal(2, invoker.SubmittedJobs.Count);
+        }
+
+        [Fact]
+        public async Task WhenAnotherHostRecordsTheTriggerFirst_DoesNotSubmitTheRun()
+        {
+            using var cts = new CancellationTokenSource();
+            var dueJob = MakeDueJob();
+            var repository = new FakeJobStateRepository { RecurringJobsToReturn = [dueJob] };
+            repository.OnGetRecurringJobsCalled = () => cts.Cancel();
+            repository.OnTryRecordTriggerCalled = () => repository.RecurringJobsToReturn = [WithTrigger(dueJob, DateTimeOffset.UtcNow)];
+            var invoker = new CapturingRecurringJobInvoker();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BuildScheduler(repository, invoker).ExecuteAsync(cts.Token));
+
+            Assert.Empty(invoker.SubmittedJobs);
+        }
+
+        [Fact]
+        public async Task WhenTwoSchedulersShareTheJobs_SubmitsEachRunOnce()
+        {
+            using var cts = new CancellationTokenSource();
+            const int readsInOneMinute = 60 / 5;
+            var reads = 0;
+            var repository = new FakeJobStateRepository { RecurringJobsToReturn = [MakeDueJob()] };
+            repository.OnGetRecurringJobsCalled = () =>
+            {
+                if (++reads == 2 * readsInOneMinute) cts.Cancel();
+            };
+            var invoker = new CapturingRecurringJobInvoker();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.WhenAll(
+                BuildScheduler(repository, invoker).ExecuteAsync(cts.Token),
+                BuildScheduler(repository, invoker).ExecuteAsync(cts.Token)));
+
+            Assert.Single(invoker.SubmittedJobs);
+        }
+
+        [Fact]
+        public async Task WhenRecordingTheTriggerFails_DoesNotSubmitAndTriesAgainAtTheNextCheck()
+        {
+            using var cts = new CancellationTokenSource();
+            var reads = 0;
+            var repository = new FakeJobStateRepository { RecurringJobsToReturn = [MakeDueJob()] };
+            var recordings = 0;
+            repository.OnTryRecordTriggerCalled = () =>
+            {
+                if (++recordings == 1) throw new InvalidOperationException("no database");
+            };
+            repository.OnGetRecurringJobsCalled = () =>
+            {
+                if (++reads == 3) cts.Cancel();
+            };
+            var invoker = new CapturingRecurringJobInvoker();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BuildScheduler(repository, invoker).ExecuteAsync(cts.Token));
+
+            Assert.Equal(2, recordings);
+            Assert.Single(invoker.SubmittedJobs);
+        }
+
+        [Fact]
+        public async Task WhenASubmissionFails_DoesNotRepeatItBeforeTheTriggerExpires()
         {
             using var cts = new CancellationTokenSource();
             const int readsInTwoMinutes = 2 * 60 / 5;
@@ -248,7 +342,7 @@ public class RecurringJobSchedulerBackgroundServiceTests
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BuildScheduler(repository, invoker).ExecuteAsync(cts.Token));
 
-            Assert.Equal(2, invoker.SubmittedJobs.Count);
+            Assert.Single(invoker.SubmittedJobs);
         }
 
         [Fact]
@@ -319,17 +413,16 @@ public class RecurringJobSchedulerBackgroundServiceTests
         }
 
         [Fact]
-        public async Task WhenTheDatabaseFailsAfterASubmission_SubmitsTheJobAgainWhenItsStartIsStillNotRecordedAMinuteAfterTheRecovery()
+        public async Task WhenTheDatabaseFailsAfterASubmission_SubmitsTheJobAgainWhenItsStartIsStillNotRecordedAfterTheTriggerExpires()
         {
             using var cts = new CancellationTokenSource();
-            const int firstReadAfterTheOutage = 3;
-            const int readsPerMinute = 60 / 5;
+            var readsUntilTheTriggerExpires = (int)(RecurringJob.TriggerExpiry / TimeSpan.FromSeconds(5)) + 3;
             var reads = 0;
             var repository = new FakeJobStateRepository { RecurringJobsToReturn = [MakeDueJob()] };
             repository.OnGetRecurringJobsCalled = () =>
             {
                 if (++reads == 2) throw new InvalidOperationException("no database");
-                if (reads == firstReadAfterTheOutage + readsPerMinute) cts.Cancel();
+                if (reads == readsUntilTheTriggerExpires) cts.Cancel();
             };
             var invoker = new CapturingRecurringJobInvoker();
 
@@ -349,6 +442,9 @@ public class RecurringJobSchedulerBackgroundServiceTests
 
     private static RecurringJob WithTimes(RecurringJob recurringJob, DateTimeOffset started, DateTimeOffset? completed) =>
         new(recurringJob.JobId, recurringJob.JobTypeName, recurringJob.Description, recurringJob.CronExpression, recurringJob.Created, started, completed);
+
+    private static RecurringJob WithTrigger(RecurringJob recurringJob, DateTimeOffset triggered) =>
+        new(recurringJob.JobId, recurringJob.JobTypeName, recurringJob.Description, recurringJob.CronExpression, recurringJob.Created, recurringJob.Started, recurringJob.Completed, triggered);
 
     private static TestableScheduler BuildScheduler(
         FakeJobStateRepository repository,

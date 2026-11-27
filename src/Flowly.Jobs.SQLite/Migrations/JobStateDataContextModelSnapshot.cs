@@ -92,6 +92,9 @@ namespace Flowly.Jobs.SQLite.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("TEXT");
 
+                    b.Property<long?>("Triggered")
+                        .HasColumnType("INTEGER");
+
                     b.HasKey("JobIdentifier");
 
                     b.HasIndex("CorrelationId");

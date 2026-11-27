@@ -50,6 +50,7 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
                     .SetProperty(p => p.CronExpression, _ => cronExpression)
                     .SetProperty(p => p.Completed, _ => null)
                     .SetProperty(p => p.Started, _ => null)
+                    .SetProperty(p => p.Triggered, _ => null)
                     .SetProperty(p => p.CurrentState, _ => JobState.Created));
 
             return;
@@ -152,8 +153,23 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
         return await context.Jobs
             .AsNoTracking()
             .Where(x => x.IsRecurringJob == true)
-            .Select(j => new RecurringJob(j.JobIdentifier, j.JobType!.Name, j.Description, j.CronExpression!, j.Created, j.Started, j.Completed))
+            .Select(j => new RecurringJob(j.JobIdentifier, j.JobType!.Name, j.Description, j.CronExpression!, j.Created, j.Started, j.Completed, j.Triggered))
             .ToListAsync();
+    }
+
+    public async Task<bool> TryRecordTrigger(RecurringJob recurringJob, DateTimeOffset triggered)
+    {
+        await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
+
+        var recorded = await context.Jobs
+            .Where(x => x.JobIdentifier == recurringJob.JobId &&
+                        x.IsRecurringJob &&
+                        x.Started == recurringJob.Started &&
+                        x.Completed == recurringJob.Completed &&
+                        x.Triggered == recurringJob.Triggered)
+            .ExecuteUpdateAsync(x => x.SetProperty(p => p.Triggered, _ => triggered));
+
+        return recorded == 1;
     }
 
     public async Task FailHungJobs(TimeSpan threshold)
@@ -187,6 +203,7 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
             .ExecuteUpdateAsync(x => x
                 .SetProperty(p => p.CurrentState, _ => JobState.Started)
                 .SetProperty(p => p.Started, _ => started)
+                .SetProperty(p => p.Triggered, _ => null)
                 .SetProperty(p => p.Completed, _ => null)
                 .SetProperty(p => p.FaultReason, p => p.FaultReason == HungJobFaultReason || p.EndedAttempt != null ? null : p.FaultReason)
                 .SetProperty(p => p.RetryAttempt, _ => retryAttempt));

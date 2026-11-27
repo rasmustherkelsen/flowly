@@ -97,6 +97,9 @@ namespace Flowly.Jobs.SqlServer.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("nvarchar(256)");
 
+                    b.Property<DateTimeOffset?>("Triggered")
+                        .HasColumnType("datetimeoffset");
+
                     b.HasKey("JobIdentifier");
 
                     b.HasIndex("CorrelationId");
