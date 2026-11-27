@@ -173,15 +173,31 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
     private async Task<bool> ResumeUntilConsuming(RabbitMqChannelRecoverySettings recoverySettings)
     {
+        var connectionClosedLogged = false;
+
         while (!_stopped.IsCancellationRequested)
         {
             try
             {
-                return await Resume(recoverySettings);
+                var outcome = await Resume(recoverySettings);
+
+                if (outcome != ResumeOutcome.ConnectionClosed) return outcome == ResumeOutcome.Resumed;
+
+                if (!connectionClosedLogged)
+                {
+                    recoverySettings.Logger().LogWarning(
+                        "The connection consuming queue {QueueName} is closed; resuming consumption on a new channel is retried every {RetryDelay} until the connection is open again",
+                        queueName,
+                        recoverySettings.RetryDelay);
+
+                    connectionClosedLogged = true;
+                }
             }
             catch (Exception exception)
             {
                 if (_stopped.IsCancellationRequested) return false;
+
+                connectionClosedLogged = false;
 
                 recoverySettings.Logger().LogWarning(
                     exception,
@@ -203,21 +219,17 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         return false;
     }
 
-    private async Task<bool> Resume(RabbitMqChannelRecoverySettings recoverySettings)
+    private async Task<ResumeOutcome> Resume(RabbitMqChannelRecoverySettings recoverySettings)
     {
         await _gate.WaitAsync();
 
         try
         {
-            if (_stopped.IsCancellationRequested) return false;
+            if (_stopped.IsCancellationRequested) return ResumeOutcome.Stopped;
 
             var next = await recoverySettings.ReopenChannel(_stopped.Token);
 
-            if (next is null)
-            {
-                recoverySettings.Logger().LogInformation("The connection consuming queue {QueueName} is closed; the client's automatic recovery restores the consumer", queueName);
-                return false;
-            }
+            if (next is null) return ResumeOutcome.ConnectionClosed;
 
             var consumerTag = await StartConsumingOn(next);
             var previous = Channel;
@@ -229,7 +241,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
             recoverySettings.Logger().LogInformation("Consumption of queue {QueueName} resumed on a new channel", queueName);
 
-            return true;
+            return ResumeOutcome.Resumed;
         }
         finally
         {
@@ -276,5 +288,12 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         {
             /* ignore errors during disposal */
         }
+    }
+
+    private enum ResumeOutcome
+    {
+        Resumed,
+        ConnectionClosed,
+        Stopped
     }
 }
