@@ -8,6 +8,8 @@ namespace Flowly.Jobs.Repositories;
 
 internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStateDataContextFactory) : IJobStateRepository
 {
+    internal const string HungJobFaultReason = "Hung job";
+
     private static readonly ConcurrentDictionary<string, long> JobTypeCache = new();
 
     private static readonly SemaphoreSlim ReadSemaphore = new(1, 1);
@@ -76,6 +78,9 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
         switch (flowlysysUpdateJobStateMessage.JobState)
         {
             case JobState.Started:
+                if (IsMarkedAsHung(job))
+                    job.FaultReason = null;
+
                 job.Started = flowlysysUpdateJobStateMessage.TimeStamp;
                 job.Completed = null;
                 job.RetryAttempt = flowlysysUpdateJobStateMessage.RetryAttempt;
@@ -181,9 +186,11 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
                         context.JobAliveStatuses.Any(y => y.JobIdentifier == x.JobIdentifier && y.LastAliveTimestamp >= cutoffTime) == false)
             .ExecuteUpdateAsync(x => x
                 .SetProperty(p => p.Completed, _ => now)
-                .SetProperty(p => p.FaultReason, _ => "Hung job")
+                .SetProperty(p => p.FaultReason, _ => HungJobFaultReason)
                 .SetProperty(p => p.CurrentState, _ => JobState.Failed));
     }
+
+    private static bool IsMarkedAsHung(Job job) => job.FaultReason == HungJobFaultReason;
 
     private async Task<Job> ResilientGetJob(JobStateDataContext context, JobId jobId)
     {
