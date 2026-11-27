@@ -350,7 +350,7 @@ sender
 
 **RPC call handlers require `InstanceName`:**
 
-When a sender project uses `AddCallSubmitter<TMessage>()`, it creates a reply queue named `{callQueue}.reply.{InstanceName}`. Declare `InstanceName` once by overriding it on the sender's `FlowlyConfiguration`:
+When a sender project uses `AddCallSubmitter<TMessage>()`, it uses a reply queue per call queue, named `{callQueue}-reply-{InstanceName}` with the default kebab-case naming (e.g. `call-reply-sender` for `CallMessage` and the instance name `sender`). Declare `InstanceName` once by overriding it on the sender's `FlowlyConfiguration`:
 
 ```csharp
 // Sender's FlowlyConfiguration.cs
@@ -362,7 +362,7 @@ internal class FlowlyConfiguration : Configuration
 }
 ```
 
-Then call `azureServiceBus.AddFlowly(sender)` in the AppHost to register the reply queue.
+Then call `azureServiceBus.AddFlowly(sender)` in the AppHost to register the reply queues.
 
 ---
 

@@ -431,7 +431,7 @@ Set `InstanceName` in options and register a call submitter:
 ```csharp
 builder.AddFlowly<FlowlyConfiguration>(options =>
 {
-    options.InstanceName = "my-service";  // required — used for the reply queue name
+    options.InstanceName = "my-service";  // required — used for the reply queue names
 });
 
 // In FlowlyConfiguration.Configure:
@@ -457,7 +457,7 @@ public class MyService(IMessageCaller caller, ILogger<MyService> logger)
 
 ### Infrastructure
 
-Each sender gets a dedicated reply queue named `{callQueue}.reply.{instanceName}` (e.g. `call-message.reply.my-service`). Flowly creates this queue at startup, routes responses to it via `CorrelationId`, and resolves the waiting `Call` task. The sender also declares the call queue itself at its own startup, so on RabbitMQ a call made before the `CallHandler` process has ever started is queued for delivery rather than silently dropped — the queue exists regardless of which process starts first.
+Each sender gets a dedicated reply queue per call queue it submits to (on each provider), also when several call messages share a return type; only call messages with the same `[QueueName]` on one provider share a reply queue. The name comes from the [topology name resolver](#topology-name-resolution): `{callQueue}-reply-{instanceName}` with the default kebab-case resolver (e.g. `call-reply-my-service` for `CallMessage` and the instance name `my-service`), `call.reply.my.service` with `DotCaseTopologyNameResolver`. The instance name is lowercased and characters other than letters, digits and the separator are replaced by the separator. Flowly creates these queues at startup, routes responses to them via `CorrelationId`, and resolves the waiting `Call` task. The sender also declares the call queue itself at its own startup, so on RabbitMQ a call made before the `CallHandler` process has ever started is queued for delivery rather than silently dropped — the queue exists regardless of which process starts first.
 
 > **Note:** Attributes on the return message type (`[QueueName]`, `[RetryPolicy]`, `[ProviderAffinity]`, etc.) are **silently ignored** on the reply path. The response is delivered via the infrastructure reply queue and these attributes only apply if `ReturnMessage` is also independently registered as a normal handler or submitter elsewhere.
 
@@ -1495,12 +1495,12 @@ backendFinanceProcessor
 
 `IFlowlyAspireTopologyBuilder` supports `.AddQueue(name)` and `.AddEventSubscription<TEvent>(subscriptionName)`. The topic name for `AddEventSubscription` is derived from the event type the same way as at runtime.
 
-**RPC call handlers:** When a sender uses `AddCallSubmitter<TMessage>()` it owns a reply queue named `{callQueue}.reply.{InstanceName}`. The emulator must have this queue pre-created, so call `AddFlowly` for the sender project as well and pass the `instanceName` that matches `FlowlyOptions.InstanceName` in the sender's `Program.cs`:
+**RPC call handlers:** When a sender uses `AddCallSubmitter<TMessage>()` it owns a reply queue per call queue, named `{callQueue}-reply-{InstanceName}` with the default kebab-case resolver. The emulator must have these queues pre-created, so call `AddFlowly` for the sender project as well and pass the `instanceName` that matches `FlowlyOptions.InstanceName` in the sender's `Program.cs`:
 
 ```csharp
 // AppHost Program.cs
 azureServiceBus.AddFlowly(receiver);                         // registers the main queue
-azureServiceBus.AddFlowly(sender, instanceName: "sender");   // registers the reply queue
+azureServiceBus.AddFlowly(sender, instanceName: "sender");   // registers the reply queues
 ```
 
 Reference `Flowly.AzureServiceBus.Aspire` in the AppHost `.csproj` with `IsAspireProjectResource="false"`:

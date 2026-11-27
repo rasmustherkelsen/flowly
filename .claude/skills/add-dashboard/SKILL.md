@@ -108,7 +108,7 @@ Rules:
 - Use the same transport connection name and the same message types as the Receiver.
 - **Job/dead letter infrastructure must be registered here** — the Jobs and Dead Letters tabs are feature-detected from DI. Use `AddJobStateTrackingClient` / `AddDeadLetterTrackingClient` (not the full `AddXxxJobStateTracking` / `AddXxxDeadLetterTracking` methods) — the Dashboard only reads state and must not run ingestion, maintenance, scheduler, or metrics background services. If the client method is not called the tab will not appear.
 - **Azure Service Bus only:** set `CreateTopology = false` in `Program.cs` — the Receiver owns the topology and the ASB emulator does not support dynamic queue creation. For RabbitMQ, leave `CreateTopology` at its default (`true`); queue declaration is idempotent.
-- **Call submitters require `InstanceName`:** if you add `.AddCallSubmitter<T>()`, you **must** also set `FlowlyOptions.InstanceName` in `Program.cs` — Flowly uses it to create the reply queue for RPC responses. Without it the call will fail at startup. See Step 4a.
+- **Call submitters require `InstanceName`:** if you add `.AddCallSubmitter<T>()`, you **must** also set `FlowlyOptions.InstanceName` in `Program.cs` — Flowly uses it to create the reply queues for RPC responses. Without it the call will fail at startup. See Step 4a.
 
 ### Step 4a — Wire in Program.cs
 
@@ -285,7 +285,7 @@ builder.AddMessageSubmitter<MyMessage>();
 // builder.AddCallSubmitter<MyCallMessage>();     — if a CallHandler is registered (see InstanceName note)
 ```
 
-> **Call submitters require `InstanceName`:** if you add `.AddCallSubmitter<T>()`, you **must** set `FlowlyOptions.InstanceName` on the `AddFlowly<>()` call — Flowly uses it to create the reply queue for RPC responses. Without it the application will fail at startup:
+> **Call submitters require `InstanceName`:** if you add `.AddCallSubmitter<T>()`, you **must** set `FlowlyOptions.InstanceName` on the `AddFlowly<>()` call — Flowly uses it to create the reply queues for RPC responses. Without it the application will fail at startup:
 >
 > ```csharp
 > builder.AddFlowly<FlowlyConfiguration>(options => options.InstanceName = "my-app");

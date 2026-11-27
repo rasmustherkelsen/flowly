@@ -117,7 +117,7 @@ Optionally override the default 2-minute call timeout:
 builder.AddCallSubmitter<$0>(opts => opts.Timeout = TimeSpan.FromSeconds(30));
 ```
 
-**Important — `InstanceName` is required.** The sender must have a unique instance name; Flowly uses it to create a per-instance reply queue (`{queueName}.reply.{instanceName}`). Declare it once by overriding `InstanceName` on the sender's `FlowlyConfiguration`:
+**Important — `InstanceName` is required.** The sender must have a unique instance name; Flowly uses it to create a per-instance reply queue for each call queue the sender submits to: `{callQueue}-reply-{instanceName}` with the default kebab-case naming (e.g. `call-reply-sender` for `CallMessage` and the instance name `sender`), `call.reply.sender` when the project registers `DotCaseTopologyNameResolver`, as the RabbitMQ templates do. Call messages with different queues have separate reply queues even when they share a return type. Declare it once by overriding `InstanceName` on the sender's `FlowlyConfiguration`:
 
 ```csharp
 internal class FlowlyConfiguration : Configuration
@@ -166,7 +166,7 @@ For **each** Dashboard found:
 builder.AddCallSubmitter<$0>();
 ```
 
-3. It also needs `InstanceName` set, unique among **every** `FlowlyConfiguration` in the solution — including every other Dashboard, if there is more than one (`InstanceName` is one value per process, not per message type — each gets its own reply queue named `{queueName}.reply.{instanceName}`):
+3. It also needs `InstanceName` set, unique among **every** `FlowlyConfiguration` in the solution — including every other Dashboard, if there is more than one (`InstanceName` is one value per process, not per message type — each process gets its own reply queue per call queue, named `{callQueue}-reply-{instanceName}` with the default kebab-case naming):
 
 ```csharp
 public override string? InstanceName => "dashboard"; // must differ from the sender's and every other instance, including other Dashboards
@@ -178,7 +178,7 @@ If a Dashboard is embedded in a project whose `FlowlyConfiguration` already over
 
 ### Azure Service Bus — real service
 
-`CreateTopology = true` (the default) causes Flowly to create the call queue and reply queue at startup. No extra steps are needed beyond the normal registration above.
+`CreateTopology = true` (the default) causes Flowly to create the call queue and its reply queue at startup. No extra steps are needed beyond the normal registration above.
 
 ### Azure Service Bus — emulator (Docker Compose)
 
@@ -207,17 +207,17 @@ If the ASB emulator is already running, **ask the user** whether to restart the 
 
 ### Azure Service Bus — Aspire AppHost
 
-The reply queue (`{callQueue}.reply.{instanceName}`) must be pre-registered in the ASB emulator at AppHost startup. Call `AddFlowly` for the **sender** project too — the `InstanceName` property on the sender's `FlowlyConfiguration` is read automatically to derive the reply queue name:
+The reply queue of each call queue (`{callQueue}-reply-{instanceName}`) must be pre-registered in the ASB emulator at AppHost startup. Call `AddFlowly` for the **sender** project too — the `InstanceName` property on the sender's `FlowlyConfiguration` is read automatically to derive the reply queue names:
 
 ```csharp
 // AppHost Program.cs
 azureServiceBus.AddFlowly(receiver);  // registers the main queue
-azureServiceBus.AddFlowly(sender);    // registers the reply queue (InstanceName read from FlowlyConfiguration)
-azureServiceBus.AddFlowly(dashboard); // for each Dashboard project with a call submitter (Step 6) — registers its reply queue too
+azureServiceBus.AddFlowly(sender);    // registers the reply queues (InstanceName read from FlowlyConfiguration)
+azureServiceBus.AddFlowly(dashboard); // for each Dashboard project with a call submitter (Step 6) — registers its reply queues too
 // azureServiceBus.AddFlowly(otherDashboard); — repeat for every additional Dashboard project
 ```
 
-Without `InstanceName` overridden on the sender's `FlowlyConfiguration`, the design-time discovery cannot form the correct reply queue name and calls will fail at runtime.
+Without `InstanceName` overridden on the sender's `FlowlyConfiguration`, the design-time discovery cannot form the correct reply queue names and calls will fail at runtime.
 
 The sender's `Program.cs` must set `CreateTopology = false` (Aspire creates queues) and `InstanceName`:
 ```csharp
@@ -258,7 +258,7 @@ Fix any errors before reporting the task as complete.
 - [ ] (Dashboard exists) `AddCallSubmitter<$0>()` registered in each Dashboard's (or embedding project's) `FlowlyConfiguration`
 - [ ] (Dashboard exists) Each Dashboard has a unique `InstanceName` set (or reuses its existing one), distinct from the sender's and from every other Dashboard
 - [ ] (ASB Emulator + Docker Compose) Regenerated `sbconfig.json` with `flowly azure-service-bus emulator-config`, including every Dashboard project that now has a call submitter; asked the user before restarting Docker if the emulator was already running
-- [ ] (ASB + Aspire) AppHost calls `azureServiceBus.AddFlowly(sender)` so the reply queue is pre-registered
+- [ ] (ASB + Aspire) AppHost calls `azureServiceBus.AddFlowly(sender)` so the reply queues are pre-registered
 - [ ] (ASB + Aspire, Dashboard exists) AppHost also calls `azureServiceBus.AddFlowly(dashboard)` for each Dashboard project
 - [ ] (ASB + Aspire) Sender `Program.cs` sets `CreateTopology = false`
 - [ ] `dotnet build` passes with no errors
