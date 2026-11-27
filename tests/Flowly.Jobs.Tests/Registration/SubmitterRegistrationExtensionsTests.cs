@@ -56,6 +56,23 @@ public class SubmitterRegistrationExtensionsTests
             Assert.Empty(client.CreatedSenders);
         }
 
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public async Task WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var client = new FakeMessageBusClient();
+            var builder = CreateBuilder(client, registeredProviderName);
+            builder.Services.AddSingleton<IMessageSender>(new FakeMessageSender());
+            builder.Services.AddSingleton<ISendStepRunner>(SendStepRunner.None);
+
+            builder.AddJobSubmitter<SecondaryJobMessage>();
+
+            using var serviceProvider = builder.Services.BuildServiceProvider();
+            await serviceProvider.GetRequiredService<IJobSubmitter<SecondaryJobMessage>>().SubmitJob(new SecondaryJobMessage());
+            Assert.Equal(["secondary-job"], client.CreatedSenders);
+        }
+
         [Fact]
         public void WithStreamOnlyProvider_ThrowsDescriptiveError()
         {
@@ -68,11 +85,11 @@ public class SubmitterRegistrationExtensionsTests
         }
     }
 
-    private static IFlowlyBuilder CreateBuilder(ITransportClient client)
+    private static IFlowlyBuilder CreateBuilder(ITransportClient client, string providerName = "primary")
     {
         var services = new ServiceCollection();
         var registry = new MessageBusClientRegistry();
-        registry.Register("primary", client, null);
+        registry.Register(providerName, client, null);
         services.AddSingleton<IMessageBusClientRegistry>(registry);
 
         return new StubFlowlyBuilder(services);
@@ -95,5 +112,12 @@ public class SubmitterRegistrationExtensionsTests
     {
         public string Description => "some description";
         public string JobTypeName => "SomeJob";
+    }
+
+    [ProviderAffinity("Secondary")]
+    private record SecondaryJobMessage : IJobMessage
+    {
+        public string Description => "secondary description";
+        public string JobTypeName => "SecondaryJob";
     }
 }

@@ -203,7 +203,7 @@ public static class AzureEventHubsRegistration
             var providerManifest = services
                 .Select(service => service.ImplementationInstance)
                 .OfType<ProviderQueueManifest>()
-                .Single(manifest => manifest.ProviderName == effectiveName);
+                .Single(manifest => ProviderNames.AreEqual(manifest.ProviderName, effectiveName));
 
             services
                 .AddHealthChecks()

@@ -176,6 +176,19 @@ public class EventHandlerRegistrationExtensionsTests
 
             Assert.Equal("primary", eventHandlerBuilder.ProviderName);
         }
+
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public void WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var (builder, manifest) = CreateBuilder(registeredProviderName);
+
+            var eventHandlerBuilder = builder.AddEventHandler<SecondaryEvent, SecondaryEventHandler>();
+
+            Assert.Equal("secondary", Assert.Single(manifest.Events).TopicName);
+            Assert.Equal(registeredProviderName, eventHandlerBuilder.ProviderName);
+        }
     }
 
     private sealed class StubFlowlyBuilder(IServiceCollection services) : IFlowlyBuilder
@@ -221,5 +234,14 @@ public class EventHandlerRegistrationExtensionsTests
         {
             return Task.CompletedTask;
         }
+    }
+
+    [ProviderAffinity("Secondary")]
+    private record SecondaryEvent;
+
+    private class SecondaryEventHandler : EventHandlerBase<SecondaryEvent>
+    {
+        public override Task Handle(IEventContext<SecondaryEvent> eventContext, CancellationToken cancellationToken)
+            => Task.CompletedTask;
     }
 }

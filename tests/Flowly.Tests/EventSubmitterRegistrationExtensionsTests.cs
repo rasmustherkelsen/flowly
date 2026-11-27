@@ -146,6 +146,25 @@ public class EventSubmitterRegistrationExtensionsTests
             Assert.Null(primaryClient.CreatedEventPublisherForTopic);
         }
 
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public async Task WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var primaryClient = new FakeEventCapableClient(new FakeMessageBusSender());
+            var secondaryClient = new FakeEventCapableClient(new FakeMessageBusSender());
+            var flowlyBuilder = CreateBuilder("primary", registeredProviderName, primaryClient, secondaryClient);
+
+            flowlyBuilder.AddEventSubmitter<CapitalizedAffinityEvent>();
+
+            await ResolveSubmitter<CapitalizedAffinityEvent>(flowlyBuilder).Raise(new CapitalizedAffinityEvent());
+            Assert.Equal("capitalized-affinity", secondaryClient.CreatedEventPublisherForTopic);
+            Assert.Null(primaryClient.CreatedEventPublisherForTopic);
+            Assert.Contains(
+                flowlyBuilder.Services.Select(s => s.ImplementationInstance).OfType<ProviderQueueManifest>().Single(m => m.ProviderName == registeredProviderName).Events,
+                e => e.TopicName == "capitalized-affinity");
+        }
+
         [Fact]
         public async Task RegisteredSubmitterRunsSendStepsFromTheContainer()
         {
@@ -208,4 +227,7 @@ public class EventSubmitterRegistrationExtensionsTests
 
     [ProviderAffinity("secondary")]
     private record AffinityEvent;
+
+    [ProviderAffinity("Secondary")]
+    private record CapitalizedAffinityEvent;
 }

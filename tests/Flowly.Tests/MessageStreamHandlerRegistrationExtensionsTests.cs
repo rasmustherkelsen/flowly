@@ -161,6 +161,42 @@ public class MessageStreamHandlerRegistrationExtensionsTests
             Assert.Equal(StartPosition.First(), handlerSettings.StartPosition);
         }
 
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public void WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var flowlyBuilder = CreateBuilder(registeredProviderName);
+
+            flowlyBuilder.AddMessageStreamHandler<SecondaryReading, SecondaryReadingHandler>();
+
+            var handlerSettings = flowlyBuilder.Services
+                .Select(s => s.ImplementationInstance)
+                .OfType<MessageStreamHandlerSettings<SecondaryReading, SecondaryReadingHandler>>()
+                .Single();
+
+            Assert.Equal(registeredProviderName, handlerSettings.ProviderName);
+            Assert.Contains(flowlyBuilder.Services.Select(s => s.ImplementationInstance).OfType<ProviderQueueManifest>().Single().Queues, q => q.QueueName == "secondary-reading");
+        }
+
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public void WithProviderAffinityOnPartitionedStream_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var flowlyBuilder = CreatePartitionedBuilder(registeredProviderName);
+
+            flowlyBuilder.AddMessageStreamHandler<SecondaryPartitionedReading, SecondaryPartitionedReadingHandler>();
+
+            var handlerSettings = flowlyBuilder.Services
+                .Select(s => s.ImplementationInstance)
+                .OfType<PartitionedMessageStreamHandlerSettings<SecondaryPartitionedReading, SecondaryPartitionedReadingHandler>>()
+                .Single();
+
+            Assert.Equal(registeredProviderName, handlerSettings.ProviderName);
+            Assert.Contains(flowlyBuilder.Services.Select(s => s.ImplementationInstance).OfType<ProviderQueueManifest>().Single().Queues, q => q.QueueName == "secondary-partitioned-reading");
+        }
+
         [Fact]
         public void RegistersStreamProcessingBackgroundService()
         {
@@ -441,6 +477,27 @@ public class MessageStreamHandlerRegistrationExtensionsTests
 
     [ProviderAffinity("queues")]
     private record QueuesPinnedReading;
+
+    [ProviderAffinity("Secondary")]
+    private record SecondaryReading;
+
+    private class SecondaryReadingHandler : MessageStreamHandler<SecondaryReading>
+    {
+        public override void Configure(MessageStreamHandlerOptions options) => options.StartPosition = StartPosition.First();
+
+        public override Task Handle(IMessageStreamContext<SecondaryReading> messageContext) => Task.CompletedTask;
+    }
+
+    [ProviderAffinity("Secondary")]
+    [StreamPartitions(4)]
+    private record SecondaryPartitionedReading;
+
+    private class SecondaryPartitionedReadingHandler : MessageStreamHandler<SecondaryPartitionedReading>
+    {
+        public override void Configure(MessageStreamHandlerOptions options) => options.StartPosition = StartPosition.First();
+
+        public override Task Handle(IMessageStreamContext<SecondaryPartitionedReading> messageContext) => Task.CompletedTask;
+    }
 
     private class QueuesPinnedReadingHandler : MessageStreamHandler<QueuesPinnedReading>
     {

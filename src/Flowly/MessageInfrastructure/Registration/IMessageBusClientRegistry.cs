@@ -10,6 +10,8 @@ namespace Flowly.MessageInfrastructure.Registration;
 ///     brokers and configurations within the Flowly framework. A registered client is an <see cref="ITransportClient" />
 ///     that may or may not support queue-based messaging; use
 ///     <see cref="MessageBusClientRegistryExtensions.GetClient{TClient}" /> to retrieve it as a specific capability.
+///     Provider names are case-insensitive (ordinal): every lookup ignores case, and two names that differ only in case
+///     identify the same provider, so registering the second one throws.
 /// </summary>
 public interface IMessageBusClientRegistry
 {
@@ -60,8 +62,8 @@ public interface IMessageBusClientRegistry
     /// <summary>
     ///     Registers a transport provider. Called by transport-specific extension methods (e.g.
     ///     <c>UseAzureServiceBus</c>, <c>UseRabbitMq</c>) during application startup. The first registration that supports
-    ///     queue-based messaging becomes the primary provider. Throws <see cref="InvalidOperationException" /> if a provider with the same name is already
-    ///     registered.
+    ///     queue-based messaging becomes the primary provider. Throws <see cref="InvalidOperationException" /> if a provider with the same name,
+    ///     compared case-insensitively, is already registered.
     /// </summary>
     /// <param name="providerName">A unique name for this provider instance.</param>
     /// <param name="client">The <see cref="IMessageBusClient" /> implementation for this transport.</param>

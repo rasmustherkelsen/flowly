@@ -60,7 +60,7 @@ Because routing is per capability, the order of the `Use*` calls does not matter
 
 ## Registering multiple providers
 
-The first provider registered may be left unnamed: it gets its transport's default name (`azure-service-bus`, `rabbitmq`, `in-memory` or `azure-event-hubs`). **Every later provider, of any transport, needs an explicit `name`**. Flowly counts the providers already registered regardless of transport, so a second provider without a name throws `InvalidOperationException` (for example "Secondary RabbitMQ providers must have an explicit name. Pass name: \"...\" to UseRabbitMq().") even when its transport differs from the first. The name is also what `[ProviderAffinity]` refers to.
+The first provider registered may be left unnamed: it gets its transport's default name (`azure-service-bus`, `rabbitmq`, `in-memory` or `azure-event-hubs`). **Every later provider, of any transport, needs an explicit `name`**. Flowly counts the providers already registered regardless of transport, so a second provider without a name throws `InvalidOperationException` (for example "Secondary RabbitMQ providers must have an explicit name. Pass name: \"...\" to UseRabbitMq().") even when its transport differs from the first. The name is also what `[ProviderAffinity]` refers to. Provider names are case-insensitive: two names that differ only in case, such as `Rabbit` and `rabbit`, are the same name, so registering the second throws `InvalidOperationException` naming both spellings.
 
 `name` is a separate argument from the connection. In `UseAzureServiceBus`, `UseRabbitMq` and `UseAzureEventHubs` the first positional argument is the connection (a connection string or the name of a connection string in configuration), so `UseAzureServiceBus("Rabbit")` sets the connection and leaves the provider unnamed. Always pass the name as `name:`. `UseInMemory(name)` is the exception: it has no connection, so the name is its first argument. A lone positional string in `UseRabbitMq`, as in `UseRabbitMq("RabbitMQ")`, is therefore the connection and the provider keeps its default name.
 
@@ -102,7 +102,7 @@ public record MyMessage(...);
 ```
 
 - Apply to the **message type**, not the handler.
-- The provider name is case-insensitive at validation but the convention is to match the registration exactly.
+- The provider name is matched case-insensitively, like every provider name in Flowly (registration, routing, topology creation, discovery), and the registration uses the name as it was registered. The convention is still to match the registration exactly.
 - Without the attribute, a contract is routed per capability to the first registered provider that supports it (see [How routing works](#how-routing-works)). The attribute overrides that choice.
 - If the named provider does not support the capability the contract is registered for (for example a queue-based handler pinned to a stream-only provider), Flowly throws at startup naming the contract, the capability and the registered providers.
 - If the named provider is not registered, Flowly throws at startup:

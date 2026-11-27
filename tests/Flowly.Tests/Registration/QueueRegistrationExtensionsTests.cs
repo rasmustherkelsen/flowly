@@ -105,6 +105,19 @@ public class QueueRegistrationExtensionsTests
         }
 
         [Fact]
+        public void WithProviderNameDifferingOnlyInCase_AddsToNamedProviderManifest()
+        {
+            var (flowlyBuilder, manifest) = CreateBuilder("primary", "secondary");
+
+            flowlyBuilder.AddQueueRegistration(new DeferredQueueRegistration("orders"), "Secondary");
+
+            Assert.Empty(manifest.Queues);
+            Assert.Contains(
+                flowlyBuilder.Services.Select(s => s.ImplementationInstance).OfType<ProviderQueueManifest>().Single(m => m.ProviderName == "secondary").Queues,
+                q => q.QueueName == "orders");
+        }
+
+        [Fact]
         public void WithUnknownProviderName_Throws()
         {
             var (flowlyBuilder, _) = CreateBuilder("primary");
