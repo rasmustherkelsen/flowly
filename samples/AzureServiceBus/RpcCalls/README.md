@@ -16,7 +16,7 @@ RPC-style blocking call/response using `CallHandler` and `IMessageCaller`. A `Se
 - `CallHandler<TRequest, TReturn>` — receiver-side handler base class for RPC calls
 - `AddCallHandler<T, TH>()` / `AddCallSubmitter<T>()` — receiver and sender registration for call/response messaging
 - `IMessageCaller.Call<TRequest, TReturn>()` — blocking call that awaits a typed response
-- `FlowlyOptions.InstanceName` — required on the sender; routes the reply back to a per-instance reply queue (`my.reply.sender`)
+- `FlowlyOptions.InstanceName` — required on the sender; routes the reply back to a per-instance reply queue (`my-reply-sender`)
 - `CreateTopology = false` with a pre-generated `sbconfig.json` — the request and reply queues are declared up front for the emulator
 
 ## Prerequisites
