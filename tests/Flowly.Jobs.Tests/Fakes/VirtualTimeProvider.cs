@@ -3,11 +3,14 @@ namespace Flowly.Jobs.Tests.Fakes;
 internal sealed class VirtualTimeProvider : TimeProvider
 {
     private readonly List<PeriodicVirtualTimer> _periodicTimers = [];
+    private readonly DateTimeOffset _start = DateTimeOffset.UtcNow;
     private long _timestamp;
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
     public override long GetTimestamp() => Interlocked.Read(ref _timestamp);
+
+    public override DateTimeOffset GetUtcNow() => _start.AddTicks(Interlocked.Read(ref _timestamp));
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {

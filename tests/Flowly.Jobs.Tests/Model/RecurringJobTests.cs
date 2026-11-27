@@ -84,6 +84,40 @@ public class RecurringJobTests
         }
     }
 
+    public class IsTriggerPending
+    {
+        [Fact]
+        public void WithoutRecordedTrigger_ReturnsFalse()
+            => Assert.False(MakeJob(null).IsTriggerPending(DateTimeOffset.UtcNow));
+
+        [Fact]
+        public void WithTriggerRecordedJustNow_ReturnsTrue()
+        {
+            var now = DateTimeOffset.UtcNow;
+
+            Assert.True(MakeJob(now).IsTriggerPending(now.AddSeconds(5)));
+        }
+
+        [Fact]
+        public void WithTriggerRecordedLongerAgoThanTheExpiry_ReturnsFalse()
+        {
+            var now = DateTimeOffset.UtcNow;
+
+            Assert.False(MakeJob(now - RecurringJob.TriggerExpiry).IsTriggerPending(now));
+        }
+
+        [Fact]
+        public void WithTriggerRecordedJustWithinTheExpiry_ReturnsTrue()
+        {
+            var now = DateTimeOffset.UtcNow;
+
+            Assert.True(MakeJob(now - RecurringJob.TriggerExpiry + TimeSpan.FromSeconds(1)).IsTriggerPending(now));
+        }
+
+        private static RecurringJob MakeJob(DateTimeOffset? triggered)
+            => new(Guid.NewGuid(), "JobType", "desc", "* * * * *", DateTimeOffset.UtcNow.AddDays(-1), null, null, triggered);
+    }
+
     public class Constructor
     {
         [Fact]
@@ -93,6 +127,7 @@ public class RecurringJobTests
             var created = DateTimeOffset.UtcNow.AddHours(-2);
             var started = DateTimeOffset.UtcNow.AddHours(-1);
             var completed = DateTimeOffset.UtcNow.AddMinutes(-5);
+            var triggered = DateTimeOffset.UtcNow.AddMinutes(-1);
 
             var recurringJob = new RecurringJob(
                 jobId: jobId,
@@ -101,7 +136,8 @@ public class RecurringJobTests
                 cronExpression: "0 2 * * *",
                 created: created,
                 started: started,
-                completed: completed);
+                completed: completed,
+                triggered: triggered);
 
             Assert.Equal(jobId, recurringJob.JobId);
             Assert.Equal("JobType", recurringJob.JobTypeName);
@@ -110,6 +146,7 @@ public class RecurringJobTests
             Assert.Equal(created, recurringJob.Created);
             Assert.Equal(started, recurringJob.Started);
             Assert.Equal(completed, recurringJob.Completed);
+            Assert.Equal(triggered, recurringJob.Triggered);
         }
     }
 }

@@ -153,7 +153,7 @@ For event subscribers `QueueName` holds the topic/exchange name and `Subscriptio
 
 ### Recurring Jobs
 
-Annotate with `[RecurringJob("description", "0 2 * * *")]`, inherit `RecurringJobHandler`. The scheduler polls every 5 seconds; execution uses session-based queues (`ExecutionLane`) to prevent parallel runs. A database or broker outage while the host runs does not end their loops or stop the host: the scheduler and `JobMaintenanceBackgroundService` log sparsely (`RepeatedFailureLog`) and continue, and a job whose submission failed is held for a minute (`RecurringJobSubmissionHold`). Details: `docs/ai/CONTEXT.md` ("Recurring Jobs").
+Annotate with `[RecurringJob("description", "0 2 * * *")]`, inherit `RecurringJobHandler`. The scheduler polls every 5 seconds; execution uses session-based queues (`ExecutionLane`) to prevent parallel runs. A database or broker outage while the host runs does not end their loops or stop the host: the scheduler and `JobMaintenanceBackgroundService` log sparsely (`RepeatedFailureLog`) and continue, and the scheduler records each trigger in `Job.Triggered` with a conditional update before sending it (one trigger per due run across tracking hosts; a job with a recorded trigger younger than 5 minutes is not triggered again). Details: `docs/ai/CONTEXT.md` ("Recurring Jobs").
 
 ### Queue Topology
 
