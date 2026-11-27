@@ -4,7 +4,11 @@ using RabbitMQ.Client.Events;
 
 namespace Flowly.RabbitMQ;
 
-internal class RabbitMqEventProcessor<TEvent>(IChannel channel, string queueName, MessageBusProcessorOptions options, RabbitMqChannelRecoverySettings? recoverySettings = null) : IMessageBusProcessor<TEvent>
+internal class RabbitMqEventProcessor<TEvent>(
+    IChannel channel,
+    string queueName,
+    MessageBusProcessorOptions options,
+    RabbitMqChannelRecoverySettings? recoverySettings = null) : IMessageBusProcessor<TEvent>
 {
     private readonly RabbitMqConsumerChannelRecovery _recovery = new(channel, queueName, recoverySettings);
     private readonly List<Func<ErrorDetails, Task>> _processErrorHandlers = [];

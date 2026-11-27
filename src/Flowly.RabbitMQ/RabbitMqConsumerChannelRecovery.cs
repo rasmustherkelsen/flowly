@@ -5,139 +5,256 @@ using RabbitMQ.Client.Exceptions;
 
 namespace Flowly.RabbitMQ;
 
-internal sealed record RabbitMqChannelRecoverySettings(Func<CancellationToken, Task<IChannel?>> ReopenChannel, Func<ILogger> Logger, TimeSpan RetryDelay)
+internal sealed record RabbitMqChannelRecoverySettings(
+    Func<CancellationToken, Task<IChannel?>> ReopenChannel,
+    Func<bool> IsConnectionOpen,
+    Func<ILogger> Logger,
+    TimeSpan RetryDelay)
 {
     internal static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromSeconds(5);
 }
 
 internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string queueName, RabbitMqChannelRecoverySettings? settings) : IAsyncDisposable
 {
+    private const ushort ReplySuccess = 200;
+    private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _stopped = new();
     private Func<IChannel, CancellationToken, Task<string>>? _startConsuming;
     private int _recovering;
-
-    internal Task RecoveryCompleted { get; private set; } = Task.CompletedTask;
 
     public IChannel Channel { get; private set; } = channel;
 
     public string? ConsumerTag { get; private set; }
 
+    internal Task RecoveryCompleted { get; private set; } = Task.CompletedTask;
+
     public async Task Start(Func<IChannel, CancellationToken, Task<string>> startConsuming, CancellationToken cancellationToken)
     {
         _startConsuming = startConsuming;
-        ConsumerTag = await startConsuming(Channel, cancellationToken);
-        Channel.ChannelShutdownAsync += OnChannelShutdown;
+        await _gate.WaitAsync(cancellationToken);
+
+        try
+        {
+            ConsumerTag = await startConsuming(Channel, cancellationToken);
+            Channel.ChannelShutdownAsync += OnChannelShutdown;
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task Stop(CancellationToken cancellationToken)
     {
-        await _stopped.CancelAsync();
-
-        if (ConsumerTag == null) return;
+        await StopRecovery();
+        await _gate.WaitAsync(cancellationToken);
 
         try
         {
-            await Channel.BasicCancelAsync(ConsumerTag, cancellationToken: cancellationToken);
+            await CancelConsumer(cancellationToken);
         }
-        catch (AlreadyClosedException)
+        finally
         {
+            _gate.Release();
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        await _stopped.CancelAsync();
-        Channel.ChannelShutdownAsync -= OnChannelShutdown;
+        await StopRecovery();
+        await _gate.WaitAsync();
 
-        if (ConsumerTag != null)
+        try
+        {
+            Channel.ChannelShutdownAsync -= OnChannelShutdown;
+
+            if (ConsumerTag != null)
+            {
+                try
+                {
+                    await Channel.BasicCancelAsync(ConsumerTag);
+                }
+                catch
+                {
+                    /* ignore errors during disposal */
+                }
+
+                ConsumerTag = null;
+            }
+
+            await Discard(Channel);
+            _stopped.Dispose();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task StopRecovery()
+    {
+        if (!_stopped.IsCancellationRequested)
+            await _stopped.CancelAsync();
+
+        await RecoveryCompleted;
+    }
+
+    private async Task CancelConsumer(CancellationToken cancellationToken)
+    {
+        if (ConsumerTag == null) return;
+
+        if (Channel.IsOpen)
         {
             try
             {
-                await Channel.BasicCancelAsync(ConsumerTag);
+                await Channel.BasicCancelAsync(ConsumerTag, cancellationToken: cancellationToken);
             }
-            catch
+            catch (OperationInterruptedException exception)
             {
-                /* ignore errors during disposal */
+                settings?.Logger().LogDebug(exception, "The consumer of queue {QueueName} was not cancelled because its channel closed", queueName);
             }
         }
 
-        await Discard(Channel);
+        ConsumerTag = null;
     }
 
     private Task OnChannelShutdown(object sender, ShutdownEventArgs shutdownEventArgs)
     {
-        if (settings is null || _stopped.IsCancellationRequested || shutdownEventArgs.Initiator == ShutdownInitiator.Application || shutdownEventArgs.ReplyCode == 200)
+        if (settings is null || _stopped.IsCancellationRequested || IsClosedByApplication(shutdownEventArgs))
+            return Task.CompletedTask;
+
+        if (!settings.IsConnectionOpen())
         {
+            settings.Logger().LogWarning(
+                "The channel consuming queue {QueueName} was closed with its connection ({ReplyCode} {ReplyText}); " +
+                "the RabbitMQ client's automatic connection recovery restores the consumer",
+                queueName,
+                shutdownEventArgs.ReplyCode,
+                shutdownEventArgs.ReplyText);
+
             return Task.CompletedTask;
         }
 
         settings.Logger().LogError(
-            "The channel consuming queue {QueueName} was closed ({ReplyCode} {ReplyText}); a handler running longer than the broker's consumer acknowledgement timeout is one cause, and the broker redelivers its message",
+            "The broker closed the channel consuming queue {QueueName} ({ReplyCode} {ReplyText}); a handler running longer than the broker's consumer " +
+            "acknowledgement timeout is one cause, and the broker redelivers its message. Consuming resumes on a new channel",
             queueName,
             shutdownEventArgs.ReplyCode,
             shutdownEventArgs.ReplyText);
 
-        if (Interlocked.CompareExchange(ref _recovering, 1, 0) == 0)
-        {
-            RecoveryCompleted = Task.Run(() => Recover(settings));
-        }
+        StartRecovery(settings);
 
         return Task.CompletedTask;
     }
 
+    private static bool IsClosedByApplication(ShutdownEventArgs shutdownEventArgs)
+        => shutdownEventArgs.Initiator == ShutdownInitiator.Application || shutdownEventArgs.ReplyCode == ReplySuccess;
+
+    private void StartRecovery(RabbitMqChannelRecoverySettings recoverySettings)
+    {
+        if (Interlocked.CompareExchange(ref _recovering, 1, 0) == 0)
+            RecoveryCompleted = Task.Run(() => Recover(recoverySettings));
+    }
+
     private async Task Recover(RabbitMqChannelRecoverySettings recoverySettings)
     {
-        try
-        {
-            var resumed = false;
+        bool resumedOnNewChannel;
 
-            while (!resumed && !_stopped.IsCancellationRequested)
+        do
+        {
+            resumedOnNewChannel = await ResumeUntilConsuming(recoverySettings);
+            Volatile.Write(ref _recovering, 0);
+        }
+        while (resumedOnNewChannel && WasNewChannelClosedDuringRecovery(recoverySettings) && Interlocked.CompareExchange(ref _recovering, 1, 0) == 0);
+    }
+
+    private bool WasNewChannelClosedDuringRecovery(RabbitMqChannelRecoverySettings recoverySettings)
+        => !_stopped.IsCancellationRequested && Channel.IsClosed && recoverySettings.IsConnectionOpen();
+
+    private async Task<bool> ResumeUntilConsuming(RabbitMqChannelRecoverySettings recoverySettings)
+    {
+        while (!_stopped.IsCancellationRequested)
+        {
+            try
             {
-                try
-                {
-                    await Resume(recoverySettings);
-                    resumed = true;
-                }
-                catch (OperationCanceledException) when (_stopped.IsCancellationRequested)
-                {
-                    return;
-                }
-                catch (Exception exception)
-                {
-                    recoverySettings.Logger().LogWarning(exception, "Resuming consumption of queue {QueueName} on a new channel failed and is retried after {RetryDelay}", queueName, recoverySettings.RetryDelay);
-                    await Task.Delay(recoverySettings.RetryDelay, _stopped.Token);
-                }
+                return await Resume(recoverySettings);
+            }
+            catch (Exception exception)
+            {
+                if (_stopped.IsCancellationRequested) return false;
+
+                recoverySettings.Logger().LogWarning(
+                    exception,
+                    "Resuming consumption of queue {QueueName} on a new channel failed and is retried after {RetryDelay}",
+                    queueName,
+                    recoverySettings.RetryDelay);
+            }
+
+            try
+            {
+                await Task.Delay(recoverySettings.RetryDelay, _stopped.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
             }
         }
-        catch (OperationCanceledException)
+
+        return false;
+    }
+
+    private async Task<bool> Resume(RabbitMqChannelRecoverySettings recoverySettings)
+    {
+        await _gate.WaitAsync();
+
+        try
         {
+            if (_stopped.IsCancellationRequested) return false;
+
+            var next = await recoverySettings.ReopenChannel(_stopped.Token);
+
+            if (next is null)
+            {
+                recoverySettings.Logger().LogInformation("The connection consuming queue {QueueName} is closed; the client's automatic recovery restores the consumer", queueName);
+                return false;
+            }
+
+            var consumerTag = await StartConsumingOn(next);
+            var previous = Channel;
+            previous.ChannelShutdownAsync -= OnChannelShutdown;
+            Channel = next;
+            ConsumerTag = consumerTag;
+
+            await Discard(previous);
+
+            recoverySettings.Logger().LogInformation("Consumption of queue {QueueName} resumed on a new channel", queueName);
+
+            return true;
         }
         finally
         {
-            Interlocked.Exchange(ref _recovering, 0);
+            _gate.Release();
         }
     }
 
-    private async Task Resume(RabbitMqChannelRecoverySettings recoverySettings)
+    private async Task<string> StartConsumingOn(IChannel next)
     {
-        var next = await recoverySettings.ReopenChannel(_stopped.Token);
-
-        if (next is null)
+        try
         {
-            recoverySettings.Logger().LogInformation("The connection consuming queue {QueueName} is closed; the client's automatic recovery restores the consumer", queueName);
-            return;
+            next.ChannelShutdownAsync += OnChannelShutdown;
+            _stopped.Token.ThrowIfCancellationRequested();
+
+            var consumerTag = await _startConsuming!(next, _stopped.Token);
+            _stopped.Token.ThrowIfCancellationRequested();
+
+            return consumerTag;
         }
-
-        var previous = Channel;
-        previous.ChannelShutdownAsync -= OnChannelShutdown;
-        Channel = next;
-        ConsumerTag = null;
-
-        await Discard(previous);
-
-        ConsumerTag = await _startConsuming!(next, _stopped.Token);
-        next.ChannelShutdownAsync += OnChannelShutdown;
-        recoverySettings.Logger().LogInformation("Consumption of queue {QueueName} resumed on a new channel", queueName);
+        catch
+        {
+            next.ChannelShutdownAsync -= OnChannelShutdown;
+            await Discard(next);
+            throw;
+        }
     }
 
     private static async Task Discard(IChannel channelToDiscard)

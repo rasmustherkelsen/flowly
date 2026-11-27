@@ -36,6 +36,10 @@ Registers a health check under the tag `"rabbitmq"`.
 
 Flowly's retry mechanism uses a `{queue}.retry` queue with RabbitMQ's Dead Letter Exchange. With the default `createTopology: true`, the retry queue, DLX, and dead letter queue are created automatically at startup. No manual configuration required.
 
+## Consumer acknowledgement timeout
+
+RabbitMQ closes the channel of a consumer that keeps a delivery unacknowledged longer than its `consumer_timeout` (30 minutes by default on older brokers, configurable on the broker; Flowly has no per-queue setting) and delivers the message again. Flowly logs the broker's reason as an error and resumes consuming the queue on a new channel, retried every 5 seconds until it succeeds. The handler of the closed delivery sees its cancellation token cancelled but keeps running if it ignores it, so the same message can be handled twice at the same time: handlers must be idempotent. This covers queue, event and execution lane consumers. The batch receiver and the consumer of a stream without `[StreamPartitions]` are not recovered: when the broker closes their channel, that process stops consuming until it restarts.
+
 ## Stream start positions and checkpoints
 
 When a `MessageStreamCheckpoint<T>` is registered and holds no position for a reader, `StartPosition.Last()` and `StartPosition.Timestamp(...)` are resolved to a concrete offset and stored before consumption starts. RabbitMQ has no AMQP call for that, so the client attaches a short-lived probe consumer (a dedicated channel on the consumer connection, no Stream protocol port needed; for a partitioned stream, one per partition stream) at the last chunk or at the timestamp and reads the `x-stream-offset` of what it is delivered. A first start therefore takes about 0.3 s longer when the stream holds messages and about 1 s longer when the stream (or partition) is empty. If the broker cannot answer, the position is stored after the first processed batch instead.

@@ -4,7 +4,12 @@ using RabbitMQ.Client.Events;
 
 namespace Flowly.RabbitMQ;
 
-internal class RabbitMqExecutionLaneProcessor(IChannel channel, string queueName, string laneFilter, MessageBusProcessorOptions options, RabbitMqChannelRecoverySettings? recoverySettings = null) : IExecutionLaneProcessor
+internal class RabbitMqExecutionLaneProcessor(
+    IChannel channel,
+    string queueName,
+    string laneFilter,
+    MessageBusProcessorOptions options,
+    RabbitMqChannelRecoverySettings? recoverySettings = null) : IExecutionLaneProcessor
 {
     private readonly RabbitMqConsumerChannelRecovery _recovery = new(channel, $"{queueName}.lane.{laneFilter}", recoverySettings);
     private readonly string _laneQueueName = $"{queueName}.lane.{laneFilter}";
