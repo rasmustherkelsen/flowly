@@ -1458,7 +1458,7 @@ A database or broker that becomes unavailable while the host runs does not stop 
 - **A submission that failed** is tried again after one minute rather than five seconds, because the trigger may have reached the broker all the same; the same pause applies to a job that was submitted just before the database became unavailable. It ends as soon as the job's record shows that the run started, and afterwards the run is submitted again. A run can therefore be executed twice around an outage, so make recurring jobs idempotent.
 - **A job that cannot be submitted**, for example because its stored CRON expression is invalid, does not keep the other jobs from being submitted.
 
-Job state changes that the tracking service receives while the database is unavailable are not retried: they end up in the dead letter queue of Flowly's internal queues, and the affected records stay as they were. A recurring job whose completion is lost this way is considered running, and is not submitted again until the service that handles it restarts.
+Job state changes that the tracking service receives while the database is unavailable are retried: the internal state handlers (create, start, completion, failure, custom state and alive signals) retry a failed message every 10 seconds, up to 60 times (about 10 minutes), before it ends up in the dead letter queue of Flowly's internal queues. Retried messages can arrive after later ones; the tracking applies them in the right order, also for recurring jobs, where a delayed start or completion of an earlier run does not overwrite a later run. A database outage longer than about 10 minutes still dead-letters the messages received during it, and the affected records stay as they were.
 
 ### Job state integration
 

@@ -11,7 +11,10 @@ internal class CustomJobStateRepository(IDbContextFactory<JobStateDataContext> j
     public async Task CreateCustomJobState(JobId jobId)
     {
         await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
-        
+
+        if (await context.CustomJobStates.AnyAsync(x => x.JobIdentifier == jobId.InnerId))
+            return;
+
         var customJobState = new CustomJobState
         {
             JobIdentifier = jobId.InnerId,

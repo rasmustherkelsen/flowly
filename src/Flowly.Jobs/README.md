@@ -83,7 +83,7 @@ builder.AddRecurringJob<NightlyReportJob>();
 
 The scheduler polls every 5 seconds and guarantees single execution across replicas using session-based queues.
 
-A database or broker that becomes unavailable while the host runs does not stop it: the scheduler and the job maintenance service log the failure and try again on their next run. Runs that became due during a database outage are submitted once at the first check after it. A failed submission is tried again after one minute and a run can be executed twice around an outage, so make recurring jobs idempotent. Job state changes received while the database is unavailable are dead-lettered, not retried.
+A database or broker that becomes unavailable while the host runs does not stop it: the scheduler and the job maintenance service log the failure and try again on their next run. Runs that became due during a database outage are submitted once at the first check after it. A failed submission is tried again after one minute and a run can be executed twice around an outage, so make recurring jobs idempotent. Job state changes received while the database is unavailable are retried: the internal state handlers retry a failed message every 10 seconds, up to 60 times (about 10 minutes), and are dead-lettered only when an outage lasts longer. A state change that arrives before the job row exists is retried the same way.
 
 ## Documentation
 

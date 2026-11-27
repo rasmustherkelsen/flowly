@@ -25,6 +25,22 @@ public class CustomJobStateRepositoryTests
             Assert.NotNull(record);
             Assert.Null(record.CustomState);
         }
+
+        [Fact]
+        public async Task WhenRecordAlreadyExists_KeepsExistingState()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new CustomJobStateRepository(factory);
+            var jobId = new JobId();
+            await repository.CreateCustomJobState(jobId);
+            await repository.UpdateJobCustomState(new FlowlysysUpdateJobCustomStateMessage(jobId, new { Step = "one" }));
+
+            await repository.CreateCustomJobState(jobId);
+
+            await using var context = await factory.CreateDbContextAsync();
+            var record = await context.CustomJobStates.SingleAsync(s => s.JobIdentifier == jobId.InnerId);
+            Assert.NotNull(record.CustomState);
+        }
     }
 
     public class UpdateJobCustomState
