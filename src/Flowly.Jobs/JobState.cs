@@ -25,7 +25,9 @@ public enum JobState
     Completed,
 
     /// <summary>
-    ///     All retry attempts have been exhausted and the job could not be completed.
+    ///     The job could not be completed: all retry attempts have been exhausted, the job was rejected as non-retryable, or
+    ///     it showed no sign of life for 30 minutes and was considered hung (fault reason <c>Hung job</c>). A job that was
+    ///     considered hung but is still running leaves this state when it starts again or completes.
     /// </summary>
     Failed
 }

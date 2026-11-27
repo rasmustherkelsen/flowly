@@ -7,7 +7,7 @@ namespace Flowly.Jobs.BackgroundServices;
 
 internal class JobMaintenanceBackgroundService(IServiceScopeFactory serviceScopeFactory, IOptions<JobStateTrackingOptions> options) : BackgroundService
 {
-    internal static readonly TimeSpan HungJobThreshold = TimeSpan.FromHours(3);
+    internal static readonly TimeSpan HungJobThreshold = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -25,7 +25,7 @@ internal class JobMaintenanceBackgroundService(IServiceScopeFactory serviceScope
     {
         var opts = options.Value;
 
-        await repository.FailUncompletedJobsOlderThan(HungJobThreshold);
+        await repository.FailHungJobs(HungJobThreshold);
 
         if (opts.DeleteCompletedJobsAfter.HasValue)
             await repository.RemoveCompletedJobsOlderThan(opts.DeleteCompletedJobsAfter.Value);

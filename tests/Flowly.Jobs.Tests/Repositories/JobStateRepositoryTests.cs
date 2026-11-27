@@ -444,77 +444,166 @@ public class JobStateRepositoryTests
         }
     }
 
-    public class FailUncompletedJobsOlderThan
+    public class FailHungJobs
     {
+        private static readonly TimeSpan Threshold = TimeSpan.FromMinutes(30);
+
         [Fact]
-        public async Task FailsStartedJobOlderThanThreshold()
+        public async Task FailsStartedJobWithStaleAliveSignal()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobStateRepository(factory);
-            var jobId = await SeedJob(factory, state: JobState.Started, started: DateTimeOffset.UtcNow.AddDays(-2));
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, state: JobState.Started, started: DateTimeOffset.UtcNow.AddHours(-2));
+            await SeedAliveStatus(factory, jobId, DateTimeOffset.UtcNow.AddMinutes(-31));
 
-            await repository.FailUncompletedJobsOlderThan(TimeSpan.FromDays(1));
+            await jobStateRepository.FailHungJobs(Threshold);
 
-            await using var context = await factory.CreateDbContextAsync();
-            var job = await context.Jobs.SingleAsync(j => j.JobIdentifier == jobId.InnerId);
+            var job = await GetJob(factory, jobId);
             Assert.Equal(JobState.Failed, job.CurrentState);
             Assert.Equal("Hung job", job.FaultReason);
+            Assert.NotNull(job.Completed);
         }
 
         [Fact]
-        public async Task KeepsCompletedJobs()
+        public async Task KeepsLongRunningJobWithCurrentAliveSignal()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobStateRepository(factory);
-            var jobId = await SeedJob(factory, state: JobState.Completed, started: DateTimeOffset.UtcNow.AddDays(-2));
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, state: JobState.Started, started: DateTimeOffset.UtcNow.AddDays(-7));
+            await SeedAliveStatus(factory, jobId, DateTimeOffset.UtcNow.AddSeconds(-30));
 
-            await repository.FailUncompletedJobsOlderThan(TimeSpan.FromDays(1));
+            await jobStateRepository.FailHungJobs(Threshold);
 
-            await using var context = await factory.CreateDbContextAsync();
-            var job = await context.Jobs.SingleAsync(j => j.JobIdentifier == jobId.InnerId);
-            Assert.Equal(JobState.Completed, job.CurrentState);
-        }
-
-        [Fact]
-        public async Task KeepsFailedJobs()
-        {
-            using var factory = new SqliteDbContextFactory();
-            var repository = new JobStateRepository(factory);
-            var jobId = await SeedJob(factory, state: JobState.Failed, started: DateTimeOffset.UtcNow.AddDays(-2));
-
-            await repository.FailUncompletedJobsOlderThan(TimeSpan.FromDays(1));
-
-            await using var context = await factory.CreateDbContextAsync();
-            var job = await context.Jobs.SingleAsync(j => j.JobIdentifier == jobId.InnerId);
-            Assert.Equal(JobState.Failed, job.CurrentState);
-        }
-
-        [Fact]
-        public async Task KeepsRecentStartedJob()
-        {
-            using var factory = new SqliteDbContextFactory();
-            var repository = new JobStateRepository(factory);
-            var jobId = await SeedJob(factory, state: JobState.Started, started: DateTimeOffset.UtcNow.AddMinutes(-5));
-
-            await repository.FailUncompletedJobsOlderThan(TimeSpan.FromDays(1));
-
-            await using var context = await factory.CreateDbContextAsync();
-            var job = await context.Jobs.SingleAsync(j => j.JobIdentifier == jobId.InnerId);
+            var job = await GetJob(factory, jobId);
             Assert.Equal(JobState.Started, job.CurrentState);
+            Assert.Null(job.FaultReason);
+            Assert.Null(job.Completed);
+        }
+
+        [Fact]
+        public async Task KeepsJobThatStartedRecentlyWithStaleAliveSignal()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, state: JobState.Started, started: DateTimeOffset.UtcNow.AddMinutes(-5));
+            await SeedAliveStatus(factory, jobId, DateTimeOffset.UtcNow.AddDays(-1));
+
+            await jobStateRepository.FailHungJobs(Threshold);
+
+            Assert.Equal(JobState.Started, (await GetJob(factory, jobId)).CurrentState);
+        }
+
+        [Fact]
+        public async Task KeepsJobWaitingForDelayedRetryWithAliveTimestampInTheFuture()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, state: JobState.Started, started: DateTimeOffset.UtcNow.AddHours(-2));
+            await SeedAliveStatus(factory, jobId, DateTimeOffset.UtcNow.AddHours(4));
+
+            await jobStateRepository.FailHungJobs(Threshold);
+
+            Assert.Equal(JobState.Started, (await GetJob(factory, jobId)).CurrentState);
+        }
+
+        [Fact]
+        public async Task FailsJobStartedBeforeThresholdWithoutAliveStatus()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, state: JobState.Started, started: DateTimeOffset.UtcNow.AddMinutes(-31));
+
+            await jobStateRepository.FailHungJobs(Threshold);
+
+            Assert.Equal(JobState.Failed, (await GetJob(factory, jobId)).CurrentState);
+        }
+
+        [Fact]
+        public async Task KeepsRecentlyStartedJobWithoutAliveStatus()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, state: JobState.Started, started: DateTimeOffset.UtcNow.AddMinutes(-29));
+
+            await jobStateRepository.FailHungJobs(Threshold);
+
+            Assert.Equal(JobState.Started, (await GetJob(factory, jobId)).CurrentState);
+        }
+
+        [Fact]
+        public async Task IgnoresAliveSignalOfOtherJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var hungJobId = await SeedJob(factory, state: JobState.Started, started: DateTimeOffset.UtcNow.AddHours(-2));
+            var aliveJobId = await SeedJob(factory, state: JobState.Started, started: DateTimeOffset.UtcNow.AddHours(-2));
+            await SeedAliveStatus(factory, hungJobId, DateTimeOffset.UtcNow.AddHours(-1));
+            await SeedAliveStatus(factory, aliveJobId, DateTimeOffset.UtcNow);
+
+            await jobStateRepository.FailHungJobs(Threshold);
+
+            Assert.Equal(JobState.Failed, (await GetJob(factory, hungJobId)).CurrentState);
+            Assert.Equal(JobState.Started, (await GetJob(factory, aliveJobId)).CurrentState);
+        }
+
+        [Theory]
+        [InlineData(JobState.Created)]
+        [InlineData(JobState.Completed)]
+        [InlineData(JobState.Failed)]
+        public async Task KeepsJobThatIsNotStarted(JobState state)
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var completed = DateTimeOffset.UtcNow.AddHours(-1);
+            var jobId = await SeedJob(factory, state: state, started: DateTimeOffset.UtcNow.AddDays(-2), completed: completed, faultReason: "original reason");
+            await SeedAliveStatus(factory, jobId, DateTimeOffset.UtcNow.AddDays(-2));
+
+            await jobStateRepository.FailHungJobs(Threshold);
+
+            var job = await GetJob(factory, jobId);
+            Assert.Equal(state, job.CurrentState);
+            Assert.Equal("original reason", job.FaultReason);
+        }
+
+        [Fact]
+        public async Task KeepsCreatedJobThatNeverStarted()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory);
+            await SeedAliveStatus(factory, jobId, DateTimeOffset.UtcNow.AddDays(-2));
+
+            await jobStateRepository.FailHungJobs(Threshold);
+
+            Assert.Equal(JobState.Created, (await GetJob(factory, jobId)).CurrentState);
         }
 
         [Fact]
         public async Task KeepsRecurringJobs()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobStateRepository(factory);
+            var jobStateRepository = new JobStateRepository(factory);
             var jobId = await SeedJob(factory, state: JobState.Started, started: DateTimeOffset.UtcNow.AddDays(-2), isRecurring: true);
 
-            await repository.FailUncompletedJobsOlderThan(TimeSpan.FromDays(1));
+            await jobStateRepository.FailHungJobs(Threshold);
 
-            await using var context = await factory.CreateDbContextAsync();
-            var job = await context.Jobs.SingleAsync(j => j.JobIdentifier == jobId.InnerId);
-            Assert.Equal(JobState.Started, job.CurrentState);
+            Assert.Equal(JobState.Started, (await GetJob(factory, jobId)).CurrentState);
+        }
+
+        [Theory]
+        [InlineData(JobState.Started)]
+        [InlineData(JobState.Completed)]
+        public async Task LeavesFailedJobCorrectableByLateStateUpdate(JobState lateState)
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, state: JobState.Started, started: DateTimeOffset.UtcNow.AddHours(-2));
+            await jobStateRepository.FailHungJobs(Threshold);
+
+            await jobStateRepository.UpdateJobState(new Flowly.Jobs.Messages.FlowlysysUpdateJobStateMessage(jobId, lateState, DateTime.UtcNow));
+            await jobStateRepository.FailHungJobs(Threshold);
+
+            Assert.Equal(lateState, (await GetJob(factory, jobId)).CurrentState);
         }
     }
 
@@ -560,6 +649,19 @@ public class JobStateRepositoryTests
         await context.SaveChangesAsync();
 
         return jobId;
+    }
+
+    private static async Task SeedAliveStatus(SqliteDbContextFactory factory, JobId jobId, DateTimeOffset lastAlive)
+    {
+        await using var context = await factory.CreateDbContextAsync();
+        context.JobAliveStatuses.Add(new JobAliveStatus { JobIdentifier = jobId.InnerId, LastAliveTimestamp = lastAlive });
+        await context.SaveChangesAsync();
+    }
+
+    private static async Task<Job> GetJob(SqliteDbContextFactory factory, JobId jobId)
+    {
+        await using var context = await factory.CreateDbContextAsync();
+        return await context.Jobs.AsNoTracking().SingleAsync(j => j.JobIdentifier == jobId.InnerId);
     }
 
     private static async Task SetJobStarted(SqliteDbContextFactory factory, JobId jobId)

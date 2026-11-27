@@ -167,18 +167,18 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
             .ToListAsync();
     }
 
-    public async Task FailUncompletedJobsOlderThan(TimeSpan age)
+    public async Task FailHungJobs(TimeSpan threshold)
     {
         await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
 
         DateTimeOffset? now = DateTimeOffset.UtcNow;
-        var cutoffTime = now.Value - age;
+        var cutoffTime = now.Value - threshold;
 
         await context.Jobs
             .Where(x => x.IsRecurringJob == false &&
-                        x.CurrentState != JobState.Completed &&
-                        x.CurrentState != JobState.Failed &&
-                        x.Started < cutoffTime)
+                        x.CurrentState == JobState.Started &&
+                        x.Started < cutoffTime &&
+                        context.JobAliveStatuses.Any(y => y.JobIdentifier == x.JobIdentifier && y.LastAliveTimestamp >= cutoffTime) == false)
             .ExecuteUpdateAsync(x => x
                 .SetProperty(p => p.Completed, _ => now)
                 .SetProperty(p => p.FaultReason, _ => "Hung job")

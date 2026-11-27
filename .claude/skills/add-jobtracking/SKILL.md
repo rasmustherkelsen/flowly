@@ -282,9 +282,11 @@ Create `JobTracker/Properties/launchSettings.json`:
 
 ## Final step — Regenerate sbconfig.json (ASB emulator / Docker Compose only)
 
-This step applies **only** when the solution uses the Azure Service Bus **emulator** running under Docker Compose. When targeting the real Azure Service Bus, `CreateTopology = true` (the default) creates execution lane queues at startup and no `sbconfig.json` is involved.
+This step applies **only** when the solution uses the Azure Service Bus **emulator** running under Docker Compose. When targeting the real Azure Service Bus, `CreateTopology = true` (the default) creates the queues at startup and no `sbconfig.json` is involved.
 
-Job tracking registers internal maintenance jobs (`RemoveOldJobsRecurringJob`, `FailHungJobsRecurringJob`) that use execution lane queues. The emulator must have these queues pre-created.
+Job tracking receives internal messages (job created, state changes, alive signals) on its own queues, whose names start with `flowlysys-`. The emulator must have these queues pre-created.
+
+The maintenance that deletes old jobs and marks hung jobs as failed (no sign of life for 30 minutes) is a background service in the tracking project and uses no queue.
 
 Check whether a `sbconfig.json` exists at the repo root or alongside `docker-compose.yml`:
 

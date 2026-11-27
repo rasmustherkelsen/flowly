@@ -7,12 +7,17 @@ using Microsoft.Extensions.Logging;
 
 namespace Flowly.Jobs.BackgroundServices;
 
-internal class JobMessageHandlingStrategy<TMessage>(IServiceScopeFactory serviceScopeFactory, IHandlerStepRunner handlerStepRunner) : IMessageHandlingStrategy<TMessage>
+internal class JobMessageHandlingStrategy<TMessage>(
+    IServiceScopeFactory serviceScopeFactory,
+    IHandlerStepRunner handlerStepRunner,
+    ILogger<JobMessageHandlingStrategy<TMessage>> logger) : IMessageHandlingStrategy<TMessage>
     where TMessage : class, IJobMessage
 {
+    internal TimeSpan AliveSignalInterval { get; init; } = TimeSpan.FromSeconds(30);
+
     public async Task HandleMessage(IReceivedMessage<TMessage> receivedMessage, IServiceProvider serviceProvider, CancellationToken cancellationToken)
     {
-        var jobId = new JobId(Guid.Parse(receivedMessage.Properties.MessageId));
+        var jobId = ResolveJobId(receivedMessage);
         var jobHandler = serviceProvider.GetRequiredService<JobHandler<TMessage>>();
         var messageSender = serviceProvider.GetRequiredService<IMessageSender>();
 
@@ -51,9 +56,12 @@ internal class JobMessageHandlingStrategy<TMessage>(IServiceScopeFactory service
         await messageSender.Send(new FlowlysysUpdateJobStateMessage(jobId, JobState.Completed, DateTime.UtcNow), cancellationToken);
     }
 
+    public async Task OnRetryScheduled(IReceivedMessage<TMessage> receivedMessage, DateTimeOffset scheduledTime, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+        => await serviceProvider.GetRequiredService<IMessageSender>().Send(new FlowlysysJobIsAliveMessage(ResolveJobId(receivedMessage), scheduledTime), cancellationToken);
+
     public async Task OnRetriesExhausted(IReceivedMessage<TMessage> receivedMessage, Exception exception, IServiceProvider serviceProvider, CancellationToken cancellationToken)
     {
-        var jobId = exception is JobException je ? je.JobId : new JobId(Guid.Parse(receivedMessage.Properties.MessageId));
+        var jobId = exception is JobException je ? je.JobId : ResolveJobId(receivedMessage);
         var reason = exception is JobException je2 ? je2.InnerException?.Message ?? je2.Message : exception.Message;
 
         var messageSender = serviceProvider.GetRequiredService<IMessageSender>();
@@ -73,14 +81,31 @@ internal class JobMessageHandlingStrategy<TMessage>(IServiceScopeFactory service
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
-                await using var scope = serviceScopeFactory.CreateAsyncScope();
-                var messageSender = scope.ServiceProvider.GetRequiredService<IMessageSender>();
-                await messageSender.Send(new FlowlysysJobIsAliveMessage(jobId, DateTime.UtcNow), cancellationToken);
+                await Task.Delay(AliveSignalInterval, cancellationToken);
+                await TrySendAliveSignal(jobId, cancellationToken);
             }
         }
         catch (OperationCanceledException)
         {
         }
     }
+
+    private async Task TrySendAliveSignal(JobId jobId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var scope = serviceScopeFactory.CreateAsyncScope();
+            var messageSender = scope.ServiceProvider.GetRequiredService<IMessageSender>();
+            await messageSender.Send(new FlowlysysJobIsAliveMessage(jobId, DateTime.UtcNow), cancellationToken);
+        }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "The alive signal of job {JobId} could not be sent and is sent again after {AliveSignalInterval}", jobId.InnerId, AliveSignalInterval);
+        }
+    }
+
+    private static JobId ResolveJobId(IReceivedMessage<TMessage> receivedMessage) => new(Guid.Parse(receivedMessage.Properties.MessageId));
 }

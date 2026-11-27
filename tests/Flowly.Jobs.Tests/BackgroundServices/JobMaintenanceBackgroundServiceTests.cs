@@ -10,15 +10,15 @@ public class JobMaintenanceBackgroundServiceTests
     public class PerformMaintenance
     {
         [Fact]
-        public async Task AlwaysFailsUncompletedJobsOlderThanHungJobThreshold()
+        public async Task AlwaysFailsJobsWithoutSignOfLifeForThirtyMinutes()
         {
             var repository = new FakeJobStateRepository();
             var service = BuildService(new JobStateTrackingOptions());
 
             await service.PerformMaintenance(repository);
 
-            var age = Assert.Single(repository.UncompletedFailedOlderThan);
-            Assert.Equal(JobMaintenanceBackgroundService.HungJobThreshold, age);
+            var threshold = Assert.Single(repository.HungJobThresholds);
+            Assert.Equal(TimeSpan.FromMinutes(30), threshold);
         }
 
         [Fact]
@@ -79,7 +79,7 @@ public class JobMaintenanceBackgroundServiceTests
 
             await service.PerformMaintenance(repository);
 
-            Assert.Single(repository.UncompletedFailedOlderThan);
+            Assert.Single(repository.HungJobThresholds);
             Assert.Single(repository.CompletedJobsRemovedOlderThan);
             Assert.Single(repository.FailedJobsRemovedOlderThan);
         }
