@@ -7,11 +7,13 @@ using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Tests.Fakes;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
+using Flowly.Tests.MessageInfrastructure.Telemetry;
 
 namespace Flowly.Tests.MessageInfrastructure.Events;
 
 public class EventSubmitterTests
 {
+    [Collection(TelemetryTestCollection.Name)]
     public class Raise
     {
         [Fact]
@@ -176,6 +178,30 @@ public class EventSubmitterTests
 
             Assert.Single(secondaryPublisher.SentMessages);
         }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        public async Task SetsTheOutcomeOnlyOnTheSpanStartedForTheEvent(SpanAvailability spanAvailability, string outcome)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var eventPublisherInstrumentation = new EventPublisherInstrumentation();
+            IMessageBusSender publisher = outcome == "failed" ? new ThrowingEventPublisher(new InvalidOperationException("boom")) : new CapturingEventPublisher();
+            var eventSubmitter = new EventSubmitter<OrderPlaced>(
+                new SingleClientRegistry(new FakeEventCapableClient(publisher), "primary"),
+                "order-placed",
+                "primary",
+                eventPublisherInstrumentation,
+                SendStepRunner.None);
+
+            await Record.ExceptionAsync(() => eventSubmitter.Raise(new OrderPlaced("x")));
+
+            spanScenario.AssertOutcome("flowly.event.raise order-placed", outcome);
+        }
     }
 
     public class WhenEventImplementsIOpenTelemetryTagsProvider
@@ -204,6 +230,24 @@ public class EventSubmitterTests
             await eventSubmitter.Raise(new OrderPlaced("x"));
 
             Assert.Null(instrumentation.Activity.GetTagItem("order.id"));
+        }
+
+        [Fact]
+        public async Task WhenTheTagCodeThrows_PublishesNothingMarksTheSpanFailedRecordsTheFailureAndRethrows()
+        {
+            var publisher = new CapturingEventPublisher();
+            var instrumentation = new ActivityReturningStubInstrumentation();
+            var registry = new SingleClientRegistry(new FakeEventCapableClient(publisher), "primary");
+            var eventSubmitter = new EventSubmitter<ThrowingTagsOrderPlaced>(registry, "order-placed", "primary", instrumentation, SendStepRunner.None);
+            var orderPlaced = new ThrowingTagsOrderPlaced(new InvalidOperationException("boom"));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => eventSubmitter.Raise(orderPlaced));
+
+            Assert.Same(orderPlaced.Exception, exception);
+            Assert.Empty(publisher.SentMessages);
+            Assert.Equal("failed", instrumentation.Activity.GetTagItem("outcome"));
+            Assert.Equal(ActivityStatusCode.Error, instrumentation.Activity.Status);
+            Assert.Equal(["order-placed"], instrumentation.Failed);
         }
     }
 
@@ -412,6 +456,11 @@ public class EventSubmitterTests
             [new("order.id", OrderId)];
     }
 
+    private record ThrowingTagsOrderPlaced(Exception Exception) : IOpenTelemetryTagsProvider
+    {
+        public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() => throw Exception;
+    }
+
     private class SingleClientRegistry(IMessageBusClient client, string primaryProviderName) : IMessageBusClientRegistry
     {
         public string PrimaryProviderName { get; } = primaryProviderName;
@@ -610,6 +659,7 @@ public class EventSubmitterTests
     private class ActivityReturningStubInstrumentation : IEventPublisherInstrumentation
     {
         public Activity Activity { get; } = new Activity("flowly.event.raise test").Start();
+        public List<string> Failed { get; } = [];
 
         public bool IsEnabled => true;
 
@@ -617,7 +667,7 @@ public class EventSubmitterTests
 
         public void RecordRaised(string topicName, double durationMs) { }
 
-        public void RecordFailed(string topicName) { }
+        public void RecordFailed(string topicName) => Failed.Add(topicName);
     }
 
     private class StubPublisherInstrumentation : IEventPublisherInstrumentation

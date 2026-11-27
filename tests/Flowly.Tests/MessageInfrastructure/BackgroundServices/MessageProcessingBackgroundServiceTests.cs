@@ -11,6 +11,7 @@ using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Flowly.Tests.MessageInfrastructure.Telemetry;
 
 namespace Flowly.Tests.MessageInfrastructure.BackgroundServices;
 
@@ -184,6 +185,7 @@ public class MessageProcessingBackgroundServiceTests
         }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class OnProcessMessage
     {
         [Fact]
@@ -221,8 +223,58 @@ public class MessageProcessingBackgroundServiceTests
 
             Assert.Equal(2, scopeFactory.ScopesCreated);
         }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.Started, "retry")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.NoListener, "retry")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "retry")]
+        public async Task SetsTheOutcomeOnlyOnTheSpanStartedForTheMessage(SpanAvailability spanAvailability, string outcome)
+        {
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var (messageProcessingBackgroundService, client) = BuildWithSteps(
+                [],
+                outcome == "success" ? [] : [typeof(ThrowingStep)],
+                maxRetries: outcome == "retry" ? 1 : 0,
+                instrumentation: handlerInstrumentation);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello")));
+
+            spanScenario.AssertOutcome("flowly.handle test-queue", outcome);
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task WhenTheRetryRepublishFails_SetsFailedOnlyOnTheSpanStartedForTheMessageAndRethrows(SpanAvailability spanAvailability)
+        {
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var (messageProcessingBackgroundService, client) = BuildWithSteps([], [typeof(ThrowingStep)], maxRetries: 1, instrumentation: handlerInstrumentation);
+            var republishFailure = new InvalidOperationException("broker down");
+            client.FailureToThrowOnCreateMessageBusSender = republishFailure;
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            using var spanScenario = new SpanScenario(spanAvailability);
+            var receivedMessage = new FakeReceivedMessage<TestMessage>(new TestMessage("hello"));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => processor.FireProcessMessage(receivedMessage));
+
+            Assert.Same(republishFailure, exception);
+            Assert.False(receivedMessage.Completed);
+            spanScenario.AssertOutcome("flowly.handle test-queue", "failed");
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+        }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class OnProcessMessageWithCorruptBody
     {
         [Fact]
@@ -275,8 +327,26 @@ public class MessageProcessingBackgroundServiceTests
 
             Assert.Null(exception);
         }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task SetsFailedOnlyOnTheSpanStartedForTheMessage(SpanAvailability spanAvailability)
+        {
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var (messageProcessingBackgroundService, client) = BuildWithSteps([], [], instrumentation: handlerInstrumentation);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new ThrowingReceivedMessage<TestMessage>());
+
+            spanScenario.AssertOutcome("flowly.handle test-queue", "failed");
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+        }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class OnProcessMessageWithNonRetryableFailure
     {
         [Fact]
@@ -364,6 +434,25 @@ public class MessageProcessingBackgroundServiceTests
             Assert.False(receivedMessage.DeadLettered);
             Assert.Equal(1, instrumentation.RetriedCount);
             Assert.Equal(0, instrumentation.FailedCount);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task SetsFailedOnlyOnTheSpanStartedForTheMessage(SpanAvailability spanAvailability)
+        {
+            var flowlyOptions = new FlowlyOptions();
+            flowlyOptions.NonRetryable<InvalidOperationException>();
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var (messageProcessingBackgroundService, client) = BuildWithSteps([], [typeof(ThrowingStep)], maxRetries: 1, instrumentation: handlerInstrumentation, flowlyOptions: flowlyOptions);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello")));
+
+            spanScenario.AssertOutcome("flowly.handle test-queue", "failed");
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
         }
     }
 
@@ -695,14 +784,35 @@ public class MessageProcessingBackgroundServiceTests
 
             Assert.Null(instrumentation.Activity.GetTagItem("order.id"));
         }
+
+        [Fact]
+        public async Task WhenTheTagCodeThrows_MarksTheHandlerSpanFailedAndRethrowsWithoutSettlingTheMessage()
+        {
+            var instrumentation = new ActivityReturningHandlerInstrumentation();
+            var (service, client) = BuildTagged(instrumentation);
+            await service.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            var tagsException = new InvalidOperationException("boom");
+            var receivedMessage = new FakeReceivedMessage<TaggedTestMessage>(new TaggedTestMessage("order-123", tagsException));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => processor.FireProcessMessage(receivedMessage));
+
+            await service.StopAsync(CancellationToken.None);
+            Assert.Same(tagsException, exception);
+            Assert.False(receivedMessage.Completed);
+            Assert.False(receivedMessage.DeadLettered);
+            Assert.Equal("failed", instrumentation.Activity.GetTagItem("outcome"));
+            Assert.Equal(ActivityStatusCode.Error, instrumentation.Activity.Status);
+        }
     }
 
     private record TestMessage(string Value);
 
-    private record TaggedTestMessage(string OrderId) : IOpenTelemetryTagsProvider
+    private record TaggedTestMessage(string OrderId, Exception? TagsException = null) : IOpenTelemetryTagsProvider
     {
         public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() =>
-            [new("order.id", OrderId)];
+            TagsException is null ? [new("order.id", OrderId)] : throw TagsException;
     }
 
     private class NoOpTaggedHandler : MessageHandler<TaggedTestMessage>
@@ -971,6 +1081,8 @@ public class MessageProcessingBackgroundServiceTests
 
         public List<MessageProperties> RepublishedProperties { get; } = [];
 
+        public Exception? FailureToThrowOnCreateMessageBusSender { get; set; }
+
         public Task<IMessageBusProcessor<TMessage>> CreateProcessor<TMessage>(string queueName, MessageBusProcessorOptions options)
         {
             var processor = new FakeMessageBusProcessor<TMessage>(queueName, options);
@@ -989,7 +1101,9 @@ public class MessageProcessingBackgroundServiceTests
         }
 
         public Task<IMessageBusSender> CreateMessageBusSender(string queueName)
-            => Task.FromResult<IMessageBusSender>(new RecordingMessageBusSender(RepublishedRetryCounts, RepublishedProperties));
+            => FailureToThrowOnCreateMessageBusSender is null
+                ? Task.FromResult<IMessageBusSender>(new RecordingMessageBusSender(RepublishedRetryCounts, RepublishedProperties))
+                : Task.FromException<IMessageBusSender>(FailureToThrowOnCreateMessageBusSender);
 
         public Task<IDeadLetterReceiver> CreateDeadLetterReceiver(string queueName)
         {

@@ -266,6 +266,30 @@ public class MessageSubmitterTests
             Assert.Single(instrumentation.Failed);
         }
 
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        public async Task SetsTheOutcomeOnlyOnTheSpanStartedForTheSend(SpanAvailability spanAvailability, string outcome)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var submitterInstrumentation = new SubmitterInstrumentation();
+            IMessageBusSender sender = outcome == "failed" ? new ThrowingSender(new InvalidOperationException("boom")) : new CapturingSender();
+            var messageSubmitter = new MessageSubmitter<OrderPlaced>(
+                new SingleClientRegistry(new FakeMessageBusClient(sender), "primary"),
+                "order-placed",
+                "primary",
+                submitterInstrumentation,
+                SendStepRunner.None);
+
+            await Record.ExceptionAsync(() => messageSubmitter.Submit(new OrderPlaced("x")));
+
+            spanScenario.AssertOutcome("flowly.send order-placed", outcome);
+        }
+
         private static MessageSubmitter<OrderPlaced> CreateMessageSubmitter(
             ITransportClient client,
             bool isStream,
@@ -310,6 +334,24 @@ public class MessageSubmitterTests
             await messageSubmitter.Submit(new OrderPlaced("x"), CancellationToken.None);
 
             Assert.Null(instrumentation.Activity.GetTagItem("order.id"));
+        }
+
+        [Fact]
+        public async Task WhenTheTagCodeThrows_SendsNothingMarksTheSpanFailedRecordsTheFailureAndRethrows()
+        {
+            var instrumentation = new ActivityReturningStubInstrumentation();
+            var sender = new CapturingSender();
+            var registry = new SingleClientRegistry(new FakeMessageBusClient(sender), "primary");
+            var messageSubmitter = new MessageSubmitter<ThrowingTagsOrder>(registry, "orders", "primary", instrumentation, SendStepRunner.None);
+            var message = new ThrowingTagsOrder(new InvalidOperationException("boom"));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => messageSubmitter.Submit(message, CancellationToken.None));
+
+            Assert.Same(message.Exception, exception);
+            Assert.Empty(sender.SentMessages);
+            Assert.Equal("failed", instrumentation.Activity.GetTagItem("outcome"));
+            Assert.Equal(ActivityStatusCode.Error, instrumentation.Activity.Status);
+            Assert.Equal(["orders"], instrumentation.Failed);
         }
     }
 
@@ -591,6 +633,11 @@ public class MessageSubmitterTests
             [new("order.id", OrderId)];
     }
 
+    private record ThrowingTagsOrder(Exception Exception) : IOpenTelemetryTagsProvider
+    {
+        public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() => throw Exception;
+    }
+
     private sealed class SingleClientRegistry(IMessageBusClient client, string primary) : IMessageBusClientRegistry
     {
         public string PrimaryProviderName { get; } = primary;
@@ -696,6 +743,7 @@ public class MessageSubmitterTests
     private sealed class ActivityReturningStubInstrumentation : ISubmitterInstrumentation
     {
         public Activity Activity { get; } = new Activity("flowly.send test").Start();
+        public List<string> Failed { get; } = [];
 
         public bool IsEnabled => true;
 
@@ -703,7 +751,7 @@ public class MessageSubmitterTests
 
         public void RecordSent(string queueName, double durationMs) { }
 
-        public void RecordFailed(string queueName) { }
+        public void RecordFailed(string queueName) => Failed.Add(queueName);
     }
 
     private sealed class StubSubmitterInstrumentation : ISubmitterInstrumentation

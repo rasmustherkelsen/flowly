@@ -5,11 +5,14 @@ using Flowly.MessageInfrastructure.SendSteps;
 using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
+using Flowly.Tests.Fakes;
+using Flowly.Tests.MessageInfrastructure.Telemetry;
 
 namespace Flowly.Tests.MessageInfrastructure.Callers;
 
 public class CallSubmitterTests
 {
+    [Collection(TelemetryTestCollection.Name)]
     public class Submit
     {
         [Fact]
@@ -100,6 +103,26 @@ public class CallSubmitterTests
         }
 
         [Fact]
+        public async Task WhenTheTagCodeThrows_RegistersNoPendingCallSendsNothingMarksTheSpanFailedRecordsTheFailureAndRethrows()
+        {
+            var instrumentation = new ActivityCapturingCallerInstrumentation();
+            var registry = new RecordingRegistry();
+            var sender = new CapturingSender();
+            var clientRegistry = new FakeClientRegistry(new FakeMessageBusClient(sender));
+            var callSubmitter = new CallSubmitter<ThrowingTagsPingMessage, PongMessage>(clientRegistry, "ping", "ping-reply-sender", "stub", TimeSpan.FromSeconds(5), registry, instrumentation, SendStepRunner.None);
+            var message = new ThrowingTagsPingMessage(new InvalidOperationException("boom"));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => callSubmitter.Submit(message, CancellationToken.None));
+
+            Assert.Same(message.Exception, exception);
+            Assert.Empty(registry.Registered);
+            Assert.Equal(0, sender.Sent);
+            Assert.Equal("failed", instrumentation.CapturedActivity?.GetTagItem("outcome"));
+            Assert.Equal(ActivityStatusCode.Error, instrumentation.CapturedActivity?.Status);
+            Assert.Equal(["ping"], instrumentation.Failed);
+        }
+
+        [Fact]
         public async Task SendsMessageWithCorrelationIdMatchingStartCallingArg()
         {
             var instrumentation = new CapturingCallerInstrumentation();
@@ -146,6 +169,25 @@ public class CallSubmitterTests
             await callSubmitter.Submit(new PingMessage("hi"), CancellationToken.None);
 
             Assert.Equal("ping-reply-sender", capturingSender.LastProperties?.ReplyTo);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        public async Task SetsTheOutcomeOnlyOnTheSpanStartedForTheCall(SpanAvailability spanAvailability, string outcome)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var callerInstrumentation = new CallerInstrumentation();
+            IMessageBusSender sender = outcome == "failed" ? new ThrowingSender(new InvalidOperationException("boom")) : new CapturingSender();
+            var callSubmitter = CreateSubmitter(callerInstrumentation, sender);
+
+            await Record.ExceptionAsync(() => callSubmitter.Submit(new PingMessage("hi"), CancellationToken.None));
+
+            spanScenario.AssertOutcome("flowly.call ping", outcome);
         }
     }
 
@@ -349,6 +391,11 @@ public class CallSubmitterTests
             [new("order.id", OrderId)];
     }
 
+    private record ThrowingTagsPingMessage(Exception Exception) : IReturns<PongMessage>, IOpenTelemetryTagsProvider
+    {
+        public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() => throw Exception;
+    }
+
     private record PongMessage(string Echo);
 
     private sealed class RecordingRegistry : IPendingCallRegistry<PongMessage>
@@ -452,6 +499,7 @@ public class CallSubmitterTests
     private sealed class ActivityCapturingCallerInstrumentation : ICallerInstrumentation
     {
         public Activity? CapturedActivity { get; private set; }
+        public List<string> Failed { get; } = [];
 
         public Activity? StartCalling(string callQueueName, string messagingSystem, string messageId, string correlationId)
         {
@@ -461,7 +509,7 @@ public class CallSubmitterTests
 
         public void RecordSucceeded(string callQueueName, double durationMs) { }
 
-        public void RecordFailed(string callQueueName) { }
+        public void RecordFailed(string callQueueName) => Failed.Add(callQueueName);
 
         public Activity? StartReceivingResponse(string replyQueueName, string messagingSystem, ActivityContext parentContext, string messageId, string correlationId) => null;
     }

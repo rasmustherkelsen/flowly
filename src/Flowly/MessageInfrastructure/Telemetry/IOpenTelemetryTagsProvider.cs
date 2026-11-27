@@ -12,6 +12,9 @@ namespace Flowly.MessageInfrastructure.Telemetry;
 ///     Tags appear on the span in Jaeger (and any OTel-compatible backend) and can be used to filter and
 ///     correlate traces by business-level values such as order IDs, customer IDs, or tenant identifiers.
 ///     Avoid returning high-cardinality values as metric dimensions — tags are traces-only.
+///     The method runs only when the span is started. An exception it throws marks that span as failed: on the sending side nothing is
+///     sent and the exception reaches the caller; on the receiving side it escapes before the handler runs, and Flowly neither
+///     completes nor dead-letters the message.
 /// </remarks>
 /// <example>
 ///     <code>

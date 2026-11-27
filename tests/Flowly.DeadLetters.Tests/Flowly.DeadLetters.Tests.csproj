@@ -26,6 +26,11 @@
     </ItemGroup>
 
     <ItemGroup>
+        <Compile Include="..\Flowly.Tests\Fakes\SpanAvailability.cs" Link="Fakes\SpanAvailability.cs" />
+        <Compile Include="..\Flowly.Tests\Fakes\SpanScenario.cs" Link="Fakes\SpanScenario.cs" />
+    </ItemGroup>
+
+    <ItemGroup>
         <Using Include="Xunit" />
     </ItemGroup>
 

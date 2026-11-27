@@ -12,6 +12,7 @@ internal class FakeDeadLetterRepository : IDeadLetterRepository
     public string? RequeuedReplacementMessageBody { get; private set; }
     public string? RevertedMessageId { get; private set; }
     public bool MarkAsRequeuedResult { get; set; } = true;
+    public Exception? FailureToThrowOnMarkAsRequeued { get; set; }
     public bool DeletePendingResult { get; set; } = true;
     public string? DeletedMessageId { get; private set; }
     public int RequeuedOlderThanCountToReturn { get; set; }
@@ -59,6 +60,9 @@ internal class FakeDeadLetterRepository : IDeadLetterRepository
 
     public Task<bool> MarkAsRequeued(string messageId, string? requeuedBy, string? replacementMessageBody = null, CancellationToken cancellationToken = default)
     {
+        if (FailureToThrowOnMarkAsRequeued != null)
+            throw FailureToThrowOnMarkAsRequeued;
+
         if (!MarkAsRequeuedResult)
             return Task.FromResult(false);
 

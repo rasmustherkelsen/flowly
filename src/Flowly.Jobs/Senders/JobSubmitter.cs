@@ -47,10 +47,12 @@ internal class JobSubmitter<TMessage>(
             var messageBusSender = await client.CreateMessageBusSender(queueName);
             await messageBusSender.SendMessage(message, new MessageProperties(messageId, string.Empty) { CustomProperties = customProperties ?? CustomMessageProperties.Empty },
                 cancellationToken);
+            activity.MarkSucceeded();
             submitterInstrumentation.RecordSent(queueName, sw.Elapsed.TotalMilliseconds);
         }
         catch
         {
+            activity.MarkFailed();
             submitterInstrumentation.RecordFailed(queueName);
             throw;
         }
