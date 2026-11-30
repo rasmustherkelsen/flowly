@@ -285,6 +285,38 @@ public class JobStateRepositoryTests
             Assert.Null(job.Started);
             Assert.Null(job.Completed);
         }
+
+        [Fact]
+        public async Task WhenJobTypeDoesNotExist_ReturnsTheGivenJobId()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            var jobId = new JobId();
+
+            var storedJobId = await repository.CreateRecurringJobState(
+                new Flowly.Jobs.Messages.FlowlysysCreateRecurringJobStateMessage(UniqueTypeName(), "desc", DateTime.UtcNow, "0 1 * * *"),
+                jobId);
+
+            Assert.Equal(jobId, storedJobId);
+        }
+
+        [Fact]
+        public async Task WhenJobTypeAlreadyExists_ReturnsTheExistingJobId()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            var typeName = UniqueTypeName();
+            var originalJobId = new JobId();
+            await repository.CreateRecurringJobState(
+                new Flowly.Jobs.Messages.FlowlysysCreateRecurringJobStateMessage(typeName, "desc", DateTime.UtcNow, "0 1 * * *"),
+                originalJobId);
+
+            var storedJobId = await repository.CreateRecurringJobState(
+                new Flowly.Jobs.Messages.FlowlysysCreateRecurringJobStateMessage(typeName, "desc", DateTime.UtcNow, "0 3 * * *"),
+                new JobId());
+
+            Assert.Equal(originalJobId, storedJobId);
+        }
     }
 
     public class FlowlysysUpdateJobStateMessage
@@ -1185,6 +1217,61 @@ public class JobStateRepositoryTests
             await using var context = await factory.CreateDbContextAsync();
             Assert.True(await context.Jobs.AnyAsync(j => j.JobIdentifier == jobId.InnerId));
         }
+
+        [Fact]
+        public async Task RemovesCustomStateAndAliveStatusOfRemovedJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, state: JobState.Completed, completed: DateTimeOffset.UtcNow.AddDays(-2));
+            await SeedRelatedRows(factory, jobId);
+
+            await repository.RemoveCompletedJobsOlderThan(TimeSpan.FromDays(1));
+
+            Assert.Equal((false, false), await RelatedRows(factory, jobId));
+        }
+
+        [Fact]
+        public async Task KeepsCustomStateAndAliveStatusOfKeptJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, state: JobState.Failed, completed: DateTimeOffset.UtcNow.AddDays(-2));
+            await SeedRelatedRows(factory, jobId);
+
+            await repository.RemoveCompletedJobsOlderThan(TimeSpan.FromDays(1));
+
+            Assert.Equal((true, true), await RelatedRows(factory, jobId));
+        }
+
+        [Fact]
+        public async Task KeepsCustomStateAndAliveStatusWithoutJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            var jobId = new JobId();
+            await SeedRelatedRows(factory, jobId);
+
+            await repository.RemoveCompletedJobsOlderThan(TimeSpan.FromDays(1));
+
+            Assert.Equal((true, true), await RelatedRows(factory, jobId));
+        }
+
+        [Fact]
+        public async Task RemovesEveryExpiredJobBeyondOneBatch()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            for (var i = 0; i < 1001; i++)
+                await SeedRelatedRows(factory, await SeedJob(factory, typeName: "BatchJobType", state: JobState.Completed, completed: DateTimeOffset.UtcNow.AddDays(-2)));
+
+            await repository.RemoveCompletedJobsOlderThan(TimeSpan.FromDays(1));
+
+            await using var context = await factory.CreateDbContextAsync();
+            Assert.False(await context.Jobs.AnyAsync());
+            Assert.False(await context.CustomJobStates.AnyAsync());
+            Assert.False(await context.JobAliveStatuses.AnyAsync());
+        }
     }
 
     public class RemoveFailedJobsOlderThan
@@ -1239,6 +1326,61 @@ public class JobStateRepositoryTests
 
             await using var context = await factory.CreateDbContextAsync();
             Assert.True(await context.Jobs.AnyAsync(j => j.JobIdentifier == jobId.InnerId));
+        }
+
+        [Fact]
+        public async Task RemovesCustomStateAndAliveStatusOfRemovedJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, state: JobState.Failed, completed: DateTimeOffset.UtcNow.AddDays(-2));
+            await SeedRelatedRows(factory, jobId);
+
+            await repository.RemoveFailedJobsOlderThan(TimeSpan.FromDays(1));
+
+            Assert.Equal((false, false), await RelatedRows(factory, jobId));
+        }
+
+        [Fact]
+        public async Task KeepsCustomStateAndAliveStatusOfKeptJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, state: JobState.Completed, completed: DateTimeOffset.UtcNow.AddDays(-2));
+            await SeedRelatedRows(factory, jobId);
+
+            await repository.RemoveFailedJobsOlderThan(TimeSpan.FromDays(1));
+
+            Assert.Equal((true, true), await RelatedRows(factory, jobId));
+        }
+
+        [Fact]
+        public async Task KeepsCustomStateAndAliveStatusWithoutJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            var jobId = new JobId();
+            await SeedRelatedRows(factory, jobId);
+
+            await repository.RemoveFailedJobsOlderThan(TimeSpan.FromDays(1));
+
+            Assert.Equal((true, true), await RelatedRows(factory, jobId));
+        }
+
+        [Fact]
+        public async Task RemovesEveryExpiredJobBeyondOneBatch()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            for (var i = 0; i < 1001; i++)
+                await SeedRelatedRows(factory, await SeedJob(factory, typeName: "BatchJobType", state: JobState.Failed, completed: DateTimeOffset.UtcNow.AddDays(-2)));
+
+            await repository.RemoveFailedJobsOlderThan(TimeSpan.FromDays(1));
+
+            await using var context = await factory.CreateDbContextAsync();
+            Assert.False(await context.Jobs.AnyAsync());
+            Assert.False(await context.CustomJobStates.AnyAsync());
+            Assert.False(await context.JobAliveStatuses.AnyAsync());
         }
     }
 
@@ -1607,6 +1749,22 @@ public class JobStateRepositoryTests
         await using var context = await factory.CreateDbContextAsync();
         context.JobAliveStatuses.Add(new JobAliveStatus { JobIdentifier = jobId.InnerId, LastAliveTimestamp = lastAlive });
         await context.SaveChangesAsync();
+    }
+
+    private static async Task SeedRelatedRows(SqliteDbContextFactory factory, JobId jobId)
+    {
+        await using var context = await factory.CreateDbContextAsync();
+        context.CustomJobStates.Add(new CustomJobState { JobIdentifier = jobId.InnerId, CustomState = "{}" });
+        context.JobAliveStatuses.Add(new JobAliveStatus { JobIdentifier = jobId.InnerId, LastAliveTimestamp = DateTimeOffset.UtcNow.AddDays(-2) });
+        await context.SaveChangesAsync();
+    }
+
+    private static async Task<(bool CustomState, bool AliveStatus)> RelatedRows(SqliteDbContextFactory factory, JobId jobId)
+    {
+        await using var context = await factory.CreateDbContextAsync();
+        return (
+            await context.CustomJobStates.AnyAsync(x => x.JobIdentifier == jobId.InnerId),
+            await context.JobAliveStatuses.AnyAsync(x => x.JobIdentifier == jobId.InnerId));
     }
 
     private static async Task<Job> GetJob(SqliteDbContextFactory factory, JobId jobId)

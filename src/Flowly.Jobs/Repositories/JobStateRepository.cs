@@ -10,6 +10,8 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
 {
     internal const string HungJobFaultReason = "Hung job";
 
+    private const int RemoveJobsBatchSize = 1000;
+
     private static readonly ConcurrentDictionary<string, long> JobTypeCache = new();
 
     private static readonly SemaphoreSlim ReadSemaphore = new(1, 1);
@@ -35,11 +37,16 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
         await context.SaveChangesAsync();
     }
 
-    public async Task CreateRecurringJobState(FlowlysysCreateRecurringJobStateMessage flowlysysCreateRecurringJobStateMessage, JobId jobId)
+    public async Task<JobId> CreateRecurringJobState(FlowlysysCreateRecurringJobStateMessage flowlysysCreateRecurringJobStateMessage, JobId jobId)
     {
         await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
 
-        if (await context.Jobs.AnyAsync(x => x.JobType!.Name == flowlysysCreateRecurringJobStateMessage.JobTypeName))
+        var existingJobIdentifier = await context.Jobs
+            .Where(x => x.JobType!.Name == flowlysysCreateRecurringJobStateMessage.JobTypeName)
+            .Select(x => (Guid?)x.JobIdentifier)
+            .FirstOrDefaultAsync();
+
+        if (existingJobIdentifier.HasValue)
         {
             var cronExpression = flowlysysCreateRecurringJobStateMessage.CronExpression;
 
@@ -52,7 +59,7 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
                     .SetProperty(p => p.Triggered, _ => null)
                     .SetProperty(p => p.CurrentState, _ => JobState.Created));
 
-            return;
+            return new JobId(existingJobIdentifier.Value);
         }
 
         var job = new Job
@@ -69,6 +76,8 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
         await context.Jobs.AddAsync(job);
 
         await context.SaveChangesAsync();
+
+        return jobId;
     }
 
     public Task UpdateJobState(FlowlysysUpdateJobStateMessage flowlysysUpdateJobStateMessage)
@@ -97,27 +106,11 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
                 .SetProperty(p => p.EndedAttempt, p => endedAttempt ?? p.EndedAttempt));
     }
 
-    public async Task RemoveCompletedJobsOlderThan(TimeSpan age)
-    {
-        await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
+    public Task RemoveCompletedJobsOlderThan(TimeSpan age)
+        => RemoveJobsOlderThan(JobState.Completed, age);
 
-        var cutOffTime = DateTimeOffset.UtcNow - age;
-
-        await context.Jobs
-            .Where(x => x.IsRecurringJob == false && x.CurrentState == JobState.Completed && x.Completed < cutOffTime)
-            .ExecuteDeleteAsync();
-    }
-
-    public async Task RemoveFailedJobsOlderThan(TimeSpan age)
-    {
-        await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
-
-        var cutOffTime = DateTimeOffset.UtcNow - age;
-
-        await context.Jobs
-            .Where(x => x.IsRecurringJob == false && x.CurrentState == JobState.Failed && x.Completed < cutOffTime)
-            .ExecuteDeleteAsync();
-    }
+    public Task RemoveFailedJobsOlderThan(TimeSpan age)
+        => RemoveJobsOlderThan(JobState.Failed, age);
 
     public async Task<IReadOnlyCollection<JobInfo>> Query(JobQuery query)
     {
@@ -187,6 +180,54 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
                 .SetProperty(p => p.Completed, _ => now)
                 .SetProperty(p => p.FaultReason, _ => HungJobFaultReason)
                 .SetProperty(p => p.CurrentState, _ => JobState.Failed));
+    }
+
+    private async Task RemoveJobsOlderThan(JobState state, TimeSpan age)
+    {
+        await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
+
+        var cutOffTime = DateTimeOffset.UtcNow - age;
+
+        var expiredJobs = context.Jobs
+            .Where(x => x.IsRecurringJob == false && x.CurrentState == state && x.Completed < cutOffTime);
+
+        while (true)
+        {
+            var jobIdentifiers = await expiredJobs
+                .Select(x => x.JobIdentifier)
+                .Take(RemoveJobsBatchSize)
+                .ToListAsync();
+
+            if (jobIdentifiers.Count == 0)
+                return;
+
+            await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            {
+                await using var transaction = await context.Database.BeginTransactionAsync();
+
+                await expiredJobs
+                    .Where(x => jobIdentifiers.Contains(x.JobIdentifier))
+                    .ExecuteDeleteAsync();
+
+                await RemoveRowsOfDeletedJobs(context, jobIdentifiers);
+
+                await transaction.CommitAsync();
+            });
+
+            if (jobIdentifiers.Count < RemoveJobsBatchSize)
+                return;
+        }
+    }
+
+    private static async Task RemoveRowsOfDeletedJobs(JobStateDataContext context, List<Guid> jobIdentifiers)
+    {
+        await context.CustomJobStates
+            .Where(x => jobIdentifiers.Contains(x.JobIdentifier) && context.Jobs.Any(y => y.JobIdentifier == x.JobIdentifier) == false)
+            .ExecuteDeleteAsync();
+
+        await context.JobAliveStatuses
+            .Where(x => jobIdentifiers.Contains(x.JobIdentifier) && context.Jobs.Any(y => y.JobIdentifier == x.JobIdentifier) == false)
+            .ExecuteDeleteAsync();
     }
 
     private async Task UpdateJobStarted(FlowlysysUpdateJobStateMessage flowlysysUpdateJobStateMessage)

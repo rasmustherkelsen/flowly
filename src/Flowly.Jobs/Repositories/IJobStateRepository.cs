@@ -8,7 +8,7 @@ internal interface IJobStateRepository
 {
     Task CreateJobState(FlowlysysCreateJobStateMessage flowlysysCreateJobStateMessage);
 
-    Task CreateRecurringJobState(FlowlysysCreateRecurringJobStateMessage flowlysysCreateRecurringJobStateMessage, JobId jobId);
+    Task<JobId> CreateRecurringJobState(FlowlysysCreateRecurringJobStateMessage flowlysysCreateRecurringJobStateMessage, JobId jobId);
 
     Task UpdateJobState(FlowlysysUpdateJobStateMessage flowlysysUpdateJobStateMessage);
 

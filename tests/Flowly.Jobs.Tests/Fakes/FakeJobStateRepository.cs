@@ -26,10 +26,12 @@ internal class FakeJobStateRepository : IJobStateRepository
         return Task.CompletedTask;
     }
 
-    public Task CreateRecurringJobState(FlowlysysCreateRecurringJobStateMessage flowlysysCreateRecurringJobStateMessage, JobId jobId)
+    public JobId? StoredRecurringJobId { get; set; }
+
+    public Task<JobId> CreateRecurringJobState(FlowlysysCreateRecurringJobStateMessage flowlysysCreateRecurringJobStateMessage, JobId jobId)
     {
         CreatedRecurringJobStates.Add((flowlysysCreateRecurringJobStateMessage, jobId));
-        return Task.CompletedTask;
+        return Task.FromResult(StoredRecurringJobId ?? jobId);
     }
 
     public Task UpdateJobState(FlowlysysUpdateJobStateMessage flowlysysUpdateJobStateMessage)

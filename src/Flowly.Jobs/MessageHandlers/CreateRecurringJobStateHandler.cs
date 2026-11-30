@@ -14,10 +14,8 @@ internal class CreateRecurringJobStateHandler(IJobStateRepository jobStateReposi
 
     public override async Task Handle(IMessageContext<FlowlysysCreateRecurringJobStateMessage> messageContext)
     {
-        var newJobId = new JobId();
+        var storedJobId = await jobStateRepository.CreateRecurringJobState(messageContext.Message, new JobId());
 
-        await Task.WhenAll(
-            jobStateRepository.CreateRecurringJobState(messageContext.Message, newJobId),
-            customJobStateRepository.CreateCustomJobState(newJobId));
+        await customJobStateRepository.CreateCustomJobState(storedJobId);
     }
 }

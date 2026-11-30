@@ -2,6 +2,8 @@ using Flowly.Jobs.DatabaseModel;
 using Flowly.Jobs.Model;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace Flowly.Jobs.SQLite.Tests.Migrations;
 
@@ -49,6 +51,40 @@ public class JobStateMigrationsTests
             var job = await context.Jobs.SingleAsync();
 
             Assert.Equal(triggered, job.Triggered);
+        }
+
+        [Fact]
+        public async Task RemovesCustomStatesAndAliveStatusesWithoutAJob()
+        {
+            await using var connection = new SqliteConnection("Data Source=:memory:");
+            await connection.OpenAsync();
+            await using var context = CreateContext(connection);
+            await context.GetService<IMigrator>().MigrateAsync("RecurringJobTriggered");
+            var jobType = new JobType { Name = "MigratedJob" };
+            context.JobTypes.Add(jobType);
+            await context.SaveChangesAsync();
+            var keptJobIdentifier = Guid.NewGuid();
+            var orphanedJobIdentifier = Guid.NewGuid();
+            context.Jobs.Add(new Job
+            {
+                JobIdentifier = keptJobIdentifier,
+                JobTypeId = jobType.Id,
+                JobTypeName = "MigratedJob",
+                Description = "desc",
+                Created = DateTimeOffset.UtcNow
+            });
+            foreach (var jobIdentifier in new[] { keptJobIdentifier, orphanedJobIdentifier })
+            {
+                context.CustomJobStates.Add(new CustomJobState { JobIdentifier = jobIdentifier, CustomState = "{}" });
+                context.JobAliveStatuses.Add(new JobAliveStatus { JobIdentifier = jobIdentifier, LastAliveTimestamp = DateTimeOffset.UtcNow });
+            }
+            await context.SaveChangesAsync();
+            context.ChangeTracker.Clear();
+
+            await context.Database.MigrateAsync();
+
+            Assert.Equal(keptJobIdentifier, (await context.CustomJobStates.SingleAsync()).JobIdentifier);
+            Assert.Equal(keptJobIdentifier, (await context.JobAliveStatuses.SingleAsync()).JobIdentifier);
         }
     }
 
