@@ -54,22 +54,31 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
     public async Task Stop(CancellationToken cancellationToken)
     {
-        await StopRecovery();
-        await _gate.WaitAsync(cancellationToken);
-
         try
         {
-            await CancelConsumer(cancellationToken);
+            await StopRecovery(cancellationToken);
+            await _gate.WaitAsync(cancellationToken);
+
+            try
+            {
+                await CancelConsumer(cancellationToken);
+            }
+            finally
+            {
+                _gate.Release();
+            }
         }
-        finally
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            _gate.Release();
+            settings?.Logger().LogWarning(
+                "Stopping the consumer of queue {QueueName} was cancelled before it had finished; the consumer is cancelled and its channel closed when the processor is disposed",
+                queueName);
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        await StopRecovery();
+        await StopRecovery(CancellationToken.None);
         await _gate.WaitAsync();
 
         try
@@ -104,7 +113,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         }
     }
 
-    private async Task StopRecovery()
+    private async Task StopRecovery(CancellationToken cancellationToken)
     {
         if (!_stopped.IsCancellationRequested)
             await _stopped.CancelAsync();
@@ -116,7 +125,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
             recoveryCompleted = RecoveryCompleted;
         }
 
-        await recoveryCompleted;
+        await recoveryCompleted.WaitAsync(cancellationToken);
     }
 
     private async Task CancelConsumer(CancellationToken cancellationToken)
@@ -273,13 +282,6 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         => !_stopped.IsCancellationRequested
            && (Volatile.Read(ref _consumer) is { IsCancelledByBroker: true } || (Channel is { IsClosed: true } && recoverySettings.IsConnectionOpen()));
 
-    private async Task<IChannel?> OpenNewChannel(RabbitMqChannelRecoverySettings recoverySettings)
-    {
-        await DiscardCurrentChannel(recoverySettings);
-
-        return await recoverySettings.ReopenChannel(_stopped.Token);
-    }
-
     private async Task DiscardCurrentChannel(RabbitMqChannelRecoverySettings recoverySettings)
     {
         if (Channel is null) return;
@@ -289,13 +291,19 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         Channel = null;
         ConsumerTag = null;
 
+        var logger = recoverySettings.Logger();
+        var release = ReleaseChannel(current, logger);
+
         try
         {
-            await ReleaseChannel(current, recoverySettings.Logger());
+            await release.WaitAsync(_stopped.Token);
         }
-        catch (Exception exception)
+        catch (OperationCanceledException) when (_stopped.IsCancellationRequested)
         {
-            recoverySettings.Logger().LogWarning(exception, "Releasing the channel of queue {QueueName} failed; consuming resumes on a new channel", queueName);
+            logger.LogWarning(
+                "The consumer of queue {QueueName} was stopped while its broker-closed channel was being released; the channel is closed and disposed in the background " +
+                "once the handlers still running on it have returned",
+                queueName);
         }
     }
 
@@ -303,15 +311,22 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
     {
         try
         {
-            await current.CloseAsync();
+            try
+            {
+                await current.CloseAsync();
+            }
+            catch (OperationInterruptedException exception)
+            {
+                logger.LogDebug(exception, "The channel of queue {QueueName} was already closed", queueName);
+            }
+            finally
+            {
+                await current.DisposeAsync();
+            }
         }
-        catch (OperationInterruptedException exception)
+        catch (Exception exception)
         {
-            logger.LogDebug(exception, "The channel of queue {QueueName} was already closed", queueName);
-        }
-        finally
-        {
-            await current.DisposeAsync();
+            logger.LogWarning(exception, "Releasing the channel of queue {QueueName} failed", queueName);
         }
     }
 
@@ -364,7 +379,11 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         {
             if (_stopped.IsCancellationRequested) return ResumeOutcome.Stopped;
 
-            var next = await OpenNewChannel(recoverySettings);
+            await DiscardCurrentChannel(recoverySettings);
+
+            if (_stopped.IsCancellationRequested) return ResumeOutcome.Stopped;
+
+            var next = await recoverySettings.ReopenChannel(_stopped.Token);
 
             if (next is null) return ResumeOutcome.ConnectionClosed;
 
