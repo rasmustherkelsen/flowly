@@ -234,7 +234,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         do
         {
             resumed = await WaitAfterARecentResume(recoverySettings) && await ResumeUntilConsuming(recoverySettings);
-            Volatile.Write(ref _recovering, 0);
+            Interlocked.Exchange(ref _recovering, 0);
         }
         while (resumed && WasConsumptionLostDuringRecovery(recoverySettings) && Interlocked.CompareExchange(ref _recovering, 1, 0) == 0);
     }

@@ -14,7 +14,7 @@ internal class ChannelStub : IChannel
     public ShutdownEventArgs? CloseReason { get; private set; }
     public TimeSpan ContinuationTimeout { get; set; } = TimeSpan.FromSeconds(10);
     public string? CurrentQueue => null;
-    public bool IsClosed => CloseReason is not null;
+    public virtual bool IsClosed => CloseReason is not null;
     public bool IsOpen => !IsClosed;
     public IAsyncBasicConsumer? DefaultConsumer { get; set; }
 

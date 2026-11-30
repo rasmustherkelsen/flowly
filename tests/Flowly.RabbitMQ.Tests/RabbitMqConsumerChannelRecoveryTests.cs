@@ -115,6 +115,28 @@ public class RabbitMqConsumerChannelRecoveryTests
         }
 
         [Fact]
+        public async Task ClosedByBroker_WhenTheNewChannelIsClosedWhileTheRecoveryChecksIt_RecoversAgain()
+        {
+            var original = new ConsumingChannel("original-tag");
+            var firstReplacement = new ConsumingChannel("first-replacement-tag") { CloseWhenCheckedAfterConsuming = BrokerClose() };
+            var secondReplacement = new ConsumingChannel("second-replacement-tag");
+            var logger = new RecordingLogger();
+            var recovery = CreateRecovery(original, logger, firstReplacement, secondReplacement);
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await original.RaiseChannelShutdown(BrokerClose());
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            Assert.True(firstReplacement.WasDisposed);
+            Assert.Equal(1, secondReplacement.ConsumeCount);
+            Assert.Same(secondReplacement, recovery.Channel);
+            Assert.Equal("second-replacement-tag", recovery.ConsumerTag);
+            Assert.Equal(2, logger.Entries.Count(entry => entry.Level == LogLevel.Error));
+            Assert.DoesNotContain(logger.Entries, entry => entry.Message.Contains("while consumption was being resumed"));
+        }
+
+        [Fact]
         public async Task ClosedByTheApplication_DoesNotResume()
         {
             var original = new ConsumingChannel("original-tag");
@@ -1127,6 +1149,19 @@ public class RabbitMqConsumerChannelRecoveryTests
         public ShutdownEventArgs? CloseAfterConsuming { get; init; }
 
         public ShutdownEventArgs? ConsumeRefusal { get; init; }
+
+        public ShutdownEventArgs? CloseWhenCheckedAfterConsuming { get; init; }
+
+        public override bool IsClosed
+        {
+            get
+            {
+                if (CloseWhenCheckedAfterConsuming is not null && ConsumeCount > 0 && CloseReason is null)
+                    RaiseChannelShutdown(CloseWhenCheckedAfterConsuming).GetAwaiter().GetResult();
+
+                return base.IsClosed;
+            }
+        }
 
         public bool CancelledByBrokerWhileCancelling { get; init; }
 
