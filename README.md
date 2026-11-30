@@ -1436,6 +1436,10 @@ builder.AddSQLiteJobStateTracking("Data Source=jobs.db");
 
 All three run EF Core migrations at startup by default (`enableMigrations: true`).
 
+The job state tracker receives the job lifecycle through Flowly's internal job state queues. The queues that carry job state (create, update, custom state and failure of a job, and the creation of a recurring job) keep a waiting message for 14 days instead of the default 1 day, so a tracker that is down for more than a day does not lose the job state messages that wait for it. A large backlog is still worked through by retries: an update that arrives before its job is created is retried for about 10 minutes, and jobs can briefly show as hung or past their start deadline until the backlog is processed. The alive signal and recurring job trigger queues keep the default. Flowly's emulator configuration (`flowly azure-service-bus emulator-config`) and the Aspire `AddFlowly` integration cap the time to live at 1 hour; with `createTopology: false` the queues keep whatever was provisioned, so regenerate `flowly azure-service-bus bicep` output to get 14 days.
+
+**Upgrading on RabbitMQ:** RabbitMQ refuses to redeclare an existing queue with a different `x-message-ttl` (`PRECONDITION_FAILED`), so a host that calls `Add*JobStateTracking` fails at startup, with all of its handlers, against job state queues declared by an older version. To upgrade, stop the services that queue or run jobs (state messages they send while the queues are deleted are dropped), wait until the job state queues and their `.retry` queues are empty, stop every job state tracker, delete the job state queues (the `.retry` and `.dead-letter` queues can stay) and start the upgraded trackers, all of them, before the other services; the services that queue or run jobs only send to these queues and do not declare them. On Azure Service Bus an existing queue keeps its old time to live, because Flowly creates queues only when they are missing; change `DefaultMessageTimeToLive` of the job state queues in Azure to get the longer value.
+
 ---
 
 ## Recurring Jobs

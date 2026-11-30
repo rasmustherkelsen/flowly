@@ -5,6 +5,7 @@ using Flowly.Jobs.Repositories;
 namespace Flowly.Jobs.MessageHandlers;
 
 [RetryPolicy(JobStateRetryPolicy.MaxRetries, JobStateRetryPolicy.DelaySeconds)]
+[DefaultMessageTimeToLive(JobStateQueueTimeToLive.TimeToLive)]
 internal class CreateRecurringJobStateHandler(IJobStateRepository jobStateRepository, ICustomJobStateRepository customJobStateRepository) : MessageHandler<FlowlysysCreateRecurringJobStateMessage>
 {
     public override void Configure(HandlerQueueOptions options)
