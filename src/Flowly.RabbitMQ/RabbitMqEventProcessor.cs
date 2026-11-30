@@ -4,13 +4,17 @@ using RabbitMQ.Client.Events;
 
 namespace Flowly.RabbitMQ;
 
-internal class RabbitMqEventProcessor<TEvent>(IChannel channel, string queueName, MessageBusProcessorOptions options) : IMessageBusProcessor<TEvent>
+internal class RabbitMqEventProcessor<TEvent>(
+    IChannel channel,
+    string queueName,
+    MessageBusProcessorOptions options,
+    RabbitMqChannelRecoverySettings? recoverySettings = null) : IMessageBusProcessor<TEvent>
 {
+    private readonly RabbitMqConsumerChannelRecovery _recovery = new(channel, queueName, recoverySettings);
     private readonly List<Func<ErrorDetails, Task>> _processErrorHandlers = [];
     private readonly Lock _processErrorLock = new();
     private readonly List<Func<IReceivedMessage<TEvent>, CancellationToken, Task>> _processMessageHandlers = [];
     private readonly Lock _processMessageLock = new();
-    private string? _consumerTag;
 
     public event Func<IReceivedMessage<TEvent>, CancellationToken, Task>? ProcessMessage
     {
@@ -52,19 +56,24 @@ internal class RabbitMqEventProcessor<TEvent>(IChannel channel, string queueName
         }
     }
 
-    public async Task StartProcessingMessages(CancellationToken cancellationToken = default)
+    public Task StartProcessingMessages(CancellationToken cancellationToken = default)
+        => _recovery.Start(StartConsuming, cancellationToken);
+
+    public Task StopProcessing(CancellationToken cancellationToken) => _recovery.Stop(cancellationToken);
+
+    public ValueTask DisposeAsync() => _recovery.DisposeAsync();
+
+    private async Task<string> StartConsuming(IChannel consumingChannel, AsyncEventingBasicConsumer consumer, CancellationToken cancellationToken)
     {
-        await channel.BasicQosAsync(
+        await consumingChannel.BasicQosAsync(
             0,
             (ushort)Math.Max(1, options.MaxConcurrentCalls),
             false,
             cancellationToken);
 
-        var consumer = new AsyncEventingBasicConsumer(channel);
-
         consumer.ReceivedAsync += async (_, args) =>
         {
-            var received = new RabbitMqReceivedMessage<TEvent>(channel, args);
+            var received = new RabbitMqReceivedMessage<TEvent>(consumingChannel, args);
             List<Func<IReceivedMessage<TEvent>, CancellationToken, Task>> handlers;
             lock (_processMessageLock)
             {
@@ -89,32 +98,10 @@ internal class RabbitMqEventProcessor<TEvent>(IChannel channel, string queueName
                 await handler(error).ConfigureAwait(false);
         };
 
-        _consumerTag = await channel.BasicConsumeAsync(
+        return await consumingChannel.BasicConsumeAsync(
             queueName,
             false,
             consumer,
             cancellationToken);
-    }
-
-    public async Task StopProcessing(CancellationToken cancellationToken)
-    {
-        if (_consumerTag != null)
-            await channel.BasicCancelAsync(_consumerTag, cancellationToken: cancellationToken);
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        if (_consumerTag != null)
-            try
-            {
-                await channel.BasicCancelAsync(_consumerTag);
-            }
-            catch
-            {
-                /* ignore errors during disposal */
-            }
-
-        await channel.CloseAsync();
-        await channel.DisposeAsync();
     }
 }

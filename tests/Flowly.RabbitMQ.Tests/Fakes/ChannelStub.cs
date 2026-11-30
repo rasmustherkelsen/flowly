@@ -5,23 +5,42 @@ namespace Flowly.RabbitMQ.Tests.Fakes;
 
 internal class ChannelStub : IChannel
 {
+    private AsyncEventHandler<ShutdownEventArgs>? _channelShutdownHandlers;
+
     public bool WasClosed { get; private set; }
     public bool WasDisposed { get; private set; }
 
     public int ChannelNumber => 1;
-    public ShutdownEventArgs? CloseReason => null;
+    public ShutdownEventArgs? CloseReason { get; private set; }
     public TimeSpan ContinuationTimeout { get; set; } = TimeSpan.FromSeconds(10);
     public string? CurrentQueue => null;
-    public bool IsClosed => false;
-    public bool IsOpen => true;
+    public bool IsClosed => CloseReason is not null;
+    public bool IsOpen => !IsClosed;
     public IAsyncBasicConsumer? DefaultConsumer { get; set; }
 
     public event AsyncEventHandler<BasicAckEventArgs>? BasicAcksAsync { add { } remove { } }
     public event AsyncEventHandler<BasicNackEventArgs>? BasicNacksAsync { add { } remove { } }
     public event AsyncEventHandler<BasicReturnEventArgs>? BasicReturnAsync { add { } remove { } }
     public event AsyncEventHandler<CallbackExceptionEventArgs>? CallbackExceptionAsync { add { } remove { } }
-    public event AsyncEventHandler<ShutdownEventArgs>? ChannelShutdownAsync { add { } remove { } }
+    public event AsyncEventHandler<ShutdownEventArgs>? ChannelShutdownAsync
+    {
+        add
+        {
+            if (CloseReason is null)
+                _channelShutdownHandlers += value;
+            else
+                value?.Invoke(this, CloseReason);
+        }
+        remove => _channelShutdownHandlers -= value;
+    }
     public event AsyncEventHandler<FlowControlEventArgs>? FlowControlAsync { add { } remove { } }
+
+    public Task RaiseChannelShutdown(ShutdownEventArgs shutdownEventArgs)
+    {
+        CloseReason = shutdownEventArgs;
+
+        return _channelShutdownHandlers is null ? Task.CompletedTask : _channelShutdownHandlers.Invoke(this, shutdownEventArgs);
+    }
 
     public virtual ValueTask BasicAckAsync(ulong deliveryTag, bool multiple, CancellationToken cancellationToken = default) => throw new NotImplementedException();
     public virtual ValueTask BasicNackAsync(ulong deliveryTag, bool multiple, bool requeue, CancellationToken cancellationToken = default) => throw new NotImplementedException();
