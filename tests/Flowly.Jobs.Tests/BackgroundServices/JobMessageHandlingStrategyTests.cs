@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Flowly.Jobs.BackgroundServices;
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
+using Flowly.Jobs.Repositories;
 using Flowly.Jobs.Tests.Fakes;
 using Flowly.MessageInfrastructure;
 using Flowly.MessageInfrastructure.HandlerSteps;
@@ -377,6 +378,134 @@ public class JobMessageHandlingStrategyTests
             Assert.Equal([JobState.Started, JobState.Completed], interruptedMessageSender.StateUpdates);
             Assert.Empty(capturingLogger.Entries);
         }
+
+        [Fact]
+        public async Task PastStartDeadlineOnFirstDelivery_ReportsJobFailedIfCreatedWithoutRunningHandler()
+        {
+            var jobId = Guid.NewGuid();
+            var fakeMessageSender = new FakeMessageSender();
+            var capturingJobHandler = new CapturingJobHandler();
+            var serviceProvider = BuildServiceProvider(fakeMessageSender, capturingJobHandler);
+            var jobMessageHandlingStrategy = CreateStrategy(serviceProvider);
+            var receivedMessage = CreateReceivedMessage(new MessageProperties(jobId.ToString(), string.Empty) { StartBefore = DateTimeOffset.UtcNow.AddMinutes(-1) });
+
+            await jobMessageHandlingStrategy.HandleMessage(receivedMessage, serviceProvider, CancellationToken.None);
+
+            var failed = Assert.IsType<FlowlysysJobFailedMessage>(Assert.Single(fakeMessageSender.SentMessages));
+            Assert.Equal(jobId, failed.JobId.InnerId);
+            Assert.Equal(JobStateRepository.StartDeadlineMissedFaultReason, failed.FaultReason);
+            Assert.True(failed.OnlyIfCreated);
+            Assert.Null(failed.EndedAttempt);
+            Assert.False(capturingJobHandler.WasInvoked);
+        }
+
+        [Fact]
+        public async Task PastStartDeadlineOnFirstDelivery_SkipsHandlerSteps()
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var log = new List<string>();
+            var serviceProvider = BuildServiceProvider(fakeMessageSender, log, typeof(ContextLoggingStep));
+            var jobMessageHandlingStrategy = new JobMessageHandlingStrategy<TestJobMessage>(
+                serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+                CreateRunner(typeof(ContextLoggingStep)),
+                NullLogger<JobMessageHandlingStrategy<TestJobMessage>>.Instance);
+            var receivedMessage = CreateReceivedMessage(new MessageProperties(Guid.NewGuid().ToString(), string.Empty) { StartBefore = DateTimeOffset.UtcNow.AddMinutes(-1) });
+
+            await jobMessageHandlingStrategy.HandleMessage(receivedMessage, serviceProvider, CancellationToken.None);
+
+            Assert.Empty(log);
+        }
+
+        [Fact]
+        public async Task BeforeStartDeadline_RunsHandler()
+        {
+            var capturingJobHandler = new CapturingJobHandler();
+            var serviceProvider = BuildServiceProvider(new FakeMessageSender(), capturingJobHandler);
+            var receivedMessage = CreateReceivedMessage(new MessageProperties(Guid.NewGuid().ToString(), string.Empty) { StartBefore = DateTimeOffset.UtcNow.AddHours(1) });
+
+            await CreateStrategy(serviceProvider).HandleMessage(receivedMessage, serviceProvider, CancellationToken.None);
+
+            Assert.True(capturingJobHandler.WasInvoked);
+        }
+
+        [Fact]
+        public async Task PastStartDeadlineOnRetry_RunsHandler()
+        {
+            var capturingJobHandler = new CapturingJobHandler();
+            var serviceProvider = BuildServiceProvider(new FakeMessageSender(), capturingJobHandler);
+            var receivedMessage = CreateReceivedMessage(new MessageProperties(Guid.NewGuid().ToString(), string.Empty, RetryCount: 1) { StartBefore = DateTimeOffset.UtcNow.AddMinutes(-1) });
+
+            await CreateStrategy(serviceProvider).HandleMessage(receivedMessage, serviceProvider, CancellationToken.None);
+
+            Assert.True(capturingJobHandler.WasInvoked);
+        }
+
+        [Fact]
+        public async Task PastStartDeadlineWhenRedelivered_RunsHandler()
+        {
+            var capturingJobHandler = new CapturingJobHandler();
+            var serviceProvider = BuildServiceProvider(new FakeMessageSender(), capturingJobHandler);
+            var receivedMessage = CreateReceivedMessage(new MessageProperties(Guid.NewGuid().ToString(), string.Empty) { StartBefore = DateTimeOffset.UtcNow.AddMinutes(-1), Redelivered = true });
+
+            await CreateStrategy(serviceProvider).HandleMessage(receivedMessage, serviceProvider, CancellationToken.None);
+
+            Assert.True(capturingJobHandler.WasInvoked);
+        }
+
+        [Fact]
+        public async Task PastStartDeadlineWithDeliveryCountAboveOne_RunsHandler()
+        {
+            var capturingJobHandler = new CapturingJobHandler();
+            var serviceProvider = BuildServiceProvider(new FakeMessageSender(), capturingJobHandler);
+            var receivedMessage = CreateReceivedMessage(new MessageProperties(Guid.NewGuid().ToString(), string.Empty, DeliveryCount: 2) { StartBefore = DateTimeOffset.UtcNow.AddMinutes(-1) });
+
+            await CreateStrategy(serviceProvider).HandleMessage(receivedMessage, serviceProvider, CancellationToken.None);
+
+            Assert.True(capturingJobHandler.WasInvoked);
+        }
+
+        [Fact]
+        public async Task WithoutStartDeadline_RunsHandler()
+        {
+            var capturingJobHandler = new CapturingJobHandler();
+            var serviceProvider = BuildServiceProvider(new FakeMessageSender(), capturingJobHandler);
+
+            await CreateStrategy(serviceProvider).HandleMessage(CreateReceivedMessage(), serviceProvider, CancellationToken.None);
+
+            Assert.True(capturingJobHandler.WasInvoked);
+        }
+    }
+
+    public class OnMessageUnreadable
+    {
+        [Fact]
+        public async Task ReportsJobFailedForTheAttempt()
+        {
+            var jobId = Guid.NewGuid();
+            var fakeMessageSender = new FakeMessageSender();
+            var serviceProvider = BuildServiceProvider(fakeMessageSender, new CapturingJobHandler());
+            var receivedMessage = CreateReceivedMessage(new MessageProperties(jobId.ToString(), string.Empty, RetryCount: 2));
+
+            await CreateStrategy(serviceProvider).OnMessageUnreadable(receivedMessage, new InvalidOperationException("bad json"), serviceProvider, CancellationToken.None);
+
+            var failed = Assert.IsType<FlowlysysJobFailedMessage>(Assert.Single(fakeMessageSender.SentMessages));
+            Assert.Equal(jobId, failed.JobId.InnerId);
+            Assert.Equal("Deserialization failed: bad json", failed.FaultReason);
+            Assert.Equal(2, failed.EndedAttempt);
+            Assert.False(failed.OnlyIfCreated);
+        }
+
+        [Fact]
+        public async Task WithMessageIdThatIsNoJobId_SendsNothing()
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var serviceProvider = BuildServiceProvider(fakeMessageSender, new CapturingJobHandler());
+            var receivedMessage = CreateReceivedMessage(new MessageProperties("not-a-guid", string.Empty));
+
+            await CreateStrategy(serviceProvider).OnMessageUnreadable(receivedMessage, new InvalidOperationException("bad json"), serviceProvider, CancellationToken.None);
+
+            Assert.Empty(fakeMessageSender.SentMessages);
+        }
     }
 
     public class OnRetryScheduled
@@ -646,6 +775,12 @@ public class JobMessageHandlingStrategyTests
 
     private static FakeReceivedMessage<TestJobMessage> CreateReceivedMessage(Guid? jobId = null)
         => new(new TestJobMessage("import"), new MessageProperties((jobId ?? Guid.NewGuid()).ToString(), string.Empty));
+
+    private static FakeReceivedMessage<TestJobMessage> CreateReceivedMessage(MessageProperties properties)
+        => new(new TestJobMessage("import"), properties);
+
+    private static JobMessageHandlingStrategy<TestJobMessage> CreateStrategy(IServiceProvider serviceProvider)
+        => new(serviceProvider.GetRequiredService<IServiceScopeFactory>(), HandlerStepRunner.None, NullLogger<JobMessageHandlingStrategy<TestJobMessage>>.Instance);
 
     private sealed record TestJobMessage(string Description) : IJobMessage
     {

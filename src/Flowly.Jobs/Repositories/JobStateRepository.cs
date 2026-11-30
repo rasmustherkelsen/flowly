@@ -10,6 +10,12 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
 {
     internal const string HungJobFaultReason = "Hung job";
 
+    internal const string StartDeadlineMissedFaultReason = "The job did not start before its start deadline";
+
+    internal const string JobMessageNotSentFaultReason = "The job message could not be sent";
+
+    internal static readonly TimeSpan StartDeadlineGracePeriod = TimeSpan.FromMinutes(5);
+
     private const int RemoveJobsBatchSize = 1000;
 
     private static readonly ConcurrentDictionary<string, long> JobTypeCache = new();
@@ -29,7 +35,8 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
             Created = flowlysysCreateJobStateMessage.TimeStamp,
             JobTypeId = await GetOrCreateJobTypeId(context, flowlysysCreateJobStateMessage.JobTypeName),
             JobTypeName =  flowlysysCreateJobStateMessage.JobTypeName,
-            Description = flowlysysCreateJobStateMessage.Description
+            Description = flowlysysCreateJobStateMessage.Description,
+            StartBefore = flowlysysCreateJobStateMessage.StartBefore?.ToUniversalTime()
         };
 
         await context.Jobs.AddAsync(job);
@@ -97,6 +104,9 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
         var endedAttempt = flowlysysJobFailedMessage.EndedAttempt;
 
         var job = await GetExistingJob(context, flowlysysJobFailedMessage.JobId);
+
+        if (flowlysysJobFailedMessage.OnlyIfCreated)
+            job = job.Where(x => x.IsRecurringJob == false && x.CurrentState == JobState.Created);
 
         await ThatMayFail(job, endedAttempt, completed)
             .ExecuteUpdateAsync(x => x
@@ -182,6 +192,23 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
                 .SetProperty(p => p.CurrentState, _ => JobState.Failed));
     }
 
+    public async Task FailJobsNotStartedBeforeDeadline()
+    {
+        await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
+
+        DateTimeOffset? now = DateTimeOffset.UtcNow;
+        var cutoffTime = now.Value - StartDeadlineGracePeriod;
+
+        await context.Jobs
+            .Where(x => x.IsRecurringJob == false &&
+                        x.CurrentState == JobState.Created &&
+                        x.StartBefore < cutoffTime)
+            .ExecuteUpdateAsync(x => x
+                .SetProperty(p => p.Completed, _ => now)
+                .SetProperty(p => p.FaultReason, _ => StartDeadlineMissedFaultReason)
+                .SetProperty(p => p.CurrentState, _ => JobState.Failed));
+    }
+
     private async Task RemoveJobsOlderThan(JobState state, TimeSpan age)
     {
         await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
@@ -245,7 +272,12 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
                 .SetProperty(p => p.Started, _ => started)
                 .SetProperty(p => p.Triggered, _ => null)
                 .SetProperty(p => p.Completed, _ => null)
-                .SetProperty(p => p.FaultReason, p => p.FaultReason == HungJobFaultReason || p.EndedAttempt != null ? null : p.FaultReason)
+                .SetProperty(p => p.FaultReason, p => p.FaultReason == HungJobFaultReason ||
+                                                     p.FaultReason == StartDeadlineMissedFaultReason ||
+                                                     p.FaultReason!.StartsWith(JobMessageNotSentFaultReason) ||
+                                                     p.EndedAttempt != null
+                    ? null
+                    : p.FaultReason)
                 .SetProperty(p => p.RetryAttempt, _ => retryAttempt));
 
         if (startedJobs == 0)

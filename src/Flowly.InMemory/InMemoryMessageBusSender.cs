@@ -68,6 +68,9 @@ internal class InMemoryMessageBusSender(
         if (messageProperties.RetryCount > 0)
             props[FlowlyMessageProperties.RetryCount] = messageProperties.RetryCount;
 
+        if (messageProperties.StartBefore is { } startBefore)
+            props[FlowlyMessageProperties.StartBefore] = StartBeforeProperty.ToValue(startBefore);
+
         if (messageProperties.Traceparent is { } tp)
             props["traceparent"] = tp;
         else if (Activity.Current?.Id is { } actTp)

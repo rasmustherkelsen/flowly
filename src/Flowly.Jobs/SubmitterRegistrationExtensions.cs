@@ -5,6 +5,7 @@ using Flowly.MessageInfrastructure.SendSteps;
 using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Flowly.Jobs;
 
@@ -39,6 +40,9 @@ public static class SubmitterRegistrationExtensions
         ///     The job message type. Must implement <see cref="IJobMessage" /> and be a reference type.
         /// </typeparam>
         /// <returns>The same <see cref="IFlowlyBuilder" /> instance for further configuration.</returns>
+        /// <exception cref="ArgumentException">
+        ///     Thrown when <typeparamref name="TMessage" /> has a <see cref="JobStartTimeoutAttribute" /> with an invalid value.
+        /// </exception>
         /// <exception cref="InvalidOperationException">
         ///     Thrown when the queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
         ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
@@ -49,6 +53,8 @@ public static class SubmitterRegistrationExtensions
         {
             if (flowlyBuilder.Services.Any(s => s.ServiceType == typeof(IJobSubmitter<TMessage>)))
                 return flowlyBuilder;
+
+            _ = JobStartTimeoutAttribute.Resolve(typeof(TMessage));
 
             var queueName = flowlyBuilder.TopologyNameResolver.ResolveQueueName<TMessage>();
             var providerName = ProviderNameResolver.Resolve<IMessageBusClient>(flowlyBuilder.Services, typeof(TMessage));
@@ -63,7 +69,8 @@ public static class SubmitterRegistrationExtensions
                     providerName,
                     serviceProvider.GetRequiredService<IMessageSender>(),
                     serviceProvider.GetRequiredService<ISubmitterInstrumentation>(),
-                    serviceProvider.GetRequiredService<ISendStepRunner>()))
+                    serviceProvider.GetRequiredService<ISendStepRunner>(),
+                    serviceProvider.GetService<ILogger<JobSubmitter<TMessage>>>()))
                 .AddSingleton<IJobMessageSender, JobMessageSender>();
 
             FlowlySubmitterManifest.GetOrCreate(flowlyBuilder.Services)

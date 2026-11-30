@@ -74,6 +74,26 @@ public record MessageProperties(
     public IReadOnlyDictionary<string, string> CustomProperties { get; init; } = CustomMessageProperties.Empty;
 
     /// <summary>
+    ///     The time before which a job message must start, set by Flowly on job messages queued through
+    ///     <c>IJobMessageSender.QueueJob</c> from the job contract's <c>JobStartTimeoutAttribute</c> (one day by default) and
+    ///     carried in the reserved <see cref="FlowlyMessageProperties.StartBefore" /> property. A job receiver that gets the
+    ///     message on its first delivery after this time does not run the handler and reports the job failed instead.
+    ///     <see langword="null" /> for every other message and for job messages queued by an older Flowly version. Retries
+    ///     carry the value along unchanged.
+    /// </summary>
+    public DateTimeOffset? StartBefore { get; init; }
+
+    /// <summary>
+    ///     <see langword="true" /> when the broker reports that it delivered this message before (the RabbitMQ
+    ///     <c>redelivered</c> flag on messages received one at a time from a queue, or an Azure Service Bus
+    ///     <see cref="DeliveryCount" /> above 1), for example after the receiver that held it stopped without acknowledging it.
+    ///     Always <see langword="false" /> where the transport does not report redeliveries: the InMemory transport, and RabbitMQ
+    ///     batch, stream and dead letter deliveries. Unlike <see cref="RetryCount" />, it does not count Flowly's own
+    ///     retries, which are new messages.
+    /// </summary>
+    public bool Redelivered { get; init; }
+
+    /// <summary>
     ///     A default empty <see cref="MessageProperties" /> instance with empty strings for required fields. Used as a
     ///     placeholder in contexts where real properties are not available.
     /// </summary>

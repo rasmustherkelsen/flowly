@@ -87,6 +87,9 @@ internal class RabbitMqMessageBusSender(string queueName, IChannel channel, long
         if (messageProperties.RetryCount > 0)
             props.Headers[FlowlyMessageProperties.RetryCount] = messageProperties.RetryCount;
 
+        if (messageProperties.StartBefore is { } startBefore)
+            props.Headers[FlowlyMessageProperties.StartBefore] = StartBeforeProperty.ToValue(startBefore);
+
         if (Activity.Current?.Id is { } traceparent)
             props.Headers["traceparent"] = traceparent;
 

@@ -328,6 +328,39 @@ public class MessageProcessingBackgroundServiceTests
             Assert.Null(exception);
         }
 
+        [Fact]
+        public async Task TellsTheStrategyBeforeDeadLettering()
+        {
+            var strategy = new UnreadableRecordingStrategy();
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(strategy, maxRetries: 0);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            var poisonMessage = new ThrowingReceivedMessage<TestMessage>();
+
+            await processor.FireProcessMessage(poisonMessage);
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            var (receivedMessage, exception, wasDeadLettered) = Assert.Single(strategy.UnreadableMessages);
+            Assert.Same(poisonMessage, receivedMessage);
+            Assert.NotNull(exception);
+            Assert.False(wasDeadLettered);
+            Assert.True(poisonMessage.DeadLettered);
+        }
+
+        [Fact]
+        public async Task WhenTheStrategyFailsToReact_StillDeadLetters()
+        {
+            var strategy = new UnreadableRecordingStrategy(new InvalidOperationException("tracker down"));
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(strategy, maxRetries: 0);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            var poisonMessage = new ThrowingReceivedMessage<TestMessage>();
+
+            var exception = await Record.ExceptionAsync(() => processor.FireProcessMessage(poisonMessage));
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Null(exception);
+            Assert.True(poisonMessage.DeadLettered);
+        }
+
         [Theory]
         [InlineData(SpanAvailability.Started)]
         [InlineData(SpanAvailability.NoListener)]
@@ -886,6 +919,23 @@ public class MessageProcessingBackgroundServiceTests
             RetriesExhaustedCount++;
             return Task.CompletedTask;
         }
+
+        public Task OnMessageHandlingError(ILogger logger, IServiceProvider serviceProvider, ErrorDetails errorDetails) => Task.CompletedTask;
+    }
+
+    private sealed class UnreadableRecordingStrategy(Exception? unreadableException = null) : IMessageHandlingStrategy<TestMessage>
+    {
+        public List<(IReceivedMessage<TestMessage> ReceivedMessage, Exception Exception, bool WasDeadLettered)> UnreadableMessages { get; } = [];
+
+        public Task HandleMessage(IReceivedMessage<TestMessage> receivedMessage, IServiceProvider serviceProvider, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task OnMessageUnreadable(IReceivedMessage<TestMessage> receivedMessage, Exception exception, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+        {
+            UnreadableMessages.Add((receivedMessage, exception, receivedMessage is ThrowingReceivedMessage<TestMessage> { DeadLettered: true }));
+            return unreadableException is null ? Task.CompletedTask : Task.FromException(unreadableException);
+        }
+
+        public Task OnRetriesExhausted(IReceivedMessage<TestMessage> receivedMessage, Exception exception, IServiceProvider serviceProvider, CancellationToken cancellationToken) => Task.CompletedTask;
 
         public Task OnMessageHandlingError(ILogger logger, IServiceProvider serviceProvider, ErrorDetails errorDetails) => Task.CompletedTask;
     }

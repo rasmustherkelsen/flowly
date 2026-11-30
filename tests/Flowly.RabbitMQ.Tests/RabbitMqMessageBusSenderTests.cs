@@ -62,6 +62,18 @@ public class RabbitMqMessageBusSenderTests
         }
 
         [Fact]
+        public async Task WithStartBefore_PublishesItAsUnixMillisecondsHeader()
+        {
+            var recordingChannel = new RecordingChannel();
+            var sender = new RabbitMqMessageBusSender("test-queue", recordingChannel, null);
+            var startBefore = new DateTimeOffset(2025, 1, 2, 3, 4, 5, TimeSpan.Zero);
+
+            await sender.SendMessage(new TestMessage("hello"), new MessageProperties("m", "c") { StartBefore = startBefore });
+
+            Assert.Equal(startBefore.ToUnixTimeMilliseconds(), recordingChannel.LastBasicProperties!.Headers![FlowlyMessageProperties.StartBefore]);
+        }
+
+        [Fact]
         public async Task WhenMessageIdIsMissing_GeneratesOne()
         {
             var recordingChannel = new RecordingChannel();

@@ -22,6 +22,9 @@ public static class JobHandlerRegistrationExtensions
     /// <typeparam name="TMessage">The job message type. Must implement <see cref="IJobMessage" />.</typeparam>
     /// <typeparam name="THandler">The job handler type. Must inherit <see cref="JobHandler{TMessage}" />.</typeparam>
     /// <returns>The same <see cref="IFlowlyBuilder" /> instance for further configuration.</returns>
+    /// <exception cref="ArgumentException">
+    ///     Thrown when <typeparamref name="TMessage" /> has a <see cref="JobStartTimeoutAttribute" /> with an invalid value.
+    /// </exception>
     /// <exception cref="InvalidOperationException">
     ///     Thrown when the queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
     ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
@@ -32,8 +35,11 @@ public static class JobHandlerRegistrationExtensions
         where THandler : JobHandler<TMessage>
         where TMessage : class, IJobMessage
     {
+        _ = JobStartTimeoutAttribute.Resolve(typeof(TMessage));
+
         flowlyBuilder.Services.AddScoped<JobHandler<TMessage>, THandler>();
         flowlyBuilder.AddMessageProcessor<TMessage, THandler, MessageProcessingBackgroundService<TMessage>, JobMessageHandlingStrategy<TMessage>>();
+        flowlyBuilder.Services.AddHostedService<JobStartTimeoutWarningService<TMessage>>();
 
         flowlyBuilder.AddJobStateSubmitters();
 

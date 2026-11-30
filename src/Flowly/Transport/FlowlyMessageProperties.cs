@@ -50,4 +50,10 @@ public static class FlowlyMessageProperties
     ///     implement delayed processing or to schedule messages for processing at specific times.
     /// </summary>
     public const string ScheduledEnqueueTime = "flowly-scheduled-enqueue-time";
+
+    /// <summary>
+    ///     The name of the message property that carries <see cref="MessageProperties.StartBefore" />, the time before which
+    ///     a job message must start, as Unix time in milliseconds (UTC).
+    /// </summary>
+    public const string StartBefore = "flowly-start-before";
 }

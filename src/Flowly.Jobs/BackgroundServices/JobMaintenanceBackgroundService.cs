@@ -20,6 +20,8 @@ internal class JobMaintenanceBackgroundService(
 
     private RepeatedFailureLog HungJobsFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: failing hung jobs");
 
+    private RepeatedFailureLog JobsNotStartedFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: failing jobs not started before their start deadline");
+
     private RepeatedFailureLog CompletedJobsFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: deleting completed jobs");
 
     private RepeatedFailureLog FailedJobsFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: deleting failed jobs");
@@ -45,6 +47,7 @@ internal class JobMaintenanceBackgroundService(
     internal async Task PerformMaintenance(IJobStateRepository repository, CancellationToken stoppingToken = default)
     {
         await Try(cancellationToken => FailHungJobs(repository, cancellationToken), HungJobsFailureLog, stoppingToken);
+        await Try(cancellationToken => FailJobsNotStartedBeforeDeadline(repository, cancellationToken), JobsNotStartedFailureLog, stoppingToken);
         await Try(cancellationToken => DeleteCompletedJobs(repository, cancellationToken), CompletedJobsFailureLog, stoppingToken);
         await Try(cancellationToken => DeleteFailedJobs(repository, cancellationToken), FailedJobsFailureLog, stoppingToken);
     }
@@ -56,6 +59,15 @@ internal class JobMaintenanceBackgroundService(
         await repository.FailHungJobs(HungJobThreshold);
 
         HungJobsFailureLog.Succeeded();
+    }
+
+    private async Task FailJobsNotStartedBeforeDeadline(IJobStateRepository repository, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        await repository.FailJobsNotStartedBeforeDeadline();
+
+        JobsNotStartedFailureLog.Succeeded();
     }
 
     private async Task DeleteCompletedJobs(IJobStateRepository repository, CancellationToken cancellationToken)

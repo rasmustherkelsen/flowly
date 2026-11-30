@@ -70,6 +70,29 @@ public class MessageBusSenderTests
         }
 
         [Fact]
+        public async Task WithStartBefore_SetsItAsUnixMillisecondsApplicationProperty()
+        {
+            var serviceBusSender = new FakeServiceBusSender();
+            var sender = new MessageBusSender(serviceBusSender, null);
+            var startBefore = new DateTimeOffset(2025, 1, 2, 3, 4, 5, TimeSpan.Zero);
+
+            await sender.SendMessage(new TestMessage("hello"), new MessageProperties("m", "c") { StartBefore = startBefore });
+
+            Assert.Equal(startBefore.ToUnixTimeMilliseconds(), serviceBusSender.LastSentMessage!.ApplicationProperties[FlowlyMessageProperties.StartBefore]);
+        }
+
+        [Fact]
+        public async Task WithoutStartBefore_DoesNotSetTheApplicationProperty()
+        {
+            var serviceBusSender = new FakeServiceBusSender();
+            var sender = new MessageBusSender(serviceBusSender, null);
+
+            await sender.SendMessage(new TestMessage("hello"), MessageProperties.Empty);
+
+            Assert.False(serviceBusSender.LastSentMessage!.ApplicationProperties.ContainsKey(FlowlyMessageProperties.StartBefore));
+        }
+
+        [Fact]
         public async Task WhenMessageIdIsProvided_SendsItUnchanged()
         {
             var serviceBusSender = new FakeServiceBusSender();

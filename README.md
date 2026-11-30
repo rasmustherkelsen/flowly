@@ -1407,6 +1407,23 @@ Recurring jobs are not affected. Job services of older Flowly versions send no a
 
 Marking a job as hung only changes its record. It does not stop a handler that is still running, and the record corrects itself: an alive signal stamped later than the moment it was marked returns the job to `Started` and clears the failure time and fault reason (older signals from a backlog, and failures or completions the handler reported, never do), and a start or completion also clears the fault reason `Hung job` (see "Order of state updates" for the reason of a reported failure), unless a short `DeleteFailedJobsAfter` has already removed it. Until then a working job can be shown as `Failed` when no sign of life reached the database for 30 minutes: the broker ended the delivery (see above) or the job service could not reach it, the retry or the alive signals waited longer than that in a backlog, the database was unavailable, or the job state tracking service was down and checks for hung jobs before it has worked through the waiting messages. API consumers can briefly see `Failed` and then `Started`. The timestamps come from the machines that run the handlers and are compared with the clock of the tracking service, so keep the clocks synchronized.
 
+**Start deadline.** A queued job must start within a time limit, so that a job whose message is lost does not stay `Created` forever. The limit is 1 day, the same as the default queue time to live; set another one with `[JobStartTimeout("7.00:00:00")]` on the job message contract (greater than zero and at most 3650 days; it cannot be turned off). `QueueJob` stores the deadline (time of queueing plus the limit) with the job and on the job message:
+
+- A job receiver that gets the message on its first delivery after the deadline does not run the handler or the handler steps, marks the job `Failed` with the fault reason `The job did not start before its start deadline` and completes the message. Retries and messages the broker reports as redelivered (the RabbitMQ `redelivered` flag, an Azure Service Bus delivery count above 1) still run, so a job that already started is never refused; a redelivered message that never started may therefore still run late, and its start then returns the job to `Started`.
+- The job state tracking service fails a job that is still `Created` 5 minutes after its deadline, with the same fault reason. This covers job messages that never reach a receiver, for example because the broker expired them.
+- When `QueueJob` cannot send the job message, it also tries to mark the job `Failed` (fault reason `The job message could not be sent: ...`) before it throws; if that fails as well, the tracking service fails the job after its deadline.
+- A job message whose body cannot be read is dead-lettered as before and its job is marked `Failed` at once (fault reason `Deserialization failed: ...`).
+
+The missed-deadline and could-not-send failures only apply to a job that is still `Created`, and a later start clears them. During an upgrade, upgrade the job state tracking services before the services that queue jobs: an older tracker ignores the "only while `Created`" condition, so a could-not-send report for a job message that was in fact delivered could overwrite the job's state there. A job receiver logs a warning at startup when the queue time to live of the job handler (`[DefaultMessageTimeToLive]`, 1 day by default) is shorter than the start timeout, because the broker then expires a waiting message before its deadline (Azure Service Bus; RabbitMQ only applies the time to live when `DeadLetterOnMessageExpiration` is on; InMemory has none). Give a contract whose handler has a longer `[DefaultMessageTimeToLive]` a matching `[JobStartTimeout]`. The Azure Service Bus emulator caps the queue time to live at 1 hour, so there a message can expire while its job shows `Created` until the deadline. Jobs queued by an older Flowly version, and jobs recorded before the upgrade, have no deadline.
+
+```csharp
+[JobStartTimeout("7.00:00:00")]
+public record ImportOrdersJob(string Description) : IJobMessage
+{
+    public string JobTypeName => "ImportOrders";
+}
+```
+
 ### Enable job state persistence
 
 ```csharp

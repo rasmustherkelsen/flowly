@@ -1,5 +1,6 @@
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
+using Flowly.Jobs.Repositories;
 using Flowly.MessageInfrastructure.HandlerSteps;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,11 +16,30 @@ internal class JobMessageHandlingStrategy<TMessage>(
 {
     internal TimeSpan AliveSignalInterval { get; init; } = TimeSpan.FromSeconds(30);
 
+    internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
     public async Task HandleMessage(IReceivedMessage<TMessage> receivedMessage, IServiceProvider serviceProvider, CancellationToken cancellationToken)
     {
         var jobId = ResolveJobId(receivedMessage);
-        var jobHandler = serviceProvider.GetRequiredService<JobHandler<TMessage>>();
         var messageSender = serviceProvider.GetRequiredService<IMessageSender>();
+
+        if (IsPastStartDeadline(receivedMessage.Properties))
+        {
+            logger.LogWarning(
+                "Job {JobId} of type {JobMessageType} was received after its start deadline {StartBefore} and is not run; the job is reported failed",
+                jobId.InnerId,
+                typeof(TMessage).Name,
+                receivedMessage.Properties.StartBefore);
+            var jobFailed = new FlowlysysJobFailedMessage(
+                jobId,
+                JobStateRepository.StartDeadlineMissedFaultReason,
+                TimeProvider.GetUtcNow().UtcDateTime,
+                OnlyIfCreated: true);
+            await messageSender.Send(jobFailed, cancellationToken);
+            return;
+        }
+
+        var jobHandler = serviceProvider.GetRequiredService<JobHandler<TMessage>>();
 
         await messageSender.Send(new FlowlysysUpdateJobStateMessage(jobId, JobState.Started, DateTime.UtcNow, receivedMessage.Properties.RetryCount), cancellationToken);
 
@@ -69,6 +89,20 @@ internal class JobMessageHandlingStrategy<TMessage>(
         await receivedMessage.Complete(cancellationToken);
     }
 
+    public async Task OnMessageUnreadable(IReceivedMessage<TMessage> receivedMessage, Exception exception, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(receivedMessage.Properties.MessageId, out var jobIdentifier))
+            return;
+
+        var messageSender = serviceProvider.GetRequiredService<IMessageSender>();
+        var jobFailed = new FlowlysysJobFailedMessage(
+            new JobId(jobIdentifier),
+            $"Deserialization failed: {exception.Message}",
+            TimeProvider.GetUtcNow().UtcDateTime,
+            receivedMessage.Properties.RetryCount);
+        await messageSender.Send(jobFailed, cancellationToken);
+    }
+
     public Task OnMessageHandlingError(ILogger logger, IServiceProvider serviceProvider, ErrorDetails errorDetails)
     {
         logger.LogError(errorDetails.Exception, "Job handler infrastructure error on queue");
@@ -106,6 +140,13 @@ internal class JobMessageHandlingStrategy<TMessage>(
             logger.LogWarning(ex, "The alive signal of job {JobId} could not be sent and is sent again after {AliveSignalInterval}", jobId.InnerId, AliveSignalInterval);
         }
     }
+
+    private bool IsPastStartDeadline(MessageProperties properties)
+        => properties.StartBefore is { } startBefore &&
+           properties.RetryCount == 0 &&
+           !properties.Redelivered &&
+           properties.DeliveryCount is null or <= 1 &&
+           TimeProvider.GetUtcNow() > startBefore;
 
     private static JobId ResolveJobId(IReceivedMessage<TMessage> receivedMessage) => new(Guid.Parse(receivedMessage.Properties.MessageId));
 }

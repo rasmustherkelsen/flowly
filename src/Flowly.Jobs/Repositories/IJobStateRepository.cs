@@ -25,4 +25,6 @@ internal interface IJobStateRepository
     Task<IReadOnlyCollection<JobInfo>> Query(JobQuery query);
 
     Task FailHungJobs(TimeSpan threshold);
+
+    Task FailJobsNotStartedBeforeDeadline();
 }

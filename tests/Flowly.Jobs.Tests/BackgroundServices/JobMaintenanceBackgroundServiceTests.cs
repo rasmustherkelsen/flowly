@@ -26,6 +26,17 @@ public class JobMaintenanceBackgroundServiceTests
         }
 
         [Fact]
+        public async Task AlwaysFailsJobsNotStartedBeforeTheirDeadline()
+        {
+            var repository = new FakeJobStateRepository();
+            var service = BuildService(new JobStateTrackingOptions());
+
+            await service.PerformMaintenance(repository);
+
+            Assert.Equal(1, repository.JobsNotStartedBeforeDeadlineFailedCount);
+        }
+
+        [Fact]
         public async Task WhenDeleteCompletedJobsAfterIsSet_RemovesCompletedJobsOlderThanSpecifiedAge()
         {
             var repository = new FakeJobStateRepository();
@@ -90,6 +101,7 @@ public class JobMaintenanceBackgroundServiceTests
 
         [Theory]
         [InlineData(HungJobsStep)]
+        [InlineData(NotStartedJobsStep)]
         [InlineData(nameof(IJobStateRepository.RemoveCompletedJobsOlderThan))]
         [InlineData(nameof(IJobStateRepository.RemoveFailedJobsOlderThan))]
         public async Task WhenOneStepFails_TriesTheOtherSteps(string failingStep)
@@ -101,7 +113,7 @@ public class JobMaintenanceBackgroundServiceTests
 
             await BuildService(AllSteps).PerformMaintenance(repository);
 
-            Assert.Equal([HungJobsStep, nameof(IJobStateRepository.RemoveCompletedJobsOlderThan), nameof(IJobStateRepository.RemoveFailedJobsOlderThan)], calls);
+            Assert.Equal([HungJobsStep, NotStartedJobsStep, nameof(IJobStateRepository.RemoveCompletedJobsOlderThan), nameof(IJobStateRepository.RemoveFailedJobsOlderThan)], calls);
         }
 
         [Fact]
@@ -211,9 +223,9 @@ public class JobMaintenanceBackgroundServiceTests
 
             await Run(BuildMaintenance(repository, fakeLogger, virtualTimeProvider), virtualTimeProvider, cts.Token);
 
-            Assert.Equal(3, fakeLogger.Messages.Count(message => message.Exception is InvalidOperationException));
-            Assert.Equal(5, fakeLogger.Messages.Count(message => message.Level == LogLevel.Warning));
-            Assert.Equal(8, fakeLogger.Messages.Count);
+            Assert.Equal(4, fakeLogger.Messages.Count(message => message.Exception is InvalidOperationException));
+            Assert.Equal(7, fakeLogger.Messages.Count(message => message.Level == LogLevel.Warning));
+            Assert.Equal(11, fakeLogger.Messages.Count);
         }
 
         [Fact]
@@ -250,6 +262,8 @@ public class JobMaintenanceBackgroundServiceTests
     }
 
     private const string HungJobsStep = "HungJobs";
+
+    private const string NotStartedJobsStep = nameof(IJobStateRepository.FailJobsNotStartedBeforeDeadline);
 
     private static readonly JobStateTrackingOptions AllSteps = new()
     {
@@ -291,7 +305,7 @@ public class JobMaintenanceBackgroundServiceTests
 
         protected override object Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            var step = targetMethod!.Name.StartsWith("Remove", StringComparison.Ordinal) ? targetMethod.Name : HungJobsStep;
+            var step = targetMethod!.Name.StartsWith("Remove", StringComparison.Ordinal) || targetMethod.Name == NotStartedJobsStep ? targetMethod.Name : HungJobsStep;
             _calls.Add(step);
             _onStep(step);
 

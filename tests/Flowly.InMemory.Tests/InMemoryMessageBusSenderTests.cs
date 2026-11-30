@@ -64,6 +64,18 @@ public class InMemoryMessageBusSenderTests
         }
 
         [Fact]
+        public async Task SetsStartBeforeInApplicationProperties()
+        {
+            var (broker, sender) = CreateQueueSender();
+            var startBefore = new DateTimeOffset(2025, 1, 2, 3, 4, 5, TimeSpan.Zero);
+
+            await sender.SendMessage(new TestMessage("x"), MessageProperties.Empty with { StartBefore = startBefore });
+
+            broker.GetQueue("test-queue").Reader.TryRead(out var envelope);
+            Assert.Equal(startBefore.ToUnixTimeMilliseconds(), envelope!.ApplicationProperties[FlowlyMessageProperties.StartBefore]);
+        }
+
+        [Fact]
         public async Task WithSessionId_WritesToSessionChannel()
         {
             var options = new InMemoryOptions();

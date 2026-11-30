@@ -30,13 +30,14 @@ Applied to a **message or event contract** class (not the handler). Namespace: `
 | `[StreamRetention(maxAgeSeconds, maxLengthBytes)]` | Sets retention limits — RabbitMQ's `x-max-age`/`x-max-length-bytes`, or the equivalent age/size trimming on InMemory's in-process log; omitting both means the stream grows unbounded (broker disk on RabbitMQ, process memory on InMemory — InMemory applies no extra default cap). On InMemory, `maxLengthBytes` is ignored when `EnableReferencePassing` is `true`. On Azure Event Hubs, retention is configured on the event hub: `maxLengthBytes` is ignored and logs a warning at startup, `maxAgeSeconds` is neither applied nor verified and logs an information message | Message contract consumed via `MessageStreamHandler<T>` or recorded via `IMessageRecorder` (RabbitMQ, InMemory, Azure Event Hubs) | [Message Streaming](../README.md#message-streaming) |
 | `[StreamPartitions(count)]` | Divides the stream into `count` independent, ordered sub-logs (`count` must be at least 1 — the constructor throws `ArgumentOutOfRangeException` otherwise). RabbitMQ implements it via Super Streams with broker-coordinated Single Active Consumer rebalancing (genuine cross-instance scale-out); InMemory implements it for dev/test parity only — single-process, so no real scale-out benefit. On RabbitMQ the number of partition streams on the broker must equal `count`, or host startup fails (with `createTopology: true` missing partition streams are created first, so only a broker with more partitions fails); Flowly never deletes or re-creates partition streams, and changing `count` for a live stream is not supported. Azure Event Hubs maps the partitions onto the partitions of the event hub, which must have exactly the partition ids `0` to `count - 1` (checked at startup), and the instances sharing a consumer group share the partitions through the Azure Event Hubs SDK's own load balancing. Requires `IPartitionedStreamCapableMessageBusClient` | Message contract consumed via `MessageStreamHandler<T>` or recorded via `IMessageRecorder` (RabbitMQ, InMemory or Azure Event Hubs) | [Partitioned streams](../README.md#partitioned-streams) |
 
-## Job-specific attribute
+## Job-specific attributes
 
 Namespace: `Flowly.Jobs`.
 
 | Attribute | Purpose | Applies to | Details |
 |---|---|---|---|
 | `[RecurringJob("description", "cron")]` | Human-readable description and CRON schedule (5 or 6 field syntax) for a scheduled job | `RecurringJobHandler` subclass | [Recurring Jobs](../README.md#recurring-jobs) |
+| `[JobStartTimeout("timespan")]` | How long a queued job may wait for its handler to start; a job not started by then is marked `Failed` and its message is not run. Default `1.00:00:00` (1 day); must be greater than zero and at most 3650 days, cannot be turned off | Job message contract (`IJobMessage`) | [Job lifecycle](../README.md#job-lifecycle) |
 
 ---
 

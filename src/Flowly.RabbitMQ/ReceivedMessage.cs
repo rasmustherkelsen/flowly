@@ -29,7 +29,9 @@ internal class RabbitMqReceivedMessage<TMessage>(IChannel channel, BasicDeliverE
         ReplyTo: string.IsNullOrEmpty(args.BasicProperties.ReplyTo) ? null : args.BasicProperties.ReplyTo,
         StreamOffset: StreamOffsetHeader.Read(args.BasicProperties))
     {
-        CustomProperties = RabbitMqCustomProperties.Read(args.BasicProperties.Headers)
+        CustomProperties = RabbitMqCustomProperties.Read(args.BasicProperties.Headers),
+        StartBefore = GetStartBefore(args.BasicProperties),
+        Redelivered = args.Redelivered
     };
 
     public async Task Complete(CancellationToken cancellationToken = default)
@@ -65,6 +67,11 @@ internal class RabbitMqReceivedMessage<TMessage>(IChannel channel, BasicDeliverE
             _ => 0
         };
     }
+
+    private static DateTimeOffset? GetStartBefore(IReadOnlyBasicProperties properties)
+        => properties.Headers is not null && properties.Headers.TryGetValue(FlowlyMessageProperties.StartBefore, out var value)
+            ? StartBeforeProperty.Read(value)
+            : null;
 
     private static string? GetStringHeader(IReadOnlyBasicProperties properties, string key)
     {

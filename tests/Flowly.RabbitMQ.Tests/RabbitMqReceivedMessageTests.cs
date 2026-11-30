@@ -74,6 +74,39 @@ public class RabbitMqReceivedMessageTests
         }
 
         [Fact]
+        public void WithStartBeforeHeader_ExtractsStartBefore()
+        {
+            var startBefore = new DateTimeOffset(2025, 1, 2, 3, 4, 5, TimeSpan.Zero);
+            var props = new BasicProperties
+            {
+                Headers = new Dictionary<string, object?> { [FlowlyMessageProperties.StartBefore] = startBefore.ToUnixTimeMilliseconds() }
+            };
+            var message = new RabbitMqReceivedMessage<TestMessage>(new ChannelStub(), BuildArgs(new TestMessage("x"), props));
+
+            Assert.Equal(startBefore, message.Properties.StartBefore);
+            Assert.Empty(message.Properties.CustomProperties);
+        }
+
+        [Fact]
+        public void WithNoHeaders_StartBeforeIsNull()
+        {
+            var message = new RabbitMqReceivedMessage<TestMessage>(new ChannelStub(), BuildArgs(new TestMessage("x"), new BasicProperties()));
+
+            Assert.Null(message.Properties.StartBefore);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void ExposesTheRedeliveredFlag(bool redelivered)
+        {
+            var args = new BasicDeliverEventArgs("consumer", 1, redelivered, "", "queue", new BasicProperties(), JsonSerializer.SerializeToUtf8Bytes(new TestMessage("x")));
+            var message = new RabbitMqReceivedMessage<TestMessage>(new ChannelStub(), args);
+
+            Assert.Equal(redelivered, message.Properties.Redelivered);
+        }
+
+        [Fact]
         public void WithNoHeaders_RetryCountIsZero()
         {
             var message = new RabbitMqReceivedMessage<TestMessage>(new ChannelStub(), BuildArgs(new TestMessage("x"), new BasicProperties()));

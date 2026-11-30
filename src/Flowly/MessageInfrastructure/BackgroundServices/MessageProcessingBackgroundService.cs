@@ -70,6 +70,7 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
             activity.MarkFailed();
             handlerInstrumentation.RecordFailed(handlerSettings.HandlerName, handlerSettings.QueueName);
             _logger.LogError(deserializationException, "{HandlerName} message body deserialization failed, dead-lettering poison message", handlerSettings.HandlerName);
+            await NotifyMessageUnreadable(receivedMessage, deserializationException!, cancellationToken);
             await receivedMessage.DeadLetter($"Deserialization failed: {deserializationException!.Message}", cancellationToken);
             return;
         }
@@ -167,6 +168,19 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "{HandlerName} scheduled a retry, but the message handling strategy failed to react to it", handlerSettings.HandlerName);
+        }
+    }
+
+    private async Task NotifyMessageUnreadable(IReceivedMessage<TMessage> receivedMessage, Exception deserializationException, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var scope = serviceScopeFactory.CreateAsyncScope();
+            await strategy.OnMessageUnreadable(receivedMessage, deserializationException, scope.ServiceProvider, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "{HandlerName} could not deserialize a message, and the message handling strategy failed to react to it", handlerSettings.HandlerName);
         }
     }
 

@@ -113,6 +113,7 @@ Rules:
 - Must implement `IJobMessage` (from `Flowly.Jobs`).
 - `JobTypeName` is a stable string identifier for this job type — use kebab-case derived from the class name, e.g. `ProcessOrderMessage` → `"process-order"`.
 - Do **not** add `[QueueName]` unless the auto-generated queue name (PascalCase → kebab-case, trailing `Message` stripped) is wrong or needs to be stable.
+- A queued job must start within 1 day; otherwise it is marked `Failed` and its message is not run (retries and broker redeliveries still run). Add `[JobStartTimeout("7.00:00:00")]` (from `Flowly.Jobs`) to the contract when jobs may wait longer, for example behind a long backlog or a receiver that is down for days, and keep it at least as long as the handler's `[DefaultMessageTimeToLive]` (the receiver logs a warning at startup otherwise). It cannot be turned off.
 
 Auto-generated queue name examples:
 - `ProcessOrderMessage` → `process-order`

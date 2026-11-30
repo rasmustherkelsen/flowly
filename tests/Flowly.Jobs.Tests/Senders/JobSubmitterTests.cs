@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
+using Flowly.Jobs.Repositories;
 using Flowly.Jobs.Senders;
 using Flowly.Jobs.Tests.Fakes;
 using Flowly.Jobs.Tests.Telemetry;
@@ -209,6 +210,74 @@ public class JobSubmitterTests
             Assert.Same(expected, exception);
             Assert.Equal("some-job-queue", Assert.Single(fakeSubmitterInstrumentation.Failed));
             Assert.Empty(fakeSubmitterInstrumentation.Sent);
+        }
+
+        [Fact]
+        public async Task WhenTheJobMessageCannotBeSent_ReportsTheJobFailedIfCreatedAndRethrows()
+        {
+            var expected = new InvalidOperationException("boom");
+            var fakeMessageSender = new FakeMessageSender();
+            var jobSubmitter = CreateInstrumentedSubmitter<SomeJobMessage>(new NullSubmitterInstrumentation(), new FakeMessageBusClient(new CallbackSender(() => throw expected)), fakeMessageSender);
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => jobSubmitter.SubmitJob(new SomeJobMessage()));
+
+            Assert.Same(expected, exception);
+            var createJobState = Assert.IsType<FlowlysysCreateJobStateMessage>(fakeMessageSender.SentMessages[0]);
+            var failed = Assert.IsType<FlowlysysJobFailedMessage>(fakeMessageSender.SentMessages[1]);
+            Assert.Equal(createJobState.JobId, failed.JobId);
+            Assert.Equal($"{JobStateRepository.JobMessageNotSentFaultReason}: boom", failed.FaultReason);
+            Assert.True(failed.OnlyIfCreated);
+        }
+
+        [Fact]
+        public async Task WhenTheJobMessageAndTheFailureReportCannotBeSent_RethrowsTheJobMessageException()
+        {
+            var expected = new InvalidOperationException("boom");
+            var createJobStateSent = false;
+            var jobSubmitter = CreateInstrumentedSubmitter<SomeJobMessage>(
+                new NullSubmitterInstrumentation(),
+                new FakeMessageBusClient(new CallbackSender(() => throw expected)),
+                new CallbackMessageSender(() =>
+                {
+                    if (createJobStateSent)
+                        throw new InvalidOperationException("broker down");
+
+                    createJobStateSent = true;
+                }));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => jobSubmitter.SubmitJob(new SomeJobMessage()));
+
+            Assert.Same(expected, exception);
+        }
+
+        [Fact]
+        public async Task WithoutJobStartTimeoutAttribute_SetsStartDeadlineOneDayAheadOnJobStateAndJobMessage()
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var fakeMessageBusClient = new FakeMessageBusClient();
+            var jobSubmitter = CreateInstrumentedSubmitter<SomeJobMessage>(new NullSubmitterInstrumentation(), fakeMessageBusClient, fakeMessageSender);
+            var before = DateTimeOffset.UtcNow;
+
+            await jobSubmitter.SubmitJob(new SomeJobMessage());
+
+            var createJobState = Assert.IsType<FlowlysysCreateJobStateMessage>(Assert.Single(fakeMessageSender.SentMessages));
+            var (_, properties) = Assert.Single(fakeMessageBusClient.GetSender("some-job-queue").SentMessages);
+            Assert.NotNull(createJobState.StartBefore);
+            Assert.Equal(createJobState.StartBefore, properties.StartBefore);
+            Assert.InRange(createJobState.StartBefore.Value, before.AddDays(1), DateTimeOffset.UtcNow.AddDays(1));
+        }
+
+        [Fact]
+        public async Task WithJobStartTimeoutAttribute_SetsStartDeadlineFromTheAttribute()
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var jobSubmitter = CreateInstrumentedSubmitter<ShortStartTimeoutJobMessage>(new NullSubmitterInstrumentation(), new FakeMessageBusClient(), fakeMessageSender);
+            var before = DateTimeOffset.UtcNow;
+
+            await jobSubmitter.SubmitJob(new ShortStartTimeoutJobMessage());
+
+            var createJobState = Assert.IsType<FlowlysysCreateJobStateMessage>(Assert.Single(fakeMessageSender.SentMessages));
+            Assert.InRange(createJobState.StartBefore!.Value, before.AddHours(2), DateTimeOffset.UtcNow.AddHours(2));
         }
 
         private static void SpinFor(TimeSpan duration)
@@ -905,6 +974,13 @@ public class JobSubmitterTests
         public string JobTypeName => "ThrowingTagsJob";
 
         public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() => throw Exception;
+    }
+
+    [JobStartTimeout("02:00:00")]
+    private record ShortStartTimeoutJobMessage : IJobMessage
+    {
+        public string Description => "some description";
+        public string JobTypeName => "ShortStartTimeoutJob";
     }
 
     private record SomeJobMessage : IJobMessage
