@@ -64,7 +64,7 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
 
     public ValueTask DisposeAsync() => _recovery.DisposeAsync();
 
-    private async Task<string> StartConsuming(IChannel consumingChannel, CancellationToken cancellationToken)
+    private async Task<string> StartConsuming(IChannel consumingChannel, AsyncEventingBasicConsumer consumer, CancellationToken cancellationToken)
     {
         var autoAck = options.ReceiveMode == MessageBusReceiveMode.ReceiveAndDelete;
         await consumingChannel.BasicQosAsync(
@@ -72,8 +72,6 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
             (ushort)Math.Max(1, options.MaxConcurrentCalls),
             false,
             cancellationToken);
-
-        var consumer = new AsyncEventingBasicConsumer(consumingChannel);
 
         consumer.ReceivedAsync += async (_, args) =>
         {
