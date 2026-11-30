@@ -8,7 +8,7 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
     IChannel channel,
     string queueName,
     MessageBusProcessorOptions options,
-    IDictionary<string, object?>? consumeArguments = null,
+    RabbitMqStreamResumeOffset? streamResumeOffset = null,
     RabbitMqChannelRecoverySettings? recoverySettings = null) : IMessageBusProcessor<TMessage>
 {
     private readonly RabbitMqConsumerChannelRecovery _recovery = new(channel, queueName, recoverySettings);
@@ -75,15 +75,15 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
 
         consumer.ReceivedAsync += async (_, args) =>
         {
-            var received = new RabbitMqReceivedMessage<TMessage>(consumingChannel, args, autoAck);
-            List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> handlers;
-            lock (_processMessageLock)
+            var received = new RabbitMqReceivedMessage<TMessage>(consumingChannel, args, autoAck, IsStreamDelivery);
+
+            if (streamResumeOffset is not null && received.Properties.StreamOffset is { } streamOffset)
             {
-                handlers = [.._processMessageHandlers];
+                await HandOverStreamDelivery(received, streamOffset, streamResumeOffset, args.CancellationToken);
+                return;
             }
 
-            foreach (var handler in handlers)
-                await handler(received, args.CancellationToken).ConfigureAwait(false);
+            await HandOver(received, args.CancellationToken);
         };
 
         consumer.ShutdownAsync += async (_, args) =>
@@ -106,8 +106,39 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
             string.Empty,
             false,
             false,
-            consumeArguments,
+            streamResumeOffset?.ConsumeArguments(),
             consumer,
             cancellationToken);
+    }
+
+    private bool IsStreamDelivery => streamResumeOffset is not null;
+
+    private async Task HandOverStreamDelivery(IReceivedMessage<TMessage> received, long streamOffset, RabbitMqStreamResumeOffset resumeOffset, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await HandOver(received, cancellationToken);
+        }
+        catch
+        {
+            resumeOffset.NotHandedOver(streamOffset);
+            throw;
+        }
+
+        resumeOffset.HandedOver(streamOffset);
+    }
+
+    private async Task HandOver(IReceivedMessage<TMessage> received, CancellationToken cancellationToken)
+    {
+        List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> handlers;
+        lock (_processMessageLock)
+        {
+            handlers = [.._processMessageHandlers];
+        }
+
+        foreach (var handler in handlers)
+        {
+            await handler(received, cancellationToken).ConfigureAwait(false);
+        }
     }
 }

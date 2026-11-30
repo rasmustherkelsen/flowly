@@ -4,6 +4,7 @@ using Flowly.RabbitMQ.Tests.Fakes;
 using Flowly.Transport;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using RabbitMQ.Client.Exceptions;
 
 namespace Flowly.RabbitMQ.Tests;
 
@@ -245,6 +246,36 @@ public class RabbitMqReceivedMessageTests
 
             Assert.Null(channel.AckedDeliveryTag);
         }
+
+        [Fact]
+        public async Task StreamDeliveryOfAClosedChannel_DoesNotAckChannel()
+        {
+            var channel = new TrackingChannelStub();
+            var message = new RabbitMqReceivedMessage<TestMessage>(channel, BuildArgs(new TestMessage("x"), new BasicProperties(), 42), false, true);
+            await channel.RaiseChannelShutdown(new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED"));
+
+            await message.Complete();
+
+            Assert.Null(channel.AckedDeliveryTag);
+        }
+
+        [Fact]
+        public async Task StreamDeliveryWhoseChannelClosesDuringTheAck_Completes()
+        {
+            var channel = new TrackingChannelStub { AckException = new AlreadyClosedException(new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED")) };
+            var message = new RabbitMqReceivedMessage<TestMessage>(channel, BuildArgs(new TestMessage("x"), new BasicProperties(), 42), false, true);
+
+            await message.Complete();
+        }
+
+        [Fact]
+        public async Task QueueDeliveryWhoseChannelIsClosed_Throws()
+        {
+            var channel = new TrackingChannelStub { AckException = new AlreadyClosedException(new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED")) };
+            var message = new RabbitMqReceivedMessage<TestMessage>(channel, BuildArgs(new TestMessage("x"), new BasicProperties(), 42), false);
+
+            await Assert.ThrowsAsync<AlreadyClosedException>(() => message.Complete());
+        }
     }
 
     public class DeadLetter
@@ -279,8 +310,12 @@ public class RabbitMqReceivedMessageTests
         public ulong? AckedDeliveryTag { get; private set; }
         public ulong? NackedDeliveryTag { get; private set; }
 
+        public Exception? AckException { get; init; }
+
         public override ValueTask BasicAckAsync(ulong deliveryTag, bool multiple, CancellationToken cancellationToken = default)
         {
+            if (AckException is not null) return ValueTask.FromException(AckException);
+
             AckedDeliveryTag = deliveryTag;
 
             return ValueTask.CompletedTask;
