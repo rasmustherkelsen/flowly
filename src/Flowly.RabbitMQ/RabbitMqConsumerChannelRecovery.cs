@@ -13,9 +13,13 @@ internal sealed record RabbitMqChannelRecoverySettings(
 {
     internal static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromSeconds(5);
 
+    internal static readonly TimeSpan DefaultMaxRetryDelay = TimeSpan.FromMinutes(5);
+
     internal static readonly TimeSpan RecentResumeWindow = TimeSpan.FromSeconds(60);
 
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    public TimeSpan MaxRetryDelay { get; init; } = DefaultMaxRetryDelay;
 }
 
 internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string queueName, RabbitMqChannelRecoverySettings? settings) : IAsyncDisposable
@@ -28,6 +32,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
     private RabbitMqBrokerCancellableConsumer? _consumer;
     private int _recovering;
     private long? _lastResumedAt;
+    private TimeSpan _retryDelay;
 
     public IChannel? Channel { get; private set; } = channel;
 
@@ -242,6 +247,9 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
         do
         {
+            if (!WasResumedRecently(recoverySettings))
+                _retryDelay = recoverySettings.RetryDelay;
+
             resumed = await WaitAfterARecentResume(recoverySettings) && await ResumeUntilConsuming(recoverySettings);
             Interlocked.Exchange(ref _recovering, 0);
         }
@@ -256,19 +264,27 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
             "Consumption of queue {QueueName} was lost again within {RecentResumeWindow} of resuming it; the next attempt to resume waits {RetryDelay}",
             queueName,
             RabbitMqChannelRecoverySettings.RecentResumeWindow,
-            recoverySettings.RetryDelay);
+            _retryDelay);
 
-        return await Delay(recoverySettings);
+        return await DelayAndBackOff(recoverySettings);
     }
 
     private bool WasResumedRecently(RabbitMqChannelRecoverySettings recoverySettings)
         => _lastResumedAt is { } lastResumedAt && recoverySettings.TimeProvider.GetElapsedTime(lastResumedAt) < RabbitMqChannelRecoverySettings.RecentResumeWindow;
 
-    private async Task<bool> Delay(RabbitMqChannelRecoverySettings recoverySettings)
+    private async Task<bool> DelayAndBackOff(RabbitMqChannelRecoverySettings recoverySettings)
+    {
+        var delay = _retryDelay;
+        _retryDelay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, recoverySettings.MaxRetryDelay.Ticks));
+
+        return await Delay(delay, recoverySettings);
+    }
+
+    private async Task<bool> Delay(TimeSpan delay, RabbitMqChannelRecoverySettings recoverySettings)
     {
         try
         {
-            await Task.Delay(recoverySettings.RetryDelay, recoverySettings.TimeProvider, _stopped.Token);
+            await Task.Delay(delay, recoverySettings.TimeProvider, _stopped.Token);
 
             return true;
         }
@@ -342,6 +358,8 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
                 if (outcome != ResumeOutcome.ConnectionClosed) return outcome == ResumeOutcome.Resumed;
 
+                _retryDelay = recoverySettings.RetryDelay;
+
                 if (!connectionClosedLogged)
                 {
                     recoverySettings.Logger().LogWarning(
@@ -351,6 +369,10 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
                     connectionClosedLogged = true;
                 }
+
+                if (!await Delay(recoverySettings.RetryDelay, recoverySettings)) return false;
+
+                continue;
             }
             catch (Exception exception)
             {
@@ -360,12 +382,13 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
                 recoverySettings.Logger().LogWarning(
                     exception,
-                    "Resuming consumption of queue {QueueName} failed and is retried after {RetryDelay}",
+                    "Resuming consumption of queue {QueueName} failed and is retried after {RetryDelay}; the delay doubles after each failed attempt, up to {MaxRetryDelay}",
                     queueName,
-                    recoverySettings.RetryDelay);
+                    _retryDelay,
+                    recoverySettings.MaxRetryDelay);
             }
 
-            if (!await Delay(recoverySettings)) return false;
+            if (!await DelayAndBackOff(recoverySettings)) return false;
         }
 
         return false;

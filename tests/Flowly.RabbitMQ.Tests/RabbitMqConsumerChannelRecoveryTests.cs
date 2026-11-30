@@ -527,6 +527,121 @@ public class RabbitMqConsumerChannelRecoveryTests
 
             Assert.Equal(1, attempts.Count);
         }
+
+        [Fact]
+        public async Task OnAQueueThatIsGone_DoublesTheRetryDelayAfterEachFailedAttempt()
+        {
+            var time = new ManualTimeProvider();
+            var attempts = new AttemptCounter();
+            var recovery = CreateRecovery(new ConsumingChannel("original-tag"), time, attempts, () => new ConsumingChannel("refused-tag") { ConsumeRefusal = QueueNotFound() });
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await ((ConsumingChannel)recovery.Channel!).RaiseChannelShutdown(QueueNotFound());
+            await time.WhenTimerArmed(RecoveryRetryDelay).WaitAsync(WaitLimit);
+            time.Advance(RecoveryRetryDelay);
+            await time.WhenTimerArmed(RecoveryRetryDelay * 2).WaitAsync(WaitLimit);
+            time.Advance(RecoveryRetryDelay * 2 - TimeSpan.FromMilliseconds(1));
+
+            Assert.Equal(2, attempts.Count);
+
+            time.Advance(TimeSpan.FromMilliseconds(1));
+            await time.WhenTimerArmed(RecoveryRetryDelay * 4).WaitAsync(WaitLimit);
+            await recovery.Stop(CancellationToken.None).WaitAsync(WaitLimit);
+
+            Assert.Equal(3, attempts.Count);
+        }
+
+        [Fact]
+        public async Task OnAQueueThatIsGone_StopsDoublingTheRetryDelayAtTheMaximum()
+        {
+            var time = new ManualTimeProvider();
+            var attempts = new AttemptCounter();
+            var logger = new RecordingLogger();
+            var recovery = CreateRecovery(new ConsumingChannel("original-tag"), time, attempts, () => new ConsumingChannel("refused-tag") { ConsumeRefusal = QueueNotFound() }, logger);
+            await recovery.Start(StartConsuming, CancellationToken.None);
+            await ((ConsumingChannel)recovery.Channel!).RaiseChannelShutdown(QueueNotFound());
+
+            foreach (var seconds in new[] { 5, 10, 20, 40, 80, 160, 300 })
+            {
+                await time.WhenTimerArmed(TimeSpan.FromSeconds(seconds)).WaitAsync(WaitLimit);
+                time.Advance(TimeSpan.FromSeconds(seconds));
+            }
+
+            await time.WhenTimerArmed(RabbitMqChannelRecoverySettings.DefaultMaxRetryDelay).WaitAsync(WaitLimit);
+            await recovery.Stop(CancellationToken.None).WaitAsync(WaitLimit);
+
+            Assert.Equal(8, attempts.Count);
+            Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning && entry.Message.Contains("is retried after 00:05:00; the delay doubles after each failed attempt, up to 00:05:00"));
+        }
+
+        [Fact]
+        public async Task ClosedByBrokerAgainWithinTheWindowAfterEachResume_DoublesTheWaitBeforeEachResume()
+        {
+            var time = new ManualTimeProvider();
+            var attempts = new AttemptCounter();
+            var recovery = CreateRecovery(new ConsumingChannel("original-tag"), time, attempts, () => new ConsumingChannel("replacement-tag") { CloseAfterConsuming = BrokerClose() });
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await ((ConsumingChannel)recovery.Channel!).RaiseChannelShutdown(BrokerClose());
+            await time.WhenTimerArmed(RecoveryRetryDelay).WaitAsync(WaitLimit);
+            time.Advance(RecoveryRetryDelay);
+            await time.WhenTimerArmed(RecoveryRetryDelay * 2).WaitAsync(WaitLimit);
+            await recovery.Stop(CancellationToken.None).WaitAsync(WaitLimit);
+
+            Assert.Equal(2, attempts.Count);
+        }
+
+        [Fact]
+        public async Task ClosedByBrokerAfterAHealthyPeriodFollowingFailedAttempts_StartsAgainFromTheRetryDelay()
+        {
+            var time = new ManualTimeProvider();
+            var attempts = new AttemptCounter();
+            var replacements = new Queue<ConsumingChannel>(
+            [
+                new ConsumingChannel("first-refused-tag") { ConsumeRefusal = QueueNotFound() },
+                new ConsumingChannel("second-refused-tag") { ConsumeRefusal = QueueNotFound() },
+                new ConsumingChannel("replacement-tag"),
+                new ConsumingChannel("third-refused-tag") { ConsumeRefusal = QueueNotFound() }
+            ]);
+            var recovery = CreateRecovery(new ConsumingChannel("original-tag"), time, attempts, () => replacements.Dequeue());
+            await recovery.Start(StartConsuming, CancellationToken.None);
+            await ((ConsumingChannel)recovery.Channel!).RaiseChannelShutdown(QueueNotFound());
+            await time.WhenTimerArmed(RecoveryRetryDelay).WaitAsync(WaitLimit);
+            time.Advance(RecoveryRetryDelay);
+            await time.WhenTimerArmed(RecoveryRetryDelay * 2).WaitAsync(WaitLimit);
+            time.Advance(RecoveryRetryDelay * 2);
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+            time.Advance(RabbitMqChannelRecoverySettings.RecentResumeWindow);
+
+            await ((ConsumingChannel)recovery.Channel!).RaiseChannelShutdown(BrokerClose());
+            await time.WhenTimerArmed(RecoveryRetryDelay).WaitAsync(WaitLimit);
+            await recovery.Stop(CancellationToken.None).WaitAsync(WaitLimit);
+
+            Assert.Equal(4, attempts.Count);
+        }
+
+        [Fact]
+        public async Task WhileTheConnectionIsClosed_RetriesAtTheRetryDelayWithoutDoublingIt()
+        {
+            var time = new ManualTimeProvider();
+            var attempts = new AttemptCounter();
+            var recovery = CreateRecovery(new ConsumingChannel("original-tag"), time, attempts, () => null);
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await ((ConsumingChannel)recovery.Channel!).RaiseChannelShutdown(BrokerClose());
+
+            for (var attempt = 1; attempt <= 3; attempt++)
+            {
+                await attempts.WhenReached(attempt).WaitAsync(WaitLimit);
+                await time.WhenTimerArmed(RecoveryRetryDelay).WaitAsync(WaitLimit);
+                time.Advance(RecoveryRetryDelay);
+            }
+
+            await attempts.WhenReached(4).WaitAsync(WaitLimit);
+            await recovery.Stop(CancellationToken.None).WaitAsync(WaitLimit);
+
+            Assert.Equal(4, attempts.Count);
+        }
     }
 
     public class OnConsumerCancelledByBroker
@@ -1174,7 +1289,7 @@ public class RabbitMqConsumerChannelRecoveryTests
         ConsumingChannel original,
         ManualTimeProvider time,
         AttemptCounter attempts,
-        Func<ConsumingChannel> createReplacement,
+        Func<ConsumingChannel?> createReplacement,
         RecordingLogger? logger = null)
         => new(
             original,
