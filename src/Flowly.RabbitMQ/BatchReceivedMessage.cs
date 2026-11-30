@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Flowly.Transport;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Exceptions;
 
 namespace Flowly.RabbitMQ;
 
@@ -23,9 +24,22 @@ internal class RabbitMqBatchReceivedMessage<TMessage>(IChannel channel, ulong de
         CustomProperties = RabbitMqCustomProperties.Read(properties.Headers)
     };
 
-    public Task Complete(CancellationToken cancellationToken = default)
+    public Task Complete(CancellationToken cancellationToken = default) => TryComplete(cancellationToken);
+
+    internal async Task<bool> TryComplete(CancellationToken cancellationToken = default)
     {
-        return channel.BasicAckAsync(deliveryTag, false, cancellationToken).AsTask();
+        if (channel.IsClosed) return false;
+
+        try
+        {
+            await channel.BasicAckAsync(deliveryTag, false, cancellationToken);
+
+            return true;
+        }
+        catch (AlreadyClosedException)
+        {
+            return false;
+        }
     }
 
     public Task DeadLetter(string? reason = null, CancellationToken cancellationToken = default)

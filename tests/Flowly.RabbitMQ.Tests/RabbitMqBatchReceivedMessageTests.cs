@@ -1,8 +1,10 @@
 using System.Text;
 using System.Text.Json;
+using Flowly.RabbitMQ.Tests.Fakes;
 using Flowly.Transport;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using RabbitMQ.Client.Exceptions;
 
 namespace Flowly.RabbitMQ.Tests;
 
@@ -131,7 +133,61 @@ public class RabbitMqBatchReceivedMessageTests
         }
     }
 
+    public class Complete
+    {
+        [Fact]
+        public async Task WithOpenChannel_AcknowledgesTheDelivery()
+        {
+            var channel = new AcknowledgementRecordingChannel();
+            var message = new RabbitMqBatchReceivedMessage<TestMessage>(channel, 4, SerializeBody(new TestMessage("x")), new BasicProperties());
+
+            await message.Complete();
+
+            Assert.Equal([4UL], channel.AcknowledgedDeliveryTags);
+        }
+
+        [Fact]
+        public async Task WithChannelClosedByBroker_DoesNotAcknowledge()
+        {
+            var channel = new AcknowledgementRecordingChannel();
+            await channel.RaiseChannelShutdown(new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED"));
+            var message = new RabbitMqBatchReceivedMessage<TestMessage>(channel, 4, SerializeBody(new TestMessage("x")), new BasicProperties());
+
+            await message.Complete();
+
+            Assert.Empty(channel.AcknowledgedDeliveryTags);
+        }
+
+        [Fact]
+        public async Task WhenTheChannelClosesDuringTheAcknowledgement_DoesNotThrow()
+        {
+            var channel = new AcknowledgementRecordingChannel { ThrowAlreadyClosed = true };
+            var message = new RabbitMqBatchReceivedMessage<TestMessage>(channel, 4, SerializeBody(new TestMessage("x")), new BasicProperties());
+
+            await message.Complete();
+
+            Assert.Empty(channel.AcknowledgedDeliveryTags);
+        }
+    }
+
     private record TestMessage(string Value);
+
+    private sealed class AcknowledgementRecordingChannel : ChannelStub
+    {
+        private readonly List<ulong> _acknowledgedDeliveryTags = [];
+
+        public bool ThrowAlreadyClosed { get; init; }
+        public IReadOnlyList<ulong> AcknowledgedDeliveryTags => _acknowledgedDeliveryTags;
+
+        public override ValueTask BasicAckAsync(ulong deliveryTag, bool multiple, CancellationToken cancellationToken = default)
+        {
+            if (ThrowAlreadyClosed)
+                throw new AlreadyClosedException(new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED"));
+
+            _acknowledgedDeliveryTags.Add(deliveryTag);
+            return ValueTask.CompletedTask;
+        }
+    }
 
     private class FakeChannel : IChannel
     {

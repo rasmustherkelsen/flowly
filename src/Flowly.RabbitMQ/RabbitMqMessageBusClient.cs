@@ -95,8 +95,9 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
     public async Task<IMessageBusReceiver> CreateReceiver(string queueName)
     {
         var connection = await connectionPool.GetConsumerConnection();
-        var channel = await connection.CreateChannelAsync();
-        return new RabbitMqMessageBusReceiver(channel, queueName);
+        var channel = await connection.CreateChannelAsync(new CreateChannelOptions(false, false, consumerDispatchConcurrency: 1));
+
+        return new RabbitMqMessageBusReceiver(channel, queueName, CreateRecoverySettings(connection, 1));
     }
 
     public async Task<IMessageBusProcessor<TMessage>> CreateProcessor<TMessage>(string queueName, MessageBusProcessorOptions options)

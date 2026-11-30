@@ -1,6 +1,8 @@
 using System.Collections;
 using System.Text.Json;
 using Flowly.RabbitMQ;
+using Flowly.RabbitMQ.Tests.Fakes;
+using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 
@@ -177,7 +179,187 @@ public class RabbitMqMessageBusReceiverTests
         }
     }
 
+    public class ChannelClosedByBroker
+    {
+        [Fact]
+        public async Task ConsumesOnANewChannelWithTheSamePrefetch()
+        {
+            var original = new RecoverableChannel();
+            var replacement = new RecoverableChannel();
+            var receiver = CreateRecoveringReceiver(original, new RecordingLogger(), replacement);
+            await receiver.ReceiveMessages<TestMessage>(15, TimeSpan.FromMilliseconds(10));
+
+            await original.RaiseChannelShutdown(BrokerClose());
+            await replacement.Consumed.WaitAsync(WaitLimit);
+
+            Assert.Equal("test-queue", replacement.ConsumedQueue);
+            Assert.Equal((ushort)15, replacement.PrefetchCount);
+        }
+
+        [Fact]
+        public async Task DropsTheBufferedDeliveriesOfTheClosedChannel()
+        {
+            var original = new RecoverableChannel();
+            var replacement = new RecoverableChannel();
+            var receiver = CreateRecoveringReceiver(original, new RecordingLogger(), replacement);
+            await receiver.ReceiveMessages<TestMessage>(1, TimeSpan.FromMilliseconds(10));
+            await original.Deliver(1, new TestMessage("buffered"));
+
+            await original.RaiseChannelShutdown(BrokerClose());
+            await replacement.Consumed.WaitAsync(WaitLimit);
+            await replacement.Deliver(1, new TestMessage("redelivered"));
+
+            var result = await receiver.ReceiveMessages<TestMessage>(1, TimeSpan.FromSeconds(5));
+
+            Assert.Equal("redelivered", Assert.Single(result).Body.Value);
+        }
+
+        [Fact]
+        public async Task LogsTheDroppedDeliveriesAsAWarning()
+        {
+            var original = new RecoverableChannel();
+            var replacement = new RecoverableChannel();
+            var logger = new RecordingLogger();
+            var receiver = CreateRecoveringReceiver(original, logger, replacement);
+            await receiver.ReceiveMessages<TestMessage>(2, TimeSpan.FromMilliseconds(10));
+            await original.Deliver(1, new TestMessage("a"));
+            await original.Deliver(2, new TestMessage("b"));
+            await original.RaiseChannelShutdown(BrokerClose());
+
+            await receiver.ReceiveMessages<TestMessage>(2, TimeSpan.FromMilliseconds(10));
+
+            Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning && entry.Message.StartsWith("Dropped 2 buffered messages of queue test-queue"));
+        }
+
+        [Fact]
+        public async Task AcknowledgesTheNextBatchOnTheNewChannel()
+        {
+            var original = new RecoverableChannel();
+            var replacement = new RecoverableChannel();
+            var receiver = CreateRecoveringReceiver(original, new RecordingLogger(), replacement);
+            await receiver.ReceiveMessages<TestMessage>(1, TimeSpan.FromMilliseconds(10));
+            await original.RaiseChannelShutdown(BrokerClose());
+            await replacement.Consumed.WaitAsync(WaitLimit);
+            await replacement.Deliver(7, new TestMessage("next"));
+
+            var result = await receiver.ReceiveMessages<TestMessage>(1, TimeSpan.FromSeconds(5));
+            await receiver.CompleteMessages(result);
+
+            Assert.Equal([7UL], replacement.AcknowledgedDeliveryTags);
+            Assert.Empty(original.AcknowledgedDeliveryTags);
+        }
+    }
+
+    public class CompleteMessages
+    {
+        [Fact]
+        public async Task WithOpenChannel_AcknowledgesEveryMessage()
+        {
+            var channel = new RecoverableChannel();
+            var receiver = CreateRecoveringReceiver(channel, new RecordingLogger());
+            await receiver.ReceiveMessages<TestMessage>(2, TimeSpan.FromMilliseconds(10));
+            await channel.Deliver(1, new TestMessage("a"));
+            await channel.Deliver(2, new TestMessage("b"));
+            var result = await receiver.ReceiveMessages<TestMessage>(2, TimeSpan.FromSeconds(5));
+
+            await receiver.CompleteMessages(result);
+
+            Assert.Equal([1UL, 2UL], channel.AcknowledgedDeliveryTags);
+        }
+
+        [Fact]
+        public async Task WhenTheBrokerClosedTheChannelDuringTheBatch_SkipsTheAcknowledgementAndLogsAWarning()
+        {
+            var original = new RecoverableChannel();
+            var replacement = new RecoverableChannel();
+            var logger = new RecordingLogger();
+            var receiver = CreateRecoveringReceiver(original, logger, replacement);
+            await receiver.ReceiveMessages<TestMessage>(2, TimeSpan.FromMilliseconds(10));
+            await original.Deliver(1, new TestMessage("a"));
+            await original.Deliver(2, new TestMessage("b"));
+            var result = await receiver.ReceiveMessages<TestMessage>(2, TimeSpan.FromSeconds(5));
+            await original.RaiseChannelShutdown(BrokerClose());
+
+            await receiver.CompleteMessages(result);
+
+            Assert.Empty(original.AcknowledgedDeliveryTags);
+            Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning && entry.Message.StartsWith("2 messages of queue test-queue were not acknowledged"));
+        }
+    }
+
+    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(10);
+
+    private static RabbitMqMessageBusReceiver CreateRecoveringReceiver(RecoverableChannel original, RecordingLogger logger, params RecoverableChannel[] replacements)
+    {
+        var queue = new Queue<RecoverableChannel>(replacements);
+
+        return new RabbitMqMessageBusReceiver(
+            original,
+            "test-queue",
+            new RabbitMqChannelRecoverySettings(
+                _ => Task.FromResult<IChannel?>(queue.Dequeue()),
+                () => true,
+                () => logger,
+                TimeSpan.FromMilliseconds(10)));
+    }
+
+    private static ShutdownEventArgs BrokerClose() => new(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED - delivery acknowledgement on channel 1 timed out");
+
     private record TestMessage(string Value);
+
+    private sealed class RecoverableChannel : ChannelStub
+    {
+        private readonly TaskCompletionSource _consumed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly List<ulong> _acknowledgedDeliveryTags = [];
+        private IAsyncBasicConsumer? _consumer;
+
+        public Task Consumed => _consumed.Task;
+
+        public string? ConsumedQueue { get; private set; }
+        public ushort? PrefetchCount { get; private set; }
+        public IReadOnlyList<ulong> AcknowledgedDeliveryTags => _acknowledgedDeliveryTags;
+
+        public override Task BasicQosAsync(uint prefetchSize, ushort prefetchCount, bool global, CancellationToken cancellationToken = default)
+        {
+            PrefetchCount = prefetchCount;
+            return Task.CompletedTask;
+        }
+
+        public override Task<string> BasicConsumeAsync(
+            string queue,
+            bool autoAck,
+            string consumerTag,
+            bool noLocal,
+            bool exclusive,
+            IDictionary<string, object?>? arguments,
+            IAsyncBasicConsumer consumer,
+            CancellationToken cancellationToken = default)
+        {
+            ConsumedQueue = queue;
+            _consumer = consumer;
+            _consumed.TrySetResult();
+            return Task.FromResult("consumer-tag");
+        }
+
+        public override Task BasicCancelAsync(string consumerTag, bool noWait = false, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public override ValueTask BasicAckAsync(ulong deliveryTag, bool multiple, CancellationToken cancellationToken = default)
+        {
+            _acknowledgedDeliveryTags.Add(deliveryTag);
+            return ValueTask.CompletedTask;
+        }
+
+        public Task Deliver(ulong deliveryTag, TestMessage message)
+            => _consumer!.HandleBasicDeliverAsync(
+                "consumer-tag",
+                deliveryTag,
+                redelivered: false,
+                exchange: "",
+                routingKey: "test-queue",
+                properties: new BasicProperties(),
+                body: JsonSerializer.SerializeToUtf8Bytes(message),
+                cancellationToken: CancellationToken.None);
+    }
 
     private class FakeChannel : IChannel
     {

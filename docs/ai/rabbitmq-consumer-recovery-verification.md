@@ -79,3 +79,14 @@ Question: during a connection drop after a broker channel close, does the client
 | 100 s | Flowly resumed on a new channel, message redelivered | 1 |
 
 The client reported the connection shutdown only when the running handler returned, 20 s after the drop, and restored no consumer of the closed channel. Exactly one consumer afterwards.
+
+## Batch receiver after a channel close (3.13.7, classic queue)
+
+Question: does the batch receiver (`CreateReceiver`, `RabbitMqMessageBusReceiver`) resume after the broker closes its channel, and what happens to the deliveries it had received on that channel?
+
+A harness called the real `RabbitMqConnectionPool`, `RabbitMqMessageBusClient.CreateReceiver`, `ReceiveMessages` and `CompleteMessages`, with batch size 3 (prefetch 3) on a classic queue with `x-consumer-timeout` 5000 ms.
+
+- Batch held unacknowledged: three messages were received as one batch and held for 75 s. The broker closed the channel with `406 PRECONDITION_FAILED - delivery acknowledgement on channel 2 timed out` at 60 s, and consuming resumed on a new channel at once (the receiver's consumer callback only buffers, so nothing held up the release of the closed channel). `CompleteMessages` at 75 s skipped the three acknowledgements and logged the warning. The next `ReceiveMessages` returned the same three messages, which were acknowledged on the new channel.
+- Deliveries buffered during a long handler: six messages were published, and the first batch was acknowledged before its 75 s handler started (as in at-most-once mode), so the next three were delivered into the buffer. The broker closed the channel for them at 60 s, and consuming resumed at once. The next `ReceiveMessages` at 75 s dropped the three buffered deliveries with the warning and returned the same three messages redelivered on the new channel.
+- In both runs the queue had one consumer and no ready messages afterwards.
+- Same setup as the second run, but with the connection closed at 20 s (`rabbitmqctl close_all_connections`) instead of a channel close: the close was logged as a connection loss and the client's recovery restored the consumer. The three buffered deliveries were handed out as a batch, and the broker delivered the same three again in the following batch, so they were handled twice (tracked in Gitea).
