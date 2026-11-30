@@ -407,22 +407,60 @@ public class RabbitMqConsumerChannelRecoveryTests
     public class OnConsumerCancelledByBroker
     {
         [Fact]
-        public async Task OnAnOpenChannel_ResumesConsumingOnTheSameChannel()
+        public async Task OnAnOpenChannel_DiscardsTheChannelAndConsumesOnANewChannel()
         {
             var original = new ConsumingChannel("original-tag");
-            var attempts = 0;
-            var recovery = CreateRecovery(original, new RecordingLogger(), _ => Task.FromResult<IChannel?>(new ConsumingChannel($"tag-{++attempts}")));
+            var replacement = new ConsumingChannel("replacement-tag");
+            var recovery = CreateRecovery(original, new RecordingLogger(), replacement);
             await recovery.Start(StartConsuming, CancellationToken.None);
 
             await original.RaiseConsumerCancelledByBroker();
             await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
 
-            Assert.Equal(0, attempts);
-            Assert.Equal(2, original.ConsumeCount);
-            Assert.False(original.WasClosed);
-            Assert.False(original.WasDisposed);
-            Assert.Same(original, recovery.Channel);
-            Assert.Equal("original-tag", recovery.ConsumerTag);
+            Assert.Equal(1, original.ConsumeCount);
+            Assert.True(original.WasClosed);
+            Assert.True(original.WasDisposed);
+            Assert.Equal(1, replacement.ConsumeCount);
+            Assert.Same(replacement, recovery.Channel);
+            Assert.Equal("replacement-tag", recovery.ConsumerTag);
+        }
+
+        [Fact]
+        public async Task OnAnOpenChannel_LeavesNoRecordedConsumerOnTheCancelledChannel()
+        {
+            var original = new ConsumingChannel("original-tag");
+            var replacement = new ConsumingChannel("replacement-tag");
+            var recovery = CreateRecovery(original, new RecordingLogger(), replacement);
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await original.RaiseConsumerCancelledByBroker();
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            Assert.Empty(original.RecordedConsumerTags);
+            Assert.False(original.IsOpen);
+            Assert.Equal(["replacement-tag"], replacement.RecordedConsumerTags);
+        }
+
+        [Fact]
+        public async Task OnAnOpenChannel_WhenConsumingOnTheNewChannelFails_DiscardsItAndConsumesOnAnotherNewChannel()
+        {
+            var original = new ConsumingChannel("original-tag");
+            var failingReplacement = new ConsumingChannel("failing-replacement-tag") { ConsumeException = new InvalidOperationException("consume refused") };
+            var replacement = new ConsumingChannel("replacement-tag");
+            var attempts = 0;
+            var recovery = CreateRecovery(original, new RecordingLogger(), _ => Task.FromResult<IChannel?>(++attempts == 1 ? failingReplacement : replacement));
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await original.RaiseConsumerCancelledByBroker();
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            Assert.Equal(2, attempts);
+            Assert.Equal(1, original.ConsumeCount);
+            Assert.True(original.WasDisposed);
+            Assert.True(failingReplacement.WasClosed);
+            Assert.True(failingReplacement.WasDisposed);
+            Assert.Same(replacement, recovery.Channel);
+            Assert.Equal("replacement-tag", recovery.ConsumerTag);
         }
 
         [Fact]
@@ -430,14 +468,14 @@ public class RabbitMqConsumerChannelRecoveryTests
         {
             var original = new ConsumingChannel("original-tag");
             var logger = new RecordingLogger();
-            var recovery = CreateRecovery(original, logger);
+            var recovery = CreateRecovery(original, logger, new ConsumingChannel("replacement-tag"));
             await recovery.Start(StartConsuming, CancellationToken.None);
 
             await original.RaiseConsumerCancelledByBroker();
             await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
 
             Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Error && entry.Message.Contains("cancelled consumer original-tag of queue test-queue"));
-            Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Information && entry.Message.Contains("resumed on the same channel"));
+            Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Information && entry.Message.Contains("resumed on a new channel"));
         }
 
         [Fact]
@@ -464,8 +502,9 @@ public class RabbitMqConsumerChannelRecoveryTests
             var original = new ConsumingChannel("original-tag");
             var consumeReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var replacement = new ConsumingChannel("replacement-tag") { ConsumeGate = consumeReleased.Task };
+            var secondReplacement = new ConsumingChannel("second-replacement-tag");
             var attempts = 0;
-            var recovery = CreateRecovery(original, new RecordingLogger(), _ => Task.FromResult<IChannel?>(Interlocked.Increment(ref attempts) == 1 ? replacement : new ConsumingChannel("other-tag")));
+            var recovery = CreateRecovery(original, new RecordingLogger(), _ => Task.FromResult<IChannel?>(Interlocked.Increment(ref attempts) == 1 ? replacement : secondReplacement));
             await recovery.Start(StartConsuming, CancellationToken.None);
             await original.RaiseChannelShutdown(BrokerClose());
             await replacement.ConsumeStarted.WaitAsync(WaitLimit);
@@ -476,10 +515,12 @@ public class RabbitMqConsumerChannelRecoveryTests
             await runningRecovery.WaitAsync(WaitLimit);
 
             Assert.Same(runningRecovery, recovery.RecoveryCompleted);
-            Assert.Equal(1, attempts);
-            Assert.Equal(2, replacement.ConsumeCount);
-            Assert.Same(replacement, recovery.Channel);
-            Assert.Equal("replacement-tag", recovery.ConsumerTag);
+            Assert.Equal(2, attempts);
+            Assert.Equal(1, replacement.ConsumeCount);
+            Assert.True(replacement.WasDisposed);
+            Assert.Equal(1, secondReplacement.ConsumeCount);
+            Assert.Same(secondReplacement, recovery.Channel);
+            Assert.Equal("second-replacement-tag", recovery.ConsumerTag);
         }
 
         [Fact]
@@ -584,6 +625,23 @@ public class RabbitMqConsumerChannelRecoveryTests
 
             Assert.Equal(["replacement-tag"], replacement.CancelledTags);
             Assert.Empty(original.CancelledTags);
+        }
+
+        [Fact]
+        public async Task AfterABrokerCancelRecovery_CancelsTheConsumerOnTheNewChannelOnly()
+        {
+            var original = new ConsumingChannel("original-tag");
+            var replacement = new ConsumingChannel("replacement-tag");
+            var recovery = CreateRecovery(original, new RecordingLogger(), replacement);
+            await recovery.Start(StartConsuming, CancellationToken.None);
+            await original.RaiseConsumerCancelledByBroker();
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            await recovery.Stop(CancellationToken.None);
+
+            Assert.Equal(["replacement-tag"], replacement.CancelledTags);
+            Assert.Empty(original.CancelledTags);
+            Assert.Null(recovery.ConsumerTag);
         }
 
         [Fact]
@@ -885,6 +943,8 @@ public class RabbitMqConsumerChannelRecoveryTests
 
         public List<string> CancelledTags { get; } = [];
 
+        public List<string> RecordedConsumerTags { get; } = [];
+
         public Task ConsumeStarted => _consumeStarted.Task;
 
         private AsyncEventingBasicConsumer? Consumer { get; set; }
@@ -900,6 +960,8 @@ public class RabbitMqConsumerChannelRecoveryTests
 
             if (ConsumeGate is not null)
                 await ConsumeGate;
+
+            RecordedConsumerTags.Add(consumerTag);
 
             if (CloseAfterConsuming is not null)
                 await RaiseChannelShutdown(CloseAfterConsuming);
@@ -923,6 +985,7 @@ public class RabbitMqConsumerChannelRecoveryTests
                 throw CancelException;
 
             CancelledTags.Add(consumerTag);
+            RecordedConsumerTags.Remove(consumerTag);
 
             if (CancelledByBrokerWhileCancelling)
                 await RaiseConsumerCancelledByBroker();
@@ -932,7 +995,11 @@ public class RabbitMqConsumerChannelRecoveryTests
         {
             CloseCount++;
             ObjectDisposedException.ThrowIf(WasDisposed, this);
+            RecordedConsumerTags.Clear();
             await base.CloseAsync(replyCode, replyText, abort, cancellationToken);
+
+            if (CloseReason is null)
+                await RaiseChannelShutdown(new ShutdownEventArgs(ShutdownInitiator.Application, replyCode, replyText));
 
             if (CloseException is not null)
                 throw CloseException;
@@ -941,12 +1008,13 @@ public class RabbitMqConsumerChannelRecoveryTests
         public override async ValueTask DisposeAsync()
         {
             DisposeCount++;
+            RecordedConsumerTags.Clear();
             await base.DisposeAsync();
 
             if (DisposeException is not null)
                 throw DisposeException;
         }
 
-        private bool IsRecordedConsumer => ConsumeCount > 0 && !WasClosed && !WasDisposed;
+        private bool IsRecordedConsumer => RecordedConsumerTags.Count > 0;
     }
 }
