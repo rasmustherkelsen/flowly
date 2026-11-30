@@ -40,6 +40,8 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
     internal Task RecoveryCompleted { get; private set; } = Task.CompletedTask;
 
+    private bool IsRecovering => Volatile.Read(ref _recovering) == 1;
+
     public async Task Start(Func<IChannel, AsyncEventingBasicConsumer, CancellationToken, Task<string>> startConsuming, CancellationToken cancellationToken)
     {
         _startConsuming = startConsuming;
@@ -227,8 +229,6 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
         return Task.CompletedTask;
     }
-
-    private bool IsRecovering => Volatile.Read(ref _recovering) == 1;
 
     private bool IsCurrent(RabbitMqBrokerCancellableConsumer consumer) => ReferenceEquals(consumer, Volatile.Read(ref _consumer));
 

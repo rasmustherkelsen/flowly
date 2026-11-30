@@ -571,7 +571,9 @@ public class RabbitMqConsumerChannelRecoveryTests
             await recovery.Stop(CancellationToken.None).WaitAsync(WaitLimit);
 
             Assert.Equal(8, attempts.Count);
-            Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning && entry.Message.Contains("is retried after 00:05:00; the delay doubles after each failed attempt, up to 00:05:00"));
+            Assert.Contains(
+                logger.Entries,
+                entry => entry.Level == LogLevel.Warning && entry.Message.Contains("is retried after 00:05:00; the delay doubles after each failed attempt, up to 00:05:00"));
         }
 
         [Fact]
@@ -780,7 +782,9 @@ public class RabbitMqConsumerChannelRecoveryTests
             await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
 
             Assert.Single(logger.Entries, entry => entry.Message.Contains("acknowledgement timeout"));
-            Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Error && entry.Message.Contains("cancelled consumer replacement-tag of queue test-queue while consumption was being resumed"));
+            Assert.Contains(
+                logger.Entries,
+                entry => entry.Level == LogLevel.Error && entry.Message.Contains("cancelled consumer replacement-tag of queue test-queue while consumption was being resumed"));
         }
 
         [Fact]

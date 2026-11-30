@@ -6,17 +6,25 @@ namespace Flowly.RabbitMQ;
 
 internal class RabbitMqExecutionLaneProcessor(
     IChannel channel,
-    string queueName,
-    string laneFilter,
+    string laneQueueName,
     MessageBusProcessorOptions options,
-    RabbitMqChannelRecoverySettings? recoverySettings = null) : IExecutionLaneProcessor
+    RabbitMqChannelRecoverySettings? recoverySettings) : IExecutionLaneProcessor
 {
-    private readonly RabbitMqConsumerChannelRecovery _recovery = new(channel, $"{queueName}.lane.{laneFilter}", recoverySettings);
-    private readonly string _laneQueueName = $"{queueName}.lane.{laneFilter}";
+    private readonly RabbitMqConsumerChannelRecovery _recovery = new(channel, laneQueueName, recoverySettings);
     private readonly List<Func<ErrorDetails, Task>> _processErrorHandlers = [];
     private readonly Lock _processErrorLock = new();
     private readonly List<Func<IReceivedMessage, CancellationToken, Task>> _processMessageHandlers = [];
     private readonly Lock _processMessageLock = new();
+
+    public RabbitMqExecutionLaneProcessor(
+        IChannel channel,
+        string queueName,
+        string laneFilter,
+        MessageBusProcessorOptions options,
+        RabbitMqChannelRecoverySettings? recoverySettings = null)
+        : this(channel, $"{queueName}.lane.{laneFilter}", options, recoverySettings)
+    {
+    }
 
     public event Func<IReceivedMessage, CancellationToken, Task>? ProcessMessage
     {
@@ -68,7 +76,7 @@ internal class RabbitMqExecutionLaneProcessor(
     private async Task<string> StartConsuming(IChannel consumingChannel, AsyncEventingBasicConsumer consumer, CancellationToken cancellationToken)
     {
         await consumingChannel.QueueDeclareAsync(
-            _laneQueueName,
+            laneQueueName,
             true,
             false,
             false,
@@ -100,7 +108,7 @@ internal class RabbitMqExecutionLaneProcessor(
                     errorHandlers = [.._processErrorHandlers];
                 }
 
-                var error = new ErrorDetails(e, _laneQueueName);
+                var error = new ErrorDetails(e, laneQueueName);
                 foreach (var errorHandler in errorHandlers)
                     await errorHandler(error).ConfigureAwait(false);
             }
@@ -120,13 +128,13 @@ internal class RabbitMqExecutionLaneProcessor(
                 handlers = [.._processErrorHandlers];
             }
 
-            var error = new ErrorDetails(new Exception($"Consumer shutdown: {args.ReplyText}"), _laneQueueName);
+            var error = new ErrorDetails(new Exception($"Consumer shutdown: {args.ReplyText}"), laneQueueName);
             foreach (var handler in handlers)
                 await handler(error).ConfigureAwait(false);
         };
 
         return await consumingChannel.BasicConsumeAsync(
-            _laneQueueName,
+            laneQueueName,
             autoAck,
             consumer,
             cancellationToken);
