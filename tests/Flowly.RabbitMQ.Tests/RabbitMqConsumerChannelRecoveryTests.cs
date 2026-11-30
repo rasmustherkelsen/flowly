@@ -392,6 +392,29 @@ public class RabbitMqConsumerChannelRecoveryTests
         }
 
         [Fact]
+        public async Task WhileResumingOnAQueueThatIsGone_LogsTheBrokerReasonWithoutTheAcknowledgementTimeoutAndWarnsForEachRetry()
+        {
+            var original = new ConsumingChannel("original-tag");
+            var logger = new RecordingLogger();
+            var recovery = CreateRecovery(
+                original,
+                logger,
+                new ConsumingChannel("first-refused-tag") { ConsumeRefusal = QueueNotFound() },
+                new ConsumingChannel("second-refused-tag") { ConsumeRefusal = QueueNotFound() },
+                new ConsumingChannel("replacement-tag"));
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await original.RaiseConsumerCancelledByBroker();
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            Assert.Single(logger.Entries, entry => entry.Message.Contains("acknowledgement timeout"));
+            Assert.Equal(2, logger.Entries.Count(entry => entry.Level == LogLevel.Error && entry.Message.Contains("404 NOT_FOUND - no queue 'test-queue'")));
+            Assert.DoesNotContain(logger.Entries, entry => entry.Message.Contains("404") && entry.Message.Contains("acknowledgement timeout"));
+            Assert.Equal(2, logger.Entries.Count(entry => entry.Level == LogLevel.Warning && entry.Message.Contains("Resuming consumption of queue test-queue failed and is retried")));
+            Assert.Equal("replacement-tag", recovery.ConsumerTag);
+        }
+
+        [Fact]
         public async Task WithoutRecoverySettings_DoesNothing()
         {
             var original = new ConsumingChannel("original-tag");
@@ -521,6 +544,26 @@ public class RabbitMqConsumerChannelRecoveryTests
             Assert.Equal(1, secondReplacement.ConsumeCount);
             Assert.Same(secondReplacement, recovery.Channel);
             Assert.Equal("second-replacement-tag", recovery.ConsumerTag);
+        }
+
+        [Fact]
+        public async Task WhileTheRecoveryStartsConsumingOnTheNewChannel_LogsTheConsumerTagWithoutTheAcknowledgementTimeout()
+        {
+            var original = new ConsumingChannel("original-tag");
+            var consumeReleased = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var replacement = new ConsumingChannel("replacement-tag") { ConsumeGate = consumeReleased.Task };
+            var logger = new RecordingLogger();
+            var recovery = CreateRecovery(original, logger, replacement, new ConsumingChannel("second-replacement-tag"));
+            await recovery.Start(StartConsuming, CancellationToken.None);
+            await original.RaiseChannelShutdown(BrokerClose());
+            await replacement.ConsumeStarted.WaitAsync(WaitLimit);
+
+            await replacement.RaiseConsumerCancelledByBroker();
+            consumeReleased.SetResult();
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            Assert.Single(logger.Entries, entry => entry.Message.Contains("acknowledgement timeout"));
+            Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Error && entry.Message.Contains("cancelled consumer replacement-tag of queue test-queue while consumption was being resumed"));
         }
 
         [Fact]
@@ -915,6 +958,9 @@ public class RabbitMqConsumerChannelRecoveryTests
     private static ShutdownEventArgs BrokerClose()
         => new(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED - delivery acknowledgement on channel 1 timed out");
 
+    private static ShutdownEventArgs QueueNotFound()
+        => new(ShutdownInitiator.Peer, 404, "NOT_FOUND - no queue 'test-queue' in vhost '/'");
+
     private sealed class ConsumingChannel(string consumerTag) : ChannelStub
     {
         private readonly TaskCompletionSource _consumeStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -930,6 +976,8 @@ public class RabbitMqConsumerChannelRecoveryTests
         public Task? ConsumeGate { get; init; }
 
         public ShutdownEventArgs? CloseAfterConsuming { get; init; }
+
+        public ShutdownEventArgs? ConsumeRefusal { get; init; }
 
         public bool CancelledByBrokerWhileCancelling { get; init; }
 
@@ -957,6 +1005,12 @@ public class RabbitMqConsumerChannelRecoveryTests
 
             if (ConsumeException is not null)
                 throw ConsumeException;
+
+            if (ConsumeRefusal is not null)
+            {
+                await RaiseChannelShutdown(ConsumeRefusal);
+                throw new OperationInterruptedException(ConsumeRefusal);
+            }
 
             if (ConsumeGate is not null)
                 await ConsumeGate;

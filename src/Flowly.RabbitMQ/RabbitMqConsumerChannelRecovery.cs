@@ -154,12 +154,23 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         {
             if (_stopped.IsCancellationRequested) return Task.CompletedTask;
 
-            settings.Logger().LogError(
-                "The broker closed the channel consuming queue {QueueName} ({ReplyCode} {ReplyText}); a handler running longer than the broker's consumer " +
-                "acknowledgement timeout is one cause, and the broker redelivers its message. Consuming resumes on a new channel",
-                queueName,
-                shutdownEventArgs.ReplyCode,
-                shutdownEventArgs.ReplyText);
+            if (IsRecovering)
+            {
+                settings.Logger().LogError(
+                    "The broker closed the channel consuming queue {QueueName} ({ReplyCode} {ReplyText}) while consumption was being resumed; resuming goes on with a new channel",
+                    queueName,
+                    shutdownEventArgs.ReplyCode,
+                    shutdownEventArgs.ReplyText);
+            }
+            else
+            {
+                settings.Logger().LogError(
+                    "The broker closed the channel consuming queue {QueueName} ({ReplyCode} {ReplyText}); a handler running longer than the broker's consumer " +
+                    "acknowledgement timeout is one possible cause, and the broker then redelivers that handler's message. Consuming resumes on a new channel",
+                    queueName,
+                    shutdownEventArgs.ReplyCode,
+                    shutdownEventArgs.ReplyText);
+            }
 
             StartRecovery(settings);
         }
@@ -176,17 +187,29 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         {
             if (_stopped.IsCancellationRequested) return Task.CompletedTask;
 
-            settings.Logger().LogError(
-                "The broker cancelled consumer {ConsumerTag} of queue {QueueName}; a handler running longer than the broker's consumer acknowledgement timeout " +
-                "on a quorum queue is one possible cause. The channel is replaced and consuming resumes on a new channel",
-                consumerTag,
-                queueName);
+            if (IsRecovering)
+            {
+                settings.Logger().LogError(
+                    "The broker cancelled consumer {ConsumerTag} of queue {QueueName} while consumption was being resumed; resuming goes on with a new channel",
+                    consumerTag,
+                    queueName);
+            }
+            else
+            {
+                settings.Logger().LogError(
+                    "The broker cancelled consumer {ConsumerTag} of queue {QueueName}; a handler running longer than the broker's consumer acknowledgement timeout " +
+                    "on a quorum queue is one possible cause. The channel is replaced and consuming resumes on a new channel",
+                    consumerTag,
+                    queueName);
+            }
 
             StartRecovery(settings);
         }
 
         return Task.CompletedTask;
     }
+
+    private bool IsRecovering => Volatile.Read(ref _recovering) == 1;
 
     private bool IsCurrent(RabbitMqBrokerCancellableConsumer consumer) => ReferenceEquals(consumer, Volatile.Read(ref _consumer));
 
@@ -365,7 +388,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         }
         catch
         {
-            /* the channel is already closed */
+            /* any failure to close is ignored; the channel is disposed below either way */
         }
 
         try
