@@ -204,6 +204,54 @@ public static class FlowlyInstrumentationConstants
         return new ActivityContext(ActivityTraceId.CreateRandom(), default, ActivityTraceFlags.Recorded);
     }
 
+    /// <summary>
+    ///     Starts a producer (send/publish) or dead letter operation span on <see cref="ActivitySource" />, parented as
+    ///     <see cref="ResolveProducerParentContext" /> decides.
+    /// </summary>
+    /// <param name="name">The span name, for example <c>flowly.send {queueName}</c>.</param>
+    /// <param name="kind">The <see cref="ActivityKind" /> of the span.</param>
+    /// <param name="tags">The tags set on the span when it is created, visible to the sampler.</param>
+    /// <param name="links">Optional <see cref="ActivityLink" />s of the span, or <see langword="null" /> for none.</param>
+    /// <returns>The started <see cref="Activity" />, or <see langword="null" /> when no listener samples it.</returns>
+    /// <remarks>
+    ///     When the span starts a fresh trace because <see cref="Activity.Current" /> is an unrecorded activity of the caller,
+    ///     <see cref="Activity.Current" /> is cleared while the span starts: otherwise the .NET runtime makes the caller's activity the
+    ///     <see cref="Activity.Parent" /> of the span, and <see cref="Activity.ParentSpanId" /> would be the caller's span id, from another
+    ///     trace, so a backend would show the span with a missing parent. The span is a root span of the fresh trace instead. When no span is
+    ///     started, the caller's activity is restored as <see cref="Activity.Current" />; when one is, stopping it leaves
+    ///     <see cref="Activity.Current" /> <see langword="null" /> for the rest of the calling method, and the caller's activity is current again
+    ///     once the asynchronous method that started the span returns.
+    /// </remarks>
+    internal static Activity? StartProducerActivity(
+        string name,
+        ActivityKind kind,
+        IEnumerable<KeyValuePair<string, object?>> tags,
+        IEnumerable<ActivityLink>? links = null)
+    {
+        var current = Activity.Current;
+        var parentContext = ResolveProducerParentContext();
+
+        if (!StartsFreshTrace(current, parentContext))
+            return ActivitySource.StartActivity(name, kind, parentContext, tags, links);
+
+        Activity.Current = null;
+        Activity? activity = null;
+
+        try
+        {
+            activity = ActivitySource.StartActivity(name, kind, parentContext, tags, links);
+            return activity;
+        }
+        finally
+        {
+            if (activity == null)
+                Activity.Current = current;
+        }
+    }
+
+    private static bool StartsFreshTrace(Activity? current, ActivityContext parentContext)
+        => current != null && parentContext.TraceId != current.TraceId;
+
     private static bool HasFlowlyAncestorOrSelf(Activity activity)
     {
         for (var candidate = activity; candidate != null; candidate = candidate.Parent)

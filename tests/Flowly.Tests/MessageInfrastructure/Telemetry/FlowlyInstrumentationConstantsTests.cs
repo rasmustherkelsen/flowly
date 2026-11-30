@@ -317,4 +317,111 @@ public class FlowlyInstrumentationConstantsTests
             Assert.NotEqual(activity.TraceId, result.TraceId);
         }
     }
+
+    [Collection(TelemetryTestCollection.Name)]
+    public class StartProducerActivity
+    {
+        [Fact]
+        public void WithUnrecordedCallerActivity_StartsRootSpanOfFreshTrace()
+        {
+            using var callerSource = new ActivitySource("test-caller");
+            using var listener = CreateListener(callerSource, ActivitySamplingResult.AllDataAndRecorded);
+            using var caller = callerSource.StartActivity("caller");
+            Assert.NotNull(caller);
+            Assert.False(caller.Recorded);
+
+            using var activity = FlowlyInstrumentationConstants.StartProducerActivity("flowly.send test", ActivityKind.Producer, []);
+
+            Assert.NotNull(activity);
+            Assert.True(activity.Recorded);
+            Assert.NotEqual(caller.TraceId, activity.TraceId);
+            Assert.Null(activity.Parent);
+            Assert.Equal(default, activity.ParentSpanId);
+            Assert.Same(activity, Activity.Current);
+        }
+
+        [Fact]
+        public void WithUnrecordedCallerActivityAndNoSpanStarted_RestoresCallerActivity()
+        {
+            using var callerSource = new ActivitySource("test-caller");
+            using var listener = CreateListener(callerSource, ActivitySamplingResult.None);
+            using var caller = callerSource.StartActivity("caller");
+            Assert.NotNull(caller);
+
+            var activity = FlowlyInstrumentationConstants.StartProducerActivity("flowly.send test", ActivityKind.Producer, []);
+
+            Assert.Null(activity);
+            Assert.Same(caller, Activity.Current);
+        }
+
+        [Fact]
+        public async Task WithUnrecordedCallerActivity_CallerActivityIsCurrentAfterAsyncSendReturns()
+        {
+            using var callerSource = new ActivitySource("test-caller");
+            using var listener = CreateListener(callerSource, ActivitySamplingResult.AllDataAndRecorded);
+            using var caller = callerSource.StartActivity("caller");
+            Assert.NotNull(caller);
+
+            await SendAsync();
+
+            Assert.Same(caller, Activity.Current);
+        }
+
+        [Fact]
+        public void WithRecordedCallerActivity_StartsChildSpan()
+        {
+            using var callerSource = new ActivitySource("test-caller");
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => ReferenceEquals(source, callerSource) || source.Name == FlowlyInstrumentationConstants.ActivitySourceName,
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded
+            };
+            ActivitySource.AddActivityListener(listener);
+            using var caller = callerSource.StartActivity("caller");
+            Assert.NotNull(caller);
+
+            using var activity = FlowlyInstrumentationConstants.StartProducerActivity("flowly.send test", ActivityKind.Producer, []);
+
+            Assert.NotNull(activity);
+            Assert.Equal(caller.TraceId, activity.TraceId);
+            Assert.Equal(caller.SpanId, activity.ParentSpanId);
+        }
+
+        [Fact]
+        public void WithNoCurrentActivity_StartsRootSpan()
+        {
+            Activity.Current = null;
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == FlowlyInstrumentationConstants.ActivitySourceName,
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded
+            };
+            ActivitySource.AddActivityListener(listener);
+
+            using var activity = FlowlyInstrumentationConstants.StartProducerActivity("flowly.send test", ActivityKind.Producer, []);
+
+            Assert.NotNull(activity);
+            Assert.Null(activity.Parent);
+            Assert.Equal(default, activity.ParentSpanId);
+        }
+
+        private static async Task SendAsync()
+        {
+            using var activity = FlowlyInstrumentationConstants.StartProducerActivity("flowly.send test", ActivityKind.Producer, []);
+            Assert.NotNull(activity);
+            await Task.Yield();
+        }
+
+        private static ActivityListener CreateListener(ActivitySource callerSource, ActivitySamplingResult flowlySampling)
+        {
+            var listener = new ActivityListener
+            {
+                ShouldListenTo = source => ReferenceEquals(source, callerSource) || source.Name == FlowlyInstrumentationConstants.ActivitySourceName,
+                Sample = (ref ActivityCreationOptions<ActivityContext> options) =>
+                    options.Source.Name == FlowlyInstrumentationConstants.ActivitySourceName ? flowlySampling : ActivitySamplingResult.PropagationData
+            };
+            ActivitySource.AddActivityListener(listener);
+            return listener;
+        }
+    }
 }

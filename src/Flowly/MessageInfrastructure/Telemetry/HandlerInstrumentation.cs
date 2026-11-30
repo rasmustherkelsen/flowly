@@ -187,10 +187,9 @@ internal sealed class HandlerInstrumentation : IHandlerInstrumentation, IDisposa
 
     /// <inheritdoc />
     public Activity? StartSendingResponse(string callQueueName, string replyQueueName, string messagingSystem, string messageId, string correlationId)
-        => FlowlyInstrumentationConstants.ActivitySource.StartActivity(
+        => FlowlyInstrumentationConstants.StartProducerActivity(
             $"flowly.call.reply {callQueueName}",
             ActivityKind.Producer,
-            FlowlyInstrumentationConstants.ResolveProducerParentContext(),
             [
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, replyQueueName),

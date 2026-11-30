@@ -26,10 +26,9 @@ internal sealed class CallerInstrumentation : ICallerInstrumentation, IDisposabl
 
     /// <inheritdoc />
     public Activity? StartCalling(string callQueueName, string messagingSystem, string messageId, string correlationId)
-        => FlowlyInstrumentationConstants.ActivitySource.StartActivity(
+        => FlowlyInstrumentationConstants.StartProducerActivity(
             $"flowly.call {callQueueName}",
             ActivityKind.Client,
-            FlowlyInstrumentationConstants.ResolveProducerParentContext(),
             [
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, callQueueName),

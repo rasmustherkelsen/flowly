@@ -36,6 +36,12 @@ public interface ISubmitterInstrumentation
     ///     The started <see cref="Activity" />, on which the sender sets the outcome and the error status and which it disposes when
     ///     the send completes; or <see langword="null" /> if telemetry is disabled or no span is started.
     /// </returns>
+    /// <remarks>
+    ///     When <see cref="Activity.Current" /> is an unrecorded activity of the caller, the span is the root span of a fresh trace and
+    ///     <see cref="Activity.Current" /> is cleared while it starts, so once the span stops <see cref="Activity.Current" /> is
+    ///     <see langword="null" /> for the rest of a synchronous caller; call it from an asynchronous method, or restore
+    ///     <see cref="Activity.Current" /> afterwards, to keep the caller's activity.
+    /// </remarks>
     Activity? StartSending(string queueName, string messagingSystem, string messageId);
 
     /// <summary>

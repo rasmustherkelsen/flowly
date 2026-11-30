@@ -32,10 +32,9 @@ public sealed class SubmitterInstrumentation : ISubmitterInstrumentation, IDispo
 
     /// <inheritdoc />
     public Activity? StartSending(string queueName, string messagingSystem, string messageId)
-        => FlowlyInstrumentationConstants.ActivitySource.StartActivity(
+        => FlowlyInstrumentationConstants.StartProducerActivity(
             $"flowly.send {queueName}",
             ActivityKind.Producer,
-            FlowlyInstrumentationConstants.ResolveProducerParentContext(),
             [
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, queueName),

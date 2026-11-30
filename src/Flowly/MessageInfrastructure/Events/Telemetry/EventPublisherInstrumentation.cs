@@ -22,10 +22,9 @@ internal sealed class EventPublisherInstrumentation : IEventPublisherInstrumenta
     public bool IsEnabled => true;
 
     public Activity? StartRaising(string topicName, string messagingSystem, string messageId)
-        => FlowlyInstrumentationConstants.ActivitySource.StartActivity(
+        => FlowlyInstrumentationConstants.StartProducerActivity(
             $"flowly.event.raise {topicName}",
             ActivityKind.Producer,
-            FlowlyInstrumentationConstants.ResolveProducerParentContext(),
             [
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, topicName),
