@@ -425,6 +425,86 @@ public class RabbitMqConsumerChannelRecoveryTests
 
             Assert.Same(original, recovery.Channel);
         }
+
+        [Fact]
+        public async Task ClosedByBrokerOnEveryConsume_WaitsTheRetryDelayBetweenAttempts()
+        {
+            var time = new ManualTimeProvider();
+            var attempts = new AttemptCounter();
+            var recovery = CreateRecovery(new ConsumingChannel("original-tag"), time, attempts, () => new ConsumingChannel("replacement-tag") { CloseAfterConsuming = BrokerClose() });
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await ((ConsumingChannel)recovery.Channel!).RaiseChannelShutdown(BrokerClose());
+            await time.WhenTimerArmed(RecoveryRetryDelay).WaitAsync(WaitLimit);
+            time.Advance(RecoveryRetryDelay - TimeSpan.FromMilliseconds(1));
+
+            Assert.Equal(1, attempts.Count);
+
+            time.Advance(TimeSpan.FromMilliseconds(1));
+            await attempts.WhenReached(2).WaitAsync(WaitLimit);
+            await recovery.Stop(CancellationToken.None).WaitAsync(WaitLimit);
+
+            Assert.Equal(2, attempts.Count);
+        }
+
+        [Fact]
+        public async Task ClosedByBrokerWithinTheWindowAfterAResume_WaitsTheRetryDelayAndLogsAWarning()
+        {
+            var time = new ManualTimeProvider();
+            var attempts = new AttemptCounter();
+            var logger = new RecordingLogger();
+            var recovery = CreateRecovery(new ConsumingChannel("original-tag"), time, attempts, () => new ConsumingChannel("replacement-tag"), logger);
+            await recovery.Start(StartConsuming, CancellationToken.None);
+            await ((ConsumingChannel)recovery.Channel!).RaiseChannelShutdown(BrokerClose());
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+            time.Advance(RabbitMqChannelRecoverySettings.RecentResumeWindow - TimeSpan.FromMilliseconds(1));
+
+            await ((ConsumingChannel)recovery.Channel!).RaiseChannelShutdown(BrokerClose());
+            await time.WhenTimerArmed(RecoveryRetryDelay).WaitAsync(WaitLimit);
+
+            Assert.Equal(1, attempts.Count);
+            Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning && entry.Message.Contains("was lost again"));
+
+            time.Advance(RecoveryRetryDelay);
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            Assert.Equal(2, attempts.Count);
+        }
+
+        [Fact]
+        public async Task ClosedByBrokerAfterAHealthyPeriod_ResumesImmediately()
+        {
+            var time = new ManualTimeProvider();
+            var attempts = new AttemptCounter();
+            var recovery = CreateRecovery(new ConsumingChannel("original-tag"), time, attempts, () => new ConsumingChannel("replacement-tag"));
+            await recovery.Start(StartConsuming, CancellationToken.None);
+            await ((ConsumingChannel)recovery.Channel!).RaiseChannelShutdown(BrokerClose());
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+            time.Advance(RabbitMqChannelRecoverySettings.RecentResumeWindow);
+
+            await ((ConsumingChannel)recovery.Channel!).RaiseChannelShutdown(BrokerClose());
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            Assert.Equal(2, attempts.Count);
+            Assert.Equal(0, time.ActiveTimers);
+        }
+
+        [Fact]
+        public async Task StoppedWhileWaitingAfterARecentResume_EndsWithoutAnotherAttempt()
+        {
+            var time = new ManualTimeProvider();
+            var attempts = new AttemptCounter();
+            var recovery = CreateRecovery(new ConsumingChannel("original-tag"), time, attempts, () => new ConsumingChannel("replacement-tag") { CloseAfterConsuming = BrokerClose() });
+            await recovery.Start(StartConsuming, CancellationToken.None);
+            await ((ConsumingChannel)recovery.Channel!).RaiseChannelShutdown(BrokerClose());
+            await time.WhenTimerArmed(RecoveryRetryDelay).WaitAsync(WaitLimit);
+
+            await recovery.Stop(CancellationToken.None).WaitAsync(WaitLimit);
+            time.Advance(RecoveryRetryDelay);
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            Assert.Equal(1, attempts.Count);
+        }
     }
 
     public class OnConsumerCancelledByBroker
@@ -937,6 +1017,27 @@ public class RabbitMqConsumerChannelRecoveryTests
         bool isConnectionOpen = true)
         => new(original, "test-queue", new RabbitMqChannelRecoverySettings(reopenChannel, () => isConnectionOpen, () => logger, TimeSpan.FromMilliseconds(10)));
 
+    private static readonly TimeSpan RecoveryRetryDelay = TimeSpan.FromSeconds(5);
+
+    private static RabbitMqConsumerChannelRecovery CreateRecovery(
+        ConsumingChannel original,
+        ManualTimeProvider time,
+        AttemptCounter attempts,
+        Func<ConsumingChannel> createReplacement,
+        RecordingLogger? logger = null)
+        => new(
+            original,
+            "test-queue",
+            new RabbitMqChannelRecoverySettings(
+                _ =>
+                {
+                    attempts.Increment();
+                    return Task.FromResult<IChannel?>(createReplacement());
+                },
+                () => true,
+                () => logger ?? new RecordingLogger(),
+                RecoveryRetryDelay) { TimeProvider = time });
+
     private static RabbitMqConsumerChannelRecovery CreateRecoveryWaitingForTheConnection(ConsumingChannel original, TaskCompletionSource firstAttempt, Action countAttempt)
         => new(
             original,
@@ -960,6 +1061,54 @@ public class RabbitMqConsumerChannelRecoveryTests
 
     private static ShutdownEventArgs QueueNotFound()
         => new(ShutdownInitiator.Peer, 404, "NOT_FOUND - no queue 'test-queue' in vhost '/'");
+
+    private sealed class AttemptCounter
+    {
+        private readonly Lock _lock = new();
+        private readonly List<(int Count, TaskCompletionSource Reached)> _waiters = [];
+        private int _count;
+
+        public int Count
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _count;
+                }
+            }
+        }
+
+        public void Increment()
+        {
+            List<TaskCompletionSource> reached;
+
+            lock (_lock)
+            {
+                _count++;
+                reached = _waiters.Where(waiter => waiter.Count <= _count).Select(waiter => waiter.Reached).ToList();
+                _waiters.RemoveAll(waiter => waiter.Count <= _count);
+            }
+
+            foreach (var waiter in reached)
+            {
+                waiter.TrySetResult();
+            }
+        }
+
+        public Task WhenReached(int count)
+        {
+            lock (_lock)
+            {
+                if (_count >= count) return Task.CompletedTask;
+
+                var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters.Add((count, reached));
+
+                return reached.Task;
+            }
+        }
+    }
 
     private sealed class ConsumingChannel(string consumerTag) : ChannelStub
     {

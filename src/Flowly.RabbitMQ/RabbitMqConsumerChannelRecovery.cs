@@ -12,6 +12,10 @@ internal sealed record RabbitMqChannelRecoverySettings(
     TimeSpan RetryDelay)
 {
     internal static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromSeconds(5);
+
+    internal static readonly TimeSpan RecentResumeWindow = TimeSpan.FromSeconds(60);
+
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 }
 
 internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string queueName, RabbitMqChannelRecoverySettings? settings) : IAsyncDisposable
@@ -23,6 +27,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
     private Func<IChannel, AsyncEventingBasicConsumer, CancellationToken, Task<string>>? _startConsuming;
     private RabbitMqBrokerCancellableConsumer? _consumer;
     private int _recovering;
+    private long? _lastResumedAt;
 
     public IChannel? Channel { get; private set; } = channel;
 
@@ -228,10 +233,40 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
         do
         {
-            resumed = await ResumeUntilConsuming(recoverySettings);
+            resumed = await WaitAfterARecentResume(recoverySettings) && await ResumeUntilConsuming(recoverySettings);
             Volatile.Write(ref _recovering, 0);
         }
         while (resumed && WasConsumptionLostDuringRecovery(recoverySettings) && Interlocked.CompareExchange(ref _recovering, 1, 0) == 0);
+    }
+
+    private async Task<bool> WaitAfterARecentResume(RabbitMqChannelRecoverySettings recoverySettings)
+    {
+        if (!WasResumedRecently(recoverySettings)) return true;
+
+        recoverySettings.Logger().LogWarning(
+            "Consumption of queue {QueueName} was lost again within {RecentResumeWindow} of resuming it; the next attempt to resume waits {RetryDelay}",
+            queueName,
+            RabbitMqChannelRecoverySettings.RecentResumeWindow,
+            recoverySettings.RetryDelay);
+
+        return await Delay(recoverySettings);
+    }
+
+    private bool WasResumedRecently(RabbitMqChannelRecoverySettings recoverySettings)
+        => _lastResumedAt is { } lastResumedAt && recoverySettings.TimeProvider.GetElapsedTime(lastResumedAt) < RabbitMqChannelRecoverySettings.RecentResumeWindow;
+
+    private async Task<bool> Delay(RabbitMqChannelRecoverySettings recoverySettings)
+    {
+        try
+        {
+            await Task.Delay(recoverySettings.RetryDelay, recoverySettings.TimeProvider, _stopped.Token);
+
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     private bool WasConsumptionLostDuringRecovery(RabbitMqChannelRecoverySettings recoverySettings)
@@ -315,14 +350,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
                     recoverySettings.RetryDelay);
             }
 
-            try
-            {
-                await Task.Delay(recoverySettings.RetryDelay, _stopped.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                return false;
-            }
+            if (!await Delay(recoverySettings)) return false;
         }
 
         return false;
@@ -342,6 +370,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
             ConsumerTag = await StartConsumingOn(next);
             Channel = next;
+            _lastResumedAt = recoverySettings.TimeProvider.GetTimestamp();
             recoverySettings.Logger().LogInformation("Consumption of queue {QueueName} resumed on a new channel", queueName);
 
             return ResumeOutcome.Resumed;
