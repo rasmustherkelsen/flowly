@@ -13,13 +13,10 @@ internal class RecurringJobSchedulerBackgroundService(
     ILogger<RecurringJobSchedulerBackgroundService> logger) : BackgroundService
 {
     private readonly Dictionary<Guid, RepeatedFailureLog> _submissionFailureLogs = new();
-    private bool _databaseFailed;
 
     internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
     private RepeatedFailureLog DatabaseFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Reading the recurring jobs from the job database");
-
-    private RecurringJobSubmissionHold SubmissionHold => field ??= new RecurringJobSubmissionHold(TimeProvider);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -32,7 +29,7 @@ internal class RecurringJobSchedulerBackgroundService(
         {
             foreach (var recurringJob in await ReadRecurringJobs(jobStateRepository, stoppingToken))
             {
-                await SubmitWhenDue(recurringJob, recurringJobInvoker, stoppingToken);
+                await SubmitWhenDue(recurringJob, jobStateRepository, recurringJobInvoker, stoppingToken);
             }
 
             await Task.Delay(recurringJobSchedulerBackgroundServiceOptions.DelayBetweenChecks, TimeProvider, stoppingToken);
@@ -47,35 +44,24 @@ internal class RecurringJobSchedulerBackgroundService(
 
             DatabaseFailureLog.Succeeded();
 
-            if (_databaseFailed)
-                SubmissionHold.DatabaseRecovered();
-
-            _databaseFailed = false;
-
             return recurringJobs;
         }
         catch (Exception exception)
         {
             stoppingToken.ThrowIfCancellationRequested();
 
-            _databaseFailed = true;
             DatabaseFailureLog.Failed(exception);
 
             return [];
         }
     }
 
-    private async Task SubmitWhenDue(RecurringJob recurringJob, IRecurringJobInvoker recurringJobInvoker, CancellationToken stoppingToken)
+    private async Task SubmitWhenDue(RecurringJob recurringJob, IJobStateRepository jobStateRepository, IRecurringJobInvoker recurringJobInvoker, CancellationToken stoppingToken)
     {
         try
         {
-            if (recurringJob.IsDue())
-            {
-                if (SubmissionHold.IsHeld(recurringJob))
-                    return;
-
-                await Submit(recurringJob, recurringJobInvoker);
-            }
+            if (recurringJob.IsDue() && !recurringJob.IsTriggerPending(TimeProvider.GetUtcNow()))
+                await Submit(recurringJob, jobStateRepository, recurringJobInvoker);
 
             if (_submissionFailureLogs.TryGetValue(recurringJob.JobId, out var submissionFailureLog))
                 submissionFailureLog.Succeeded();
@@ -88,18 +74,10 @@ internal class RecurringJobSchedulerBackgroundService(
         }
     }
 
-    private async Task Submit(RecurringJob recurringJob, IRecurringJobInvoker recurringJobInvoker)
+    private async Task Submit(RecurringJob recurringJob, IJobStateRepository jobStateRepository, IRecurringJobInvoker recurringJobInvoker)
     {
-        try
-        {
-            SubmissionHold.Submitting(recurringJob);
+        if (await jobStateRepository.TryRecordTrigger(recurringJob, TimeProvider.GetUtcNow()))
             await recurringJobInvoker.Submit(recurringJob);
-        }
-        catch
-        {
-            SubmissionHold.SubmissionFailed(recurringJob);
-            throw;
-        }
     }
 
     private RepeatedFailureLog GetOrAddSubmissionFailureLog(RecurringJob recurringJob)

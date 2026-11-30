@@ -3,6 +3,7 @@ using Flowly.Jobs.Repositories;
 
 namespace Flowly.Jobs.MessageHandlers;
 
+[RetryPolicy(JobStateRetryPolicy.MaxRetries, JobStateRetryPolicy.DelaySeconds)]
 internal class JobIsAliveMessageHandler(IJobAliveStatusRepository jobAliveStatusRepository) : MessageHandler<FlowlysysJobIsAliveMessage>
 {
     public override void Configure(HandlerQueueOptions options)
