@@ -45,6 +45,8 @@ internal class Job
 
     public DateTimeOffset? StartBefore { get; set; }
 
+    public DateTimeOffset? Triggered { get; set; }
+
     [MaxLength(256)]
     public string? SubmittedBy { get; set; }
 

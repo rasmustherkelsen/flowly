@@ -28,7 +28,7 @@ namespace Flowly.Jobs;
 /// <param name="FaultReason">
 ///     The exception message or error description of the recorded failure, cut to 1024 characters, or <c>Hung job</c>
 ///     when job state tracking marked the job <see cref="JobState.Failed" /> because it showed no sign of life for 30
-///     minutes. It is cleared when the job completes. A new start clears <c>Hung job</c>, and the reason of a failure
+///     minutes. It is cleared when the job completes. A newer alive signal or a new start clears <c>Hung job</c>, and the reason of a failure
 ///     reported for an earlier attempt. A reason reported without attempt number by a job service of an older Flowly
 ///     version stays on the <see cref="JobState.Started" /> job until it completes or fails again, unless an end with an
 ///     attempt number was recorded for the job before, as can happen during a rolling upgrade. Otherwise

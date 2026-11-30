@@ -11,6 +11,22 @@ public class JobStateRepositoryTests
     public class FlowlysysCreateJobStateMessage
     {
         [Fact]
+        public async Task WhenJobAlreadyExists_KeepsExistingJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = new JobId();
+            var typeName = UniqueTypeName();
+            var message = new Flowly.Jobs.Messages.FlowlysysCreateJobStateMessage(jobId, typeName, "desc", BaseTime);
+            await jobStateRepository.CreateJobState(message);
+            await jobStateRepository.UpdateJobState(Started(jobId, BaseTime.AddSeconds(1), 0));
+
+            await jobStateRepository.CreateJobState(message);
+
+            Assert.Equal(JobState.Started, (await GetJob(factory, jobId)).CurrentState);
+        }
+
+        [Fact]
         public async Task StoresJobWithCorrectProperties()
         {
             using var factory = new SqliteDbContextFactory();
@@ -70,6 +86,156 @@ public class JobStateRepositoryTests
             var count = await context.JobTypes.CountAsync(t => t.Name == typeName);
             Assert.Equal(1, count);
         }
+    }
+
+    public class TryRecordTrigger
+    {
+        [Fact]
+        public async Task RecordsTheTriggerOnTheRecurringJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, isRecurring: true);
+            var triggered = WholeSecondsNow();
+
+            var recorded = await jobStateRepository.TryRecordTrigger(await GetRecurringJob(jobStateRepository, jobId), triggered);
+
+            Assert.True(recorded);
+            Assert.Equal(triggered, (await GetRecurringJob(jobStateRepository, jobId)).Triggered);
+        }
+
+        [Fact]
+        public async Task WithASnapshotThatAnotherHostHasAlreadyRecordedAgainst_RecordsNothingAndKeepsTheFirstTrigger()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, isRecurring: true);
+            var snapshot = await GetRecurringJob(jobStateRepository, jobId);
+            var firstTriggered = WholeSecondsNow();
+
+            var first = await jobStateRepository.TryRecordTrigger(snapshot, firstTriggered);
+            var second = await jobStateRepository.TryRecordTrigger(snapshot, DateTimeOffset.UtcNow);
+
+            Assert.True(first);
+            Assert.False(second);
+            Assert.Equal(firstTriggered, (await GetRecurringJob(jobStateRepository, jobId)).Triggered);
+        }
+
+        [Fact]
+        public async Task WithSeveralHostsRecordingAtOnce_RecordsExactlyOne()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, isRecurring: true);
+            var snapshot = await GetRecurringJob(jobStateRepository, jobId);
+
+            var results = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => jobStateRepository.TryRecordTrigger(snapshot, DateTimeOffset.UtcNow)));
+
+            Assert.Single(results, recorded => recorded);
+        }
+
+        [Fact]
+        public async Task WithAnExpiredTriggerInTheSnapshot_RecordsTheNewTrigger()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, isRecurring: true);
+            await jobStateRepository.TryRecordTrigger(await GetRecurringJob(jobStateRepository, jobId), DateTimeOffset.UtcNow.AddMinutes(-10));
+            var triggered = WholeSecondsNow();
+
+            var recorded = await jobStateRepository.TryRecordTrigger(await GetRecurringJob(jobStateRepository, jobId), triggered);
+
+            Assert.True(recorded);
+            Assert.Equal(triggered, (await GetRecurringJob(jobStateRepository, jobId)).Triggered);
+        }
+
+        [Fact]
+        public async Task WithASnapshotThatPredatesARecordedStart_RecordsNothing()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, isRecurring: true);
+            var snapshot = await GetRecurringJob(jobStateRepository, jobId);
+            await jobStateRepository.UpdateJobState(Started(jobId, DateTime.UtcNow, 0));
+
+            var recorded = await jobStateRepository.TryRecordTrigger(snapshot, DateTimeOffset.UtcNow);
+
+            Assert.False(recorded);
+            Assert.Null((await GetRecurringJob(jobStateRepository, jobId)).Triggered);
+        }
+
+        [Fact]
+        public async Task WithASnapshotThatPredatesARecordedCompletion_RecordsNothing()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, isRecurring: true, state: JobState.Started, started: BaseTime);
+            var snapshot = await GetRecurringJob(jobStateRepository, jobId);
+            await jobStateRepository.UpdateJobState(Completed(jobId, BaseTime.AddSeconds(1), null));
+
+            Assert.False(await jobStateRepository.TryRecordTrigger(snapshot, DateTimeOffset.UtcNow));
+        }
+
+        [Fact]
+        public async Task WithAJobThatIsNotRecurring_RecordsNothing()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory);
+            var snapshot = new RecurringJob(jobId.InnerId, "JobType", "desc", "* * * * *", DateTimeOffset.UtcNow, null, null);
+
+            Assert.False(await jobStateRepository.TryRecordTrigger(snapshot, DateTimeOffset.UtcNow));
+        }
+
+        [Fact]
+        public async Task WhenTheRunStarts_ClearsTheTrigger()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, isRecurring: true);
+            await jobStateRepository.TryRecordTrigger(await GetRecurringJob(jobStateRepository, jobId), DateTimeOffset.UtcNow);
+
+            await jobStateRepository.UpdateJobState(Started(jobId, DateTime.UtcNow, 0));
+
+            Assert.Null((await GetRecurringJob(jobStateRepository, jobId)).Triggered);
+        }
+
+        [Fact]
+        public async Task WhenTheRecurringJobIsRegisteredAgain_ClearsTheTrigger()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var typeName = UniqueTypeName();
+            var jobId = await SeedJob(factory, typeName: typeName, isRecurring: true);
+            await jobStateRepository.TryRecordTrigger(await GetRecurringJob(jobStateRepository, jobId), DateTimeOffset.UtcNow);
+
+            await jobStateRepository.CreateRecurringJobState(
+                new Flowly.Jobs.Messages.FlowlysysCreateRecurringJobStateMessage(typeName, "desc", DateTime.UtcNow, "0 2 * * *"),
+                new JobId());
+
+            Assert.Null((await GetRecurringJob(jobStateRepository, jobId)).Triggered);
+        }
+
+        [Fact]
+        public async Task WithATriggerRecordedBeforeTheStart_MakesTheJobNotPendingAndNotDueWhileRunning()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, isRecurring: true);
+            await jobStateRepository.TryRecordTrigger(await GetRecurringJob(jobStateRepository, jobId), DateTimeOffset.UtcNow);
+            await jobStateRepository.UpdateJobState(Started(jobId, DateTime.UtcNow, 0));
+
+            var recurringJob = await GetRecurringJob(jobStateRepository, jobId);
+
+            Assert.False(recurringJob.IsTriggerPending(DateTimeOffset.UtcNow));
+            Assert.False(recurringJob.IsDue());
+        }
+
+        private static DateTimeOffset WholeSecondsNow()
+            => new(DateTimeOffset.UtcNow.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond, TimeSpan.Zero);
+
+        private static async Task<RecurringJob> GetRecurringJob(JobStateRepository jobStateRepository, JobId jobId)
+            => (await jobStateRepository.GetRecurringJobs()).Single(x => x.JobId == jobId.InnerId);
     }
 
     public class FlowlysysCreateRecurringJobStateMessage
@@ -510,27 +676,88 @@ public class JobStateRepositoryTests
         }
 
         [Fact]
-        public async Task WhenJobRowAppearsLate_AppliesUpdate()
+        public async Task WhenJobRowNeverAppears_Throws()
         {
-            var runBeforeCommandInterceptor = new RunBeforeCommandInterceptor("EXISTS", occurrence: 2);
-            using var factory = new SqliteDbContextFactory(runBeforeCommandInterceptor);
-            var jobStateRepository = new JobStateRepository(factory) { WaitForJobInterval = TimeSpan.Zero };
-            var jobId = new JobId();
-            runBeforeCommandInterceptor.Action = () => SeedJob(factory, jobId: jobId);
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
 
+            await Assert.ThrowsAsync<InvalidOperationException>(() => jobStateRepository.UpdateJobState(Started(new JobId(), BaseTime, 0)));
+        }
+
+        [Fact]
+        public async Task WhenJobRowDoesNotExistYet_ThrowsImmediatelyAndRetryAfterCreationAppliesUpdate()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = new JobId();
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => jobStateRepository.UpdateJobState(Started(jobId, BaseTime, 0)));
+            await jobStateRepository.CreateJobState(new Flowly.Jobs.Messages.FlowlysysCreateJobStateMessage(jobId, UniqueTypeName(), "desc", BaseTime.AddSeconds(-1)));
             await jobStateRepository.UpdateJobState(Started(jobId, BaseTime, 0));
 
-            Assert.Null(runBeforeCommandInterceptor.Action);
             Assert.Equal(JobState.Started, (await GetJob(factory, jobId)).CurrentState);
         }
 
         [Fact]
-        public async Task WhenJobRowNeverAppears_Throws()
+        public async Task WithRecurringJob_DelayedStartAfterItsCompletion_KeepsJobCompleted()
         {
             using var factory = new SqliteDbContextFactory();
-            var jobStateRepository = new JobStateRepository(factory) { WaitForJobInterval = TimeSpan.Zero };
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, isRecurring: true);
 
-            await Assert.ThrowsAsync<InvalidOperationException>(() => jobStateRepository.UpdateJobState(Started(new JobId(), BaseTime, 0)));
+            await jobStateRepository.UpdateJobState(Completed(jobId, BaseTime.AddSeconds(5), null));
+            await jobStateRepository.UpdateJobState(Started(jobId, BaseTime, 0));
+
+            var job = await GetJob(factory, jobId);
+            Assert.Equal(JobState.Completed, job.CurrentState);
+            Assert.Equal(BaseTime.AddSeconds(5), job.Completed);
+            Assert.Equal(BaseTime, job.Started);
+        }
+
+        [Fact]
+        public async Task WithRecurringJob_DelayedCompletionAfterNextRunStarted_KeepsJobStarted()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, isRecurring: true);
+            await jobStateRepository.UpdateJobState(Started(jobId, BaseTime, 0));
+            await jobStateRepository.UpdateJobState(Started(jobId, BaseTime.AddSeconds(60), 0));
+
+            await jobStateRepository.UpdateJobState(Completed(jobId, BaseTime.AddSeconds(5), null));
+
+            var job = await GetJob(factory, jobId);
+            Assert.Equal(JobState.Started, job.CurrentState);
+            Assert.Null(job.Completed);
+        }
+
+        [Fact]
+        public async Task WithRecurringJob_DelayedFailureAfterNextRunStarted_KeepsJobStarted()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, isRecurring: true);
+            await jobStateRepository.UpdateJobState(Started(jobId, BaseTime.AddSeconds(60), 0));
+
+            await jobStateRepository.UpdateJobFailed(Failed(jobId, BaseTime.AddSeconds(5), "real reason", null));
+
+            Assert.Equal(JobState.Started, (await GetJob(factory, jobId)).CurrentState);
+        }
+
+        [Fact]
+        public async Task WithRecurringJob_RunsDeliveredOutOfOrder_EndsInStateOfLatestRun()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, isRecurring: true);
+
+            await jobStateRepository.UpdateJobState(Started(jobId, BaseTime.AddSeconds(60), 0));
+            await jobStateRepository.UpdateJobState(Completed(jobId, BaseTime.AddSeconds(5), null));
+            await jobStateRepository.UpdateJobState(Started(jobId, BaseTime, 0));
+            await jobStateRepository.UpdateJobState(Completed(jobId, BaseTime.AddSeconds(65), null));
+
+            var job = await GetJob(factory, jobId);
+            Assert.Equal(JobState.Completed, job.CurrentState);
+            Assert.Equal(BaseTime.AddSeconds(65), job.Completed);
         }
 
         [Theory]
@@ -866,29 +1093,26 @@ public class JobStateRepositoryTests
         }
 
         [Fact]
-        public async Task WhenJobRowAppearsLate_FailsJob()
-        {
-            var runBeforeCommandInterceptor = new RunBeforeCommandInterceptor("EXISTS", occurrence: 2);
-            using var factory = new SqliteDbContextFactory(runBeforeCommandInterceptor);
-            var jobStateRepository = new JobStateRepository(factory) { WaitForJobInterval = TimeSpan.Zero };
-            var jobId = new JobId();
-            runBeforeCommandInterceptor.Action = () => SeedJob(factory, jobId: jobId);
-
-            await jobStateRepository.UpdateJobFailed(Failed(jobId, BaseTime, "real reason", 0));
-
-            Assert.Null(runBeforeCommandInterceptor.Action);
-            var job = await GetJob(factory, jobId);
-            Assert.Equal(JobState.Failed, job.CurrentState);
-            Assert.Equal("real reason", job.FaultReason);
-        }
-
-        [Fact]
         public async Task WhenJobRowNeverAppears_Throws()
         {
             using var factory = new SqliteDbContextFactory();
-            var jobStateRepository = new JobStateRepository(factory) { WaitForJobInterval = TimeSpan.Zero };
+            var jobStateRepository = new JobStateRepository(factory);
 
             await Assert.ThrowsAsync<InvalidOperationException>(() => jobStateRepository.UpdateJobFailed(Failed(new JobId(), BaseTime, "real reason", 0)));
+        }
+
+        [Fact]
+        public async Task WhenJobRowDoesNotExistYet_ThrowsImmediatelyAndRetryAfterCreationFailsJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = new JobId();
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => jobStateRepository.UpdateJobFailed(Failed(jobId, BaseTime, "real reason", 0)));
+            await jobStateRepository.CreateJobState(new Flowly.Jobs.Messages.FlowlysysCreateJobStateMessage(jobId, UniqueTypeName(), "desc", BaseTime.AddSeconds(-1)));
+            await jobStateRepository.UpdateJobFailed(Failed(jobId, BaseTime, "real reason", 0));
+
+            Assert.Equal(JobState.Failed, (await GetJob(factory, jobId)).CurrentState);
         }
 
         [Fact]

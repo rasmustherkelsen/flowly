@@ -62,6 +62,25 @@ internal class FakeJobStateRepository : IJobStateRepository
         return Task.FromResult(RecurringJobsToReturn);
     }
 
+    public Action? OnTryRecordTriggerCalled { get; set; }
+
+    public Task<bool> TryRecordTrigger(RecurringJob recurringJob, DateTimeOffset triggered)
+    {
+        OnTryRecordTriggerCalled?.Invoke();
+
+        var stored = RecurringJobsToReturn.SingleOrDefault(x => x.JobId == recurringJob.JobId);
+        if (stored == null || stored.Started != recurringJob.Started || stored.Completed != recurringJob.Completed || stored.Triggered != recurringJob.Triggered)
+            return Task.FromResult(false);
+
+        RecurringJobsToReturn = RecurringJobsToReturn
+            .Select(x => x.JobId == stored.JobId
+                ? new RecurringJob(x.JobId, x.JobTypeName, x.Description, x.CronExpression, x.Created, x.Started, x.Completed, triggered)
+                : x)
+            .ToList();
+
+        return Task.FromResult(true);
+    }
+
     public Task<IReadOnlyCollection<JobInfo>> Query(JobQuery query)
     {
         QueriesExecuted.Add(query);

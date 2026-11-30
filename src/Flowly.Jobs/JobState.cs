@@ -28,7 +28,8 @@ public enum JobState
     /// <summary>
     ///     The job could not be completed: all retry attempts have been exhausted, the job was rejected as non-retryable, or
     ///     it showed no sign of life for 30 minutes and was considered hung (fault reason <c>Hung job</c>). A job that was
-    ///     considered hung but is still running leaves this state when it starts again or completes. A failure reported by
+    ///     considered hung but is still running leaves this state when an alive signal newer than the moment it was marked
+    ///     arrives, when it starts again or when it completes. A failure reported by
     ///     the handler is left by a start of a later attempt or a completion of the same or a later attempt.
     /// </summary>
     Failed
