@@ -29,4 +29,6 @@ internal class PendingCallRegistry<TReturn> : IPendingCallRegistry<TReturn> wher
         taskCompletionSource.TrySetResult(response);
         return true;
     }
+
+    public void Remove(string correlationId) => _pending.TryRemove(correlationId, out _);
 }

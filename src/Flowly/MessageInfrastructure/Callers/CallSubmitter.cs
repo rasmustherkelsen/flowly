@@ -68,5 +68,9 @@ internal class CallSubmitter<TMessage, TReturn>(
             callerInstrumentation.RecordFailed(callQueueName);
             throw;
         }
+        finally
+        {
+            pendingCallRegistry.Remove(correlationId);
+        }
     }
 }

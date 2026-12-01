@@ -261,5 +261,7 @@ public class CallReturnQueueBackgroundServiceTests
             ResolvedBody = body;
             return resolves;
         }
+
+        public void Remove(string correlationId) { }
     }
 }
