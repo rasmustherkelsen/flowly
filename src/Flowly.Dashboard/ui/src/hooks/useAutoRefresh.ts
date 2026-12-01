@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export function useAutoRefresh<T>(
   fetchFn: () => Promise<T>,
@@ -7,16 +7,22 @@ export function useAutoRefresh<T>(
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const latestRequest = useRef(0);
 
   const load = useCallback(async (showSpinner = false) => {
+    const request = ++latestRequest.current;
+    const isLatest = () => request === latestRequest.current;
     if (showSpinner) setLoading(true);
-    setError(null);
     try {
-      setData(await fetchFn());
+      const result = await fetchFn();
+      if (!isLatest()) return;
+      setData(result);
+      setError(null);
     } catch (e) {
+      if (!isLatest()) return;
       setError(e instanceof Error ? e.message : 'Failed to load');
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
   }, [fetchFn]);
 

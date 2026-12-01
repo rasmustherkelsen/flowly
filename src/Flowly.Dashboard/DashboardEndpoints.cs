@@ -20,6 +20,8 @@ internal static class DashboardEndpoints
 {
     internal const string TotalCountHeader = "X-Total-Count";
     internal const int MaxDeadLetterPageSize = 1000;
+    internal const int MaxJobPageSize = 1000;
+    internal const int MaxJobSubmitterPageSize = 100;
     private const int MaxRequesterLength = 200;
 
     internal static void Map(IEndpointRouteBuilder endpoints, FlowlyDashboardOptions options)
@@ -30,6 +32,8 @@ internal static class DashboardEndpoints
         var configEp = endpoints.MapGet("/api/config", GetConfig);
         var submittersEp = endpoints.MapGet("/api/submitters", GetSubmitters);
         var jobsEp = endpoints.MapGet("/api/jobs", GetJobs);
+        var jobGroupsEp = endpoints.MapGet("/api/job-groups", GetJobGroups);
+        var jobSubmittersEp = endpoints.MapGet("/api/job-submitters", GetJobSubmitters);
         var recurringEp = endpoints.MapGet("/api/recurring-jobs", GetRecurringJobs);
         var deadEp = endpoints.MapGet("/api/dead-letters", GetDeadLetters);
 
@@ -45,6 +49,8 @@ internal static class DashboardEndpoints
             configEp.RequireAuthorization(DashboardAuthConstants.ViewerPolicy);
             submittersEp.RequireAuthorization(mutationPolicy);
             jobsEp.RequireAuthorization(DashboardAuthConstants.ViewerPolicy);
+            jobGroupsEp.RequireAuthorization(DashboardAuthConstants.ViewerPolicy);
+            jobSubmittersEp.RequireAuthorization(DashboardAuthConstants.ViewerPolicy);
             recurringEp.RequireAuthorization(DashboardAuthConstants.ViewerPolicy);
             deadEp.RequireAuthorization(DashboardAuthConstants.ViewerPolicy);
             spaEp.RequireAuthorization(DashboardAuthConstants.ViewerPolicy);
@@ -171,14 +177,77 @@ internal static class DashboardEndpoints
         }
     }
 
-    private static async Task<IResult> GetJobs(HttpContext ctx, CancellationToken ct)
+    private static async Task<IResult> GetJobs(
+        HttpContext ctx,
+        string? submittedBy,
+        string? correlationId,
+        bool? withoutCorrelationId,
+        string? jobTypeName,
+        string[]? state,
+        int? skip,
+        int? take,
+        CancellationToken ct)
     {
         var service = ctx.RequestServices.GetService<IJobTrackingService>();
         if (service is null)
             return Results.NotFound("Job tracking is not configured in this application.");
 
-        var jobs = await service.GetJobs(ct);
-        return Results.Ok(jobs);
+        if (!JobQueryParameters.TryParse(submittedBy, correlationId, withoutCorrelationId ?? false, jobTypeName, state, skip, take, MaxJobPageSize, out var jobQuery, out var error))
+            return Results.BadRequest(error);
+
+        var page = await service.QueryJobs(jobQuery, ct);
+
+        SetTotalCountHeader(ctx, page.TotalCount);
+
+        return Results.Ok(page.Items);
+    }
+
+    private static async Task<IResult> GetJobGroups(
+        HttpContext ctx,
+        string? submittedBy,
+        string? correlationId,
+        bool? withoutCorrelationId,
+        string? jobTypeName,
+        string[]? state,
+        int? skip,
+        int? take,
+        CancellationToken ct)
+    {
+        var service = ctx.RequestServices.GetService<IJobTrackingService>();
+        if (service is null)
+            return Results.NotFound("Job tracking is not configured in this application.");
+
+        if (withoutCorrelationId is true)
+            return Results.BadRequest("Job groups are formed by correlation id; withoutCorrelationId cannot be used for job groups.");
+
+        if (!JobQueryParameters.TryParse(submittedBy, correlationId, false, jobTypeName, state, skip, take, MaxJobPageSize, out var jobQuery, out var error))
+            return Results.BadRequest(error);
+
+        var page = await service.QueryJobGroups(jobQuery, ct);
+
+        SetTotalCountHeader(ctx, page.TotalCount);
+
+        return Results.Ok(page.Items);
+    }
+
+    private static async Task<IResult> GetJobSubmitters(HttpContext ctx, string? prefix, int? take, CancellationToken ct)
+    {
+        var service = ctx.RequestServices.GetService<IJobTrackingService>();
+        if (service is null)
+            return Results.NotFound("Job tracking is not configured in this application.");
+
+        if (take is < 1 or > MaxJobSubmitterPageSize)
+            return Results.BadRequest($"take must be between 1 and {MaxJobSubmitterPageSize}.");
+
+        var page = await service.QuerySubmitters(new JobSubmitterQuery { Prefix = prefix, Take = take }, ct);
+
+        return Results.Ok(page.Items);
+    }
+
+    private static void SetTotalCountHeader(HttpContext ctx, int? totalCount)
+    {
+        if (totalCount is { } count)
+            ctx.Response.Headers[TotalCountHeader] = count.ToString(CultureInfo.InvariantCulture);
     }
 
     private static async Task<IResult> GetRecurringJobs(HttpContext ctx, CancellationToken ct)
@@ -233,8 +302,7 @@ internal static class DashboardEndpoints
             },
             ct);
 
-        if (page.TotalCount is { } totalCount)
-            ctx.Response.Headers[TotalCountHeader] = totalCount.ToString(CultureInfo.InvariantCulture);
+        SetTotalCountHeader(ctx, page.TotalCount);
 
         return Results.Ok(page.Items);
     }

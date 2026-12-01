@@ -44,6 +44,19 @@ public class DashboardAuthenticationStatusCodeTests
 
             Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         }
+
+        [Theory]
+        [InlineData("/flowly/api/jobs")]
+        [InlineData("/flowly/api/job-groups")]
+        [InlineData("/flowly/api/job-submitters")]
+        public async Task ToJobQueryEndpoint_Returns401(string path)
+        {
+            using var client = CreateClient();
+
+            var response = await client.GetAsync(path);
+
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        }
     }
 
     public class AuthenticatedWithoutRequiredRole
@@ -55,6 +68,20 @@ public class DashboardAuthenticationStatusCodeTests
             var cookie = await SignIn(client, role: "someone-else");
 
             var response = await GetWithCookie(client, "/flowly/api/config", cookie);
+
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        }
+
+        [Theory]
+        [InlineData("/flowly/api/jobs")]
+        [InlineData("/flowly/api/job-groups")]
+        [InlineData("/flowly/api/job-submitters")]
+        public async Task ToJobQueryEndpoint_Returns403(string path)
+        {
+            using var client = CreateClient();
+            var cookie = await SignIn(client, role: "someone-else");
+
+            var response = await GetWithCookie(client, path, cookie);
 
             Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         }

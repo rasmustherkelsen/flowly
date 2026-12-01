@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text.Json;
 using Flowly.Dashboard.Tests.Fakes;
 using Flowly.Dashboard.Tests.Helpers;
@@ -126,6 +127,49 @@ public class InternalSubmitterTests
             Assert.Equal("FlowlysysStartRecurringJobMessage", submission.MessageType.Name);
             Assert.Equal(jobId, submission.MessageType.GetProperty("JobId")!.GetValue(submission.Message));
         }
+    }
+
+    public class SubmittingAJob
+    {
+        [Fact]
+        public async Task WithASubmitterIdentityProvider_RecordsItsSubmitterForEveryJob()
+        {
+            var messageSender = new RecordingMessageSender();
+            var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "oid-1"), new Claim(ClaimTypes.Name, "Alice Smith")], "test"));
+            await using var app = CreateApp(
+                false,
+                builder => builder.AddJobSubmitter<ImportOrders>().AddJobSubmitterIdentity(_ => user),
+                services => services.AddSingleton<IMessageSender>(messageSender));
+            await app.StartAsync();
+            using var client = app.GetTestClient();
+
+            var response = await client.PostAsJsonAsync("/flowly/api/submit", new { type = nameof(ImportOrders), payload = new { orderId = 7 }, count = 3 });
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var createdJobSubmitters = CreatedJobSubmitters(messageSender);
+            Assert.Equal(3, createdJobSubmitters.Length);
+            Assert.All(createdJobSubmitters, submittedBy => Assert.Equal("oid-1", submittedBy));
+        }
+
+        [Fact]
+        public async Task WithoutASubmitterIdentityProvider_RecordsNoSubmitter()
+        {
+            var messageSender = new RecordingMessageSender();
+            await using var app = CreateApp(false, builder => builder.AddJobSubmitter<ImportOrders>(), services => services.AddSingleton<IMessageSender>(messageSender));
+            await app.StartAsync();
+            using var client = app.GetTestClient();
+
+            var response = await client.PostAsJsonAsync("/flowly/api/submit", new { type = nameof(ImportOrders), payload = new { orderId = 7 } });
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Null(Assert.Single(CreatedJobSubmitters(messageSender)));
+        }
+
+        private static string?[] CreatedJobSubmitters(RecordingMessageSender messageSender)
+            => messageSender.Submissions
+                .Where(submission => submission.MessageType.Name == "FlowlysysCreateJobStateMessage")
+                .Select(submission => (string?)submission.MessageType.GetProperty("SubmittedBy")!.GetValue(submission.Message))
+                .ToArray();
     }
 
     private static WebApplication CreateApp(bool dotCase, Action<IFlowlyBuilder> configure, Action<IServiceCollection>? configureServices = null)

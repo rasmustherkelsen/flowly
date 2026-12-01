@@ -8,6 +8,19 @@ export interface JobInfo {
   completed: string | null;
   faultReason: string | null;
   retryAttempt: number;
+  submittedBy: string | null;
+  correlationId: string | null;
+}
+
+export interface JobGroupInfo {
+  correlationId: string;
+  jobTypeName: string;
+  firstCreated: string;
+  createdCount: number;
+  startedCount: number;
+  completedCount: number;
+  failedCount: number;
+  totalCount: number;
 }
 
 export interface RecurringJobInfo {

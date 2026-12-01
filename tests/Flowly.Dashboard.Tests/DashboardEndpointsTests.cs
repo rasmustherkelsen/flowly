@@ -4,6 +4,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using Flowly.Dashboard.Tests.Fakes;
 using Flowly.DeadLetters;
+using Flowly.Jobs;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.MessageInfrastructure.SendSteps;
 using Microsoft.AspNetCore.Builder;
@@ -126,6 +127,220 @@ public class DashboardEndpointsTests
 
             Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
             Assert.Empty(deadLetterService.Queries);
+        }
+    }
+
+    public class GetJobs
+    {
+        [Fact]
+        public async Task WithoutJobTracking_Returns404()
+        {
+            using var client = CreateClient(null);
+
+            var response = await client.GetAsync("/flowly/api/jobs");
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+
+        [Fact]
+        public async Task WithoutParameters_QueriesTheDefaultPageOfAllJobsWithoutAnExtraCount()
+        {
+            var jobTrackingService = new RecordingJobTrackingService();
+            using var client = CreateJobsClient(jobTrackingService);
+
+            var response = await client.GetAsync("/flowly/api/jobs");
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(JobQuery.All(), Assert.Single(jobTrackingService.JobQueries));
+            Assert.False(response.Headers.Contains(DashboardEndpoints.TotalCountHeader));
+            Assert.Equal(0, jobTrackingService.GetJobsCalls);
+        }
+
+        [Fact]
+        public async Task WithFiltersAndPage_PassesThemToTheQueryAndRequestsTheTotal()
+        {
+            var jobTrackingService = new RecordingJobTrackingService();
+            using var client = CreateJobsClient(jobTrackingService);
+
+            await client.GetAsync("/flowly/api/jobs?submittedBy=user-1&correlationId=batch-7&jobTypeName=ImportOrders&state=failed&state=Started&skip=40&take=20");
+
+            var jobQuery = Assert.Single(jobTrackingService.JobQueries);
+            Assert.Equal("user-1", jobQuery.SubmittedBy);
+            Assert.Equal("batch-7", jobQuery.CorrelationId);
+            Assert.Equal("ImportOrders", jobQuery.JobTypeName);
+            Assert.Equal([JobState.Failed, JobState.Started], jobQuery.States);
+            Assert.Equal(40, jobQuery.Skip);
+            Assert.Equal(20, jobQuery.Take);
+            Assert.True(jobQuery.IncludeTotalCount);
+        }
+
+        [Fact]
+        public async Task WithEmptyFilters_DoesNotFilter()
+        {
+            var jobTrackingService = new RecordingJobTrackingService();
+            using var client = CreateJobsClient(jobTrackingService);
+
+            await client.GetAsync("/flowly/api/jobs?submittedBy=&correlationId=&jobTypeName=&state=");
+
+            Assert.Equal(JobQuery.All(), Assert.Single(jobTrackingService.JobQueries));
+        }
+
+        [Fact]
+        public async Task WithWithoutCorrelationIdTrue_QueriesJobsWithoutACorrelationId()
+        {
+            var jobTrackingService = new RecordingJobTrackingService();
+            using var client = CreateJobsClient(jobTrackingService);
+
+            await client.GetAsync("/flowly/api/jobs?withoutCorrelationId=true");
+
+            Assert.True(Assert.Single(jobTrackingService.JobQueries).WithoutCorrelationId);
+        }
+
+        [Fact]
+        public async Task ReturnsTheItemsWithSubmitterAndCorrelationIdAndTheTotalCountInAHeader()
+        {
+            var jobTrackingService = new RecordingJobTrackingService
+            {
+                JobPageToReturn = new JobPage(
+                    [new JobInfo(Guid.NewGuid(), "ImportOrders", "Import", JobState.Completed, DateTimeOffset.UtcNow, null, null, null, 0) { SubmittedBy = "user-1", CorrelationId = "batch-7" }],
+                    57)
+            };
+            using var client = CreateJobsClient(jobTrackingService);
+
+            var response = await client.GetAsync("/flowly/api/jobs?take=1");
+
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var job = Assert.Single(json.RootElement.EnumerateArray());
+            Assert.Equal("user-1", job.GetProperty("submittedBy").GetString());
+            Assert.Equal("batch-7", job.GetProperty("correlationId").GetString());
+            Assert.Equal("Completed", job.GetProperty("currentState").GetString());
+            Assert.Equal("57", Assert.Single(response.Headers.GetValues(DashboardEndpoints.TotalCountHeader)));
+        }
+
+        [Theory]
+        [InlineData("state=Unknown")]
+        [InlineData("state=1")]
+        [InlineData("state=Started,Completed")]
+        [InlineData("skip=-1")]
+        [InlineData("take=0")]
+        [InlineData("take=1001")]
+        [InlineData("correlationId=batch-7&withoutCorrelationId=true")]
+        public async Task WithAnInvalidParameter_Returns400WithoutQuerying(string queryString)
+        {
+            var jobTrackingService = new RecordingJobTrackingService();
+            using var client = CreateJobsClient(jobTrackingService);
+
+            var response = await client.GetAsync($"/flowly/api/jobs?{queryString}");
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Empty(jobTrackingService.JobQueries);
+        }
+    }
+
+    public class GetJobGroups
+    {
+        [Fact]
+        public async Task WithoutJobTracking_Returns404()
+        {
+            using var client = CreateClient(null);
+
+            var response = await client.GetAsync("/flowly/api/job-groups");
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+
+        [Fact]
+        public async Task WithFiltersAndPage_PassesThemToTheQuery()
+        {
+            var jobTrackingService = new RecordingJobTrackingService();
+            using var client = CreateJobsClient(jobTrackingService);
+
+            await client.GetAsync("/flowly/api/job-groups?submittedBy=user-1&correlationId=batch-7&jobTypeName=ImportOrders&state=Created&skip=20&take=20");
+
+            var jobQuery = Assert.Single(jobTrackingService.JobGroupQueries);
+            Assert.Equal("user-1", jobQuery.SubmittedBy);
+            Assert.Equal("batch-7", jobQuery.CorrelationId);
+            Assert.Equal("ImportOrders", jobQuery.JobTypeName);
+            Assert.Equal([JobState.Created], jobQuery.States);
+            Assert.Equal(20, jobQuery.Skip);
+            Assert.Equal(20, jobQuery.Take);
+            Assert.True(jobQuery.IncludeTotalCount);
+        }
+
+        [Fact]
+        public async Task ReturnsTheGroupsWithTheirCountsAndTheTotalCountInAHeader()
+        {
+            var jobTrackingService = new RecordingJobTrackingService
+            {
+                JobGroupPageToReturn = new JobGroupPage([new JobGroupInfo("batch-7", "ImportOrders", DateTimeOffset.UtcNow, 1, 2, 3, 4)], 9)
+            };
+            using var client = CreateJobsClient(jobTrackingService);
+
+            var response = await client.GetAsync("/flowly/api/job-groups?take=20");
+
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var group = Assert.Single(json.RootElement.EnumerateArray());
+            Assert.Equal("batch-7", group.GetProperty("correlationId").GetString());
+            Assert.Equal("ImportOrders", group.GetProperty("jobTypeName").GetString());
+            Assert.Equal(3, group.GetProperty("completedCount").GetInt32());
+            Assert.Equal(10, group.GetProperty("totalCount").GetInt32());
+            Assert.Equal("9", Assert.Single(response.Headers.GetValues(DashboardEndpoints.TotalCountHeader)));
+        }
+
+        [Theory]
+        [InlineData("withoutCorrelationId=true")]
+        [InlineData("state=Unknown")]
+        [InlineData("take=1001")]
+        public async Task WithAnInvalidParameter_Returns400WithoutQuerying(string queryString)
+        {
+            var jobTrackingService = new RecordingJobTrackingService();
+            using var client = CreateJobsClient(jobTrackingService);
+
+            var response = await client.GetAsync($"/flowly/api/job-groups?{queryString}");
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Empty(jobTrackingService.JobGroupQueries);
+        }
+    }
+
+    public class GetJobSubmitters
+    {
+        [Fact]
+        public async Task WithoutJobTracking_Returns404()
+        {
+            using var client = CreateClient(null);
+
+            var response = await client.GetAsync("/flowly/api/job-submitters");
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+
+        [Fact]
+        public async Task WithPrefixAndTake_ReturnsTheMatchingSubmitters()
+        {
+            var jobTrackingService = new RecordingJobTrackingService { SubmitterPageToReturn = new JobSubmitterPage(["user-1", "user-2"], null) };
+            using var client = CreateJobsClient(jobTrackingService);
+
+            var submitters = await client.GetFromJsonAsync<string[]>("/flowly/api/job-submitters?prefix=user&take=10");
+
+            Assert.Equal(["user-1", "user-2"], submitters!);
+            var jobSubmitterQuery = Assert.Single(jobTrackingService.SubmitterQueries);
+            Assert.Equal("user", jobSubmitterQuery.Prefix);
+            Assert.Equal(10, jobSubmitterQuery.Take);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(101)]
+        public async Task WithAnOutOfRangeTake_Returns400WithoutQuerying(int take)
+        {
+            var jobTrackingService = new RecordingJobTrackingService();
+            using var client = CreateJobsClient(jobTrackingService);
+
+            var response = await client.GetAsync($"/flowly/api/job-submitters?take={take}");
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Empty(jobTrackingService.SubmitterQueries);
         }
     }
 
@@ -623,6 +838,9 @@ public class DashboardEndpointsTests
                 }
             },
             user);
+
+    private static HttpClient CreateJobsClient(RecordingJobTrackingService jobTrackingService)
+        => CreateClientWithServices(services => services.AddSingleton<IJobTrackingService>(jobTrackingService));
 
     private static HttpClient CreateClientWithServices(Action<IServiceCollection> configureServices, ClaimsPrincipal? user = null)
     {
