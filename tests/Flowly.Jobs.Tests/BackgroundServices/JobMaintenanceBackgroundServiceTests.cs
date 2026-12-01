@@ -37,6 +37,18 @@ public class JobMaintenanceBackgroundServiceTests
         }
 
         [Fact]
+        public async Task AlwaysRemovesAliveStatusesOfMissingJobsWithoutSignOfLifeForThirtyMinutes()
+        {
+            var repository = new FakeJobStateRepository();
+            var service = BuildService(new JobStateTrackingOptions());
+
+            await service.PerformMaintenance(repository);
+
+            var age = Assert.Single(repository.OrphanedJobAliveStatusesRemovedOlderThan);
+            Assert.Equal(TimeSpan.FromMinutes(30), age);
+        }
+
+        [Fact]
         public async Task WhenDeleteCompletedJobsAfterIsSet_RemovesCompletedJobsOlderThanSpecifiedAge()
         {
             var repository = new FakeJobStateRepository();
@@ -83,7 +95,7 @@ public class JobMaintenanceBackgroundServiceTests
         }
 
         [Fact]
-        public async Task WithAllOptionsSet_CallsAllThreeMethods()
+        public async Task WithAllOptionsSet_CallsAllMethods()
         {
             var repository = new FakeJobStateRepository();
             var service = BuildService(new JobStateTrackingOptions
@@ -97,6 +109,7 @@ public class JobMaintenanceBackgroundServiceTests
             Assert.Single(repository.HungJobThresholds);
             Assert.Single(repository.CompletedJobsRemovedOlderThan);
             Assert.Single(repository.FailedJobsRemovedOlderThan);
+            Assert.Single(repository.OrphanedJobAliveStatusesRemovedOlderThan);
         }
 
         [Theory]
@@ -104,6 +117,7 @@ public class JobMaintenanceBackgroundServiceTests
         [InlineData(NotStartedJobsStep)]
         [InlineData(nameof(IJobStateRepository.RemoveCompletedJobsOlderThan))]
         [InlineData(nameof(IJobStateRepository.RemoveFailedJobsOlderThan))]
+        [InlineData(nameof(IJobStateRepository.RemoveOrphanedJobAliveStatusesOlderThan))]
         public async Task WhenOneStepFails_TriesTheOtherSteps(string failingStep)
         {
             var (repository, calls) = ScriptedRepository.Create(step =>
@@ -113,7 +127,15 @@ public class JobMaintenanceBackgroundServiceTests
 
             await BuildService(AllSteps).PerformMaintenance(repository);
 
-            Assert.Equal([HungJobsStep, NotStartedJobsStep, nameof(IJobStateRepository.RemoveCompletedJobsOlderThan), nameof(IJobStateRepository.RemoveFailedJobsOlderThan)], calls);
+            Assert.Equal(
+                [
+                    HungJobsStep,
+                    NotStartedJobsStep,
+                    nameof(IJobStateRepository.RemoveCompletedJobsOlderThan),
+                    nameof(IJobStateRepository.RemoveFailedJobsOlderThan),
+                    nameof(IJobStateRepository.RemoveOrphanedJobAliveStatusesOlderThan)
+                ],
+                calls);
         }
 
         [Fact]
@@ -214,7 +236,7 @@ public class JobMaintenanceBackgroundServiceTests
                     runs++;
                 }
 
-                if (step == nameof(IJobStateRepository.RemoveFailedJobsOlderThan) && runs == 11)
+                if (step == nameof(IJobStateRepository.RemoveOrphanedJobAliveStatusesOlderThan) && runs == 11)
                     cts.Cancel();
 
                 throw new InvalidOperationException("no database");
@@ -223,9 +245,9 @@ public class JobMaintenanceBackgroundServiceTests
 
             await Run(BuildMaintenance(repository, fakeLogger, virtualTimeProvider), virtualTimeProvider, cts.Token);
 
-            Assert.Equal(4, fakeLogger.Messages.Count(message => message.Exception is InvalidOperationException));
-            Assert.Equal(7, fakeLogger.Messages.Count(message => message.Level == LogLevel.Warning));
-            Assert.Equal(11, fakeLogger.Messages.Count);
+            Assert.Equal(5, fakeLogger.Messages.Count(message => message.Exception is InvalidOperationException));
+            Assert.Equal(9, fakeLogger.Messages.Count(message => message.Level == LogLevel.Warning));
+            Assert.Equal(14, fakeLogger.Messages.Count);
         }
 
         [Fact]

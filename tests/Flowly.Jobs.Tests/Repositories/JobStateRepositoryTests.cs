@@ -1481,6 +1481,95 @@ public class JobStateRepositoryTests
         }
     }
 
+    public class RemoveOrphanedJobAliveStatusesOlderThan
+    {
+        [Fact]
+        public async Task RemovesAliveStatusWithoutJobOlderThanThreshold()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = new JobId();
+            await SeedAliveStatus(factory, jobId, DateTimeOffset.UtcNow.AddHours(-1));
+
+            await jobStateRepository.RemoveOrphanedJobAliveStatusesOlderThan(TimeSpan.FromMinutes(30));
+
+            Assert.False((await RelatedRows(factory, jobId)).AliveStatus);
+        }
+
+        [Fact]
+        public async Task KeepsRecentAliveStatusWithoutJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = new JobId();
+            await SeedAliveStatus(factory, jobId, DateTimeOffset.UtcNow.AddMinutes(-10));
+
+            await jobStateRepository.RemoveOrphanedJobAliveStatusesOlderThan(TimeSpan.FromMinutes(30));
+
+            Assert.True((await RelatedRows(factory, jobId)).AliveStatus);
+        }
+
+        [Fact]
+        public async Task KeepsFutureAliveStatusWithoutJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = new JobId();
+            await SeedAliveStatus(factory, jobId, DateTimeOffset.UtcNow.AddHours(2));
+
+            await jobStateRepository.RemoveOrphanedJobAliveStatusesOlderThan(TimeSpan.FromMinutes(30));
+
+            Assert.True((await RelatedRows(factory, jobId)).AliveStatus);
+        }
+
+        [Fact]
+        public async Task KeepsOldAliveStatusOfExistingJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = await SeedJob(factory, state: JobState.Failed, completed: DateTimeOffset.UtcNow.AddDays(-2));
+            await SeedAliveStatus(factory, jobId, DateTimeOffset.UtcNow.AddDays(-2));
+
+            await jobStateRepository.RemoveOrphanedJobAliveStatusesOlderThan(TimeSpan.FromMinutes(30));
+
+            Assert.True((await RelatedRows(factory, jobId)).AliveStatus);
+        }
+
+        [Fact]
+        public async Task WithSeveralAliveStatuses_RemovesOnlyOldOnesWithoutJob()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var oldOrphanJobId = new JobId();
+            var recentOrphanJobId = new JobId();
+            var existingJobId = await SeedJob(factory, state: JobState.Started, started: DateTimeOffset.UtcNow.AddHours(-2));
+            await SeedAliveStatus(factory, oldOrphanJobId, DateTimeOffset.UtcNow.AddHours(-1));
+            await SeedAliveStatus(factory, recentOrphanJobId, DateTimeOffset.UtcNow.AddMinutes(-10));
+            await SeedAliveStatus(factory, existingJobId, DateTimeOffset.UtcNow.AddHours(-1));
+
+            await jobStateRepository.RemoveOrphanedJobAliveStatusesOlderThan(TimeSpan.FromMinutes(30));
+
+            await using var context = await factory.CreateDbContextAsync();
+            var remaining = await context.JobAliveStatuses.Select(x => x.JobIdentifier).ToListAsync();
+            Assert.Equal(new HashSet<Guid> { recentOrphanJobId.InnerId, existingJobId.InnerId }, remaining.ToHashSet());
+        }
+
+        [Fact]
+        public async Task AfterRetentionDeletedTheJob_RemovesAliveStatusRecreatedByALateAliveSignal()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobAliveStatusRepository = new JobAliveStatusRepository(factory);
+            var jobId = await SeedJob(factory, state: JobState.Failed, completed: DateTimeOffset.UtcNow.AddDays(-2));
+            await jobStateRepository.RemoveFailedJobsOlderThan(TimeSpan.FromDays(1));
+            await jobAliveStatusRepository.SetJobAliveStatus(jobId, DateTimeOffset.UtcNow.AddHours(-1));
+
+            await jobStateRepository.RemoveOrphanedJobAliveStatusesOlderThan(TimeSpan.FromMinutes(30));
+
+            Assert.False((await RelatedRows(factory, jobId)).AliveStatus);
+        }
+    }
+
     public class Query
     {
         [Fact]

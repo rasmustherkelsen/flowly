@@ -26,6 +26,8 @@ internal class JobMaintenanceBackgroundService(
 
     private RepeatedFailureLog FailedJobsFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: deleting failed jobs");
 
+    private RepeatedFailureLog OrphanedAliveStatusesFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: deleting alive statuses of jobs that do not exist");
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(Interval, TimeProvider);
@@ -50,6 +52,7 @@ internal class JobMaintenanceBackgroundService(
         await Try(cancellationToken => FailJobsNotStartedBeforeDeadline(repository, cancellationToken), JobsNotStartedFailureLog, stoppingToken);
         await Try(cancellationToken => DeleteCompletedJobs(repository, cancellationToken), CompletedJobsFailureLog, stoppingToken);
         await Try(cancellationToken => DeleteFailedJobs(repository, cancellationToken), FailedJobsFailureLog, stoppingToken);
+        await Try(cancellationToken => DeleteOrphanedAliveStatuses(repository, cancellationToken), OrphanedAliveStatusesFailureLog, stoppingToken);
     }
 
     private async Task FailHungJobs(IJobStateRepository repository, CancellationToken cancellationToken)
@@ -88,6 +91,15 @@ internal class JobMaintenanceBackgroundService(
             await repository.RemoveFailedJobsOlderThan(deleteFailedJobsAfter);
 
         FailedJobsFailureLog.Succeeded();
+    }
+
+    private async Task DeleteOrphanedAliveStatuses(IJobStateRepository repository, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        await repository.RemoveOrphanedJobAliveStatusesOlderThan(HungJobThreshold);
+
+        OrphanedAliveStatusesFailureLog.Succeeded();
     }
 
     private static async Task Try(Func<CancellationToken, Task> action, RepeatedFailureLog failureLog, CancellationToken stoppingToken)

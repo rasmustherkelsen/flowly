@@ -209,6 +209,17 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
                 .SetProperty(p => p.CurrentState, _ => JobState.Failed));
     }
 
+    public async Task RemoveOrphanedJobAliveStatusesOlderThan(TimeSpan age)
+    {
+        await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
+
+        var cutOffTime = DateTimeOffset.UtcNow - age;
+
+        await context.JobAliveStatuses
+            .Where(x => x.LastAliveTimestamp < cutOffTime && context.Jobs.Any(y => y.JobIdentifier == x.JobIdentifier) == false)
+            .ExecuteDeleteAsync();
+    }
+
     private async Task RemoveJobsOlderThan(JobState state, TimeSpan age)
     {
         await using var context = await jobStateDataContextFactory.CreateDbContextAsync();

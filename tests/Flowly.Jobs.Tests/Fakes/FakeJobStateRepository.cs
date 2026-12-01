@@ -14,6 +14,7 @@ internal class FakeJobStateRepository : IJobStateRepository
     public List<TimeSpan> CompletedJobsRemovedOlderThan { get; } = [];
     public List<TimeSpan> FailedJobsRemovedOlderThan { get; } = [];
     public List<TimeSpan> HungJobThresholds { get; } = [];
+    public List<TimeSpan> OrphanedJobAliveStatusesRemovedOlderThan { get; } = [];
     public List<JobQuery> QueriesExecuted { get; } = [];
     public int JobsNotStartedBeforeDeadlineFailedCount { get; private set; }
 
@@ -56,6 +57,12 @@ internal class FakeJobStateRepository : IJobStateRepository
     public Task RemoveFailedJobsOlderThan(TimeSpan age)
     {
         FailedJobsRemovedOlderThan.Add(age);
+        return Task.CompletedTask;
+    }
+
+    public Task RemoveOrphanedJobAliveStatusesOlderThan(TimeSpan age)
+    {
+        OrphanedJobAliveStatusesRemovedOlderThan.Add(age);
         return Task.CompletedTask;
     }
 

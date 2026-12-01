@@ -18,6 +18,8 @@ internal interface IJobStateRepository
 
     Task RemoveFailedJobsOlderThan(TimeSpan age);
 
+    Task RemoveOrphanedJobAliveStatusesOlderThan(TimeSpan age);
+
     Task<IReadOnlyCollection<RecurringJob>> GetRecurringJobs();
 
     Task<bool> TryRecordTrigger(RecurringJob recurringJob, DateTimeOffset triggered);
