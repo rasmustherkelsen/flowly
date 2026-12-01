@@ -1,14 +1,13 @@
 ﻿using Flowly.Jobs.Messages;
 using Flowly.Jobs.Repositories;
-using Flowly.MessageInfrastructure.Registration;
+using Flowly.Jobs.Senders;
 using Microsoft.Extensions.Logging;
 
 namespace Flowly.Jobs.MessageHandlers;
 
 internal class StartRecurringJobMessageHandler(
     IJobStateRepository jobStateRepository,
-    IMessageBusClientRegistry clientRegistry,
-    ITopologyNameResolver topologyNameResolver,
+    IRecurringJobInvoker recurringJobInvoker,
     ILogger<StartRecurringJobMessageHandler> logger) : MessageHandler<FlowlysysStartRecurringJobMessage>
 {
     public override async Task Handle(IMessageContext<FlowlysysStartRecurringJobMessage> messageContext)
@@ -22,9 +21,6 @@ internal class StartRecurringJobMessageHandler(
             return;
         }
 
-        var client = clientRegistry.GetClient(clientRegistry.PrimaryProviderName);
-        var recurringJobsQueueName = topologyNameResolver.ResolveQueueName<FlowlysysRecurringJobsMessage>();
-        var messageBusSender = await client.CreateMessageBusSender(recurringJobsQueueName);
-        await messageBusSender.SendEmptyMessage(new MessageProperties(recurringJob.JobId.ToString(), recurringJob.JobTypeName));
+        await recurringJobInvoker.Submit(recurringJob);
     }
 }

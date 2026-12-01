@@ -1,6 +1,7 @@
 using Flowly.Jobs.MessageHandlers;
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
+using Flowly.Jobs.Senders;
 using Flowly.Jobs.Tests.Fakes;
 using Flowly.MessageInfrastructure;
 using Flowly.MessageInfrastructure.Registration;
@@ -25,8 +26,7 @@ public class StartRecurringJobMessageHandlerTests
             ];
             var startRecurringJobMessageHandler = new StartRecurringJobMessageHandler(
                 jobStateRepository,
-                fakeMessageBusClientRegistry,
-                new KebabCaseTopologyNameResolver(),
+                new RecurringJobInvoker(fakeMessageBusClientRegistry, new KebabCaseTopologyNameResolver()),
                 NullLogger<StartRecurringJobMessageHandler>.Instance);
 
             await startRecurringJobMessageHandler.Handle(new TestMessageContext<FlowlysysStartRecurringJobMessage>(new FlowlysysStartRecurringJobMessage(knownJobId)));
@@ -51,8 +51,7 @@ public class StartRecurringJobMessageHandlerTests
             ];
             var startRecurringJobMessageHandler = new StartRecurringJobMessageHandler(
                 jobStateRepository,
-                messageBusClientRegistry,
-                new KebabCaseTopologyNameResolver(),
+                new RecurringJobInvoker(messageBusClientRegistry, new KebabCaseTopologyNameResolver()),
                 NullLogger<StartRecurringJobMessageHandler>.Instance);
 
             await startRecurringJobMessageHandler.Handle(new TestMessageContext<FlowlysysStartRecurringJobMessage>(new FlowlysysStartRecurringJobMessage(knownJobId)));
@@ -61,7 +60,7 @@ public class StartRecurringJobMessageHandlerTests
         }
 
         [Fact]
-        public async Task SentMessageHasMessageIdMatchingJobIdAndCorrelationIdMatchingJobTypeName()
+        public async Task SentMessageHasMessageIdMatchingJobIdAndSessionIdMatchingJobTypeName()
         {
             var jobStateRepository = new FakeJobStateRepository();
             var fakeMessageBusClient = new FakeMessageBusClient();
@@ -73,15 +72,15 @@ public class StartRecurringJobMessageHandlerTests
             ];
             var startRecurringJobMessageHandler = new StartRecurringJobMessageHandler(
                 jobStateRepository,
-                fakeMessageBusClientRegistry,
-                new KebabCaseTopologyNameResolver(),
+                new RecurringJobInvoker(fakeMessageBusClientRegistry, new KebabCaseTopologyNameResolver()),
                 NullLogger<StartRecurringJobMessageHandler>.Instance);
 
             await startRecurringJobMessageHandler.Handle(new TestMessageContext<FlowlysysStartRecurringJobMessage>(new FlowlysysStartRecurringJobMessage(knownJobId)));
 
             var sender = fakeMessageBusClient.GetSender("flowlysys-recurring-jobs");
             Assert.Equal(knownJobId.ToString(), sender.SentEmptyMessages[0].MessageId);
-            Assert.Equal("SomeJobTypeName", sender.SentEmptyMessages[0].CorrelationId);
+            Assert.Equal("SomeJobTypeName", sender.SentEmptyMessages[0].SessionId);
+            Assert.Equal(string.Empty, sender.SentEmptyMessages[0].CorrelationId);
         }
 
         [Fact]
@@ -93,8 +92,7 @@ public class StartRecurringJobMessageHandlerTests
             jobStateRepository.RecurringJobsToReturn = [];
             var startRecurringJobMessageHandler = new StartRecurringJobMessageHandler(
                 jobStateRepository,
-                fakeMessageBusClientRegistry,
-                new KebabCaseTopologyNameResolver(),
+                new RecurringJobInvoker(fakeMessageBusClientRegistry, new KebabCaseTopologyNameResolver()),
                 NullLogger<StartRecurringJobMessageHandler>.Instance);
 
             await startRecurringJobMessageHandler.Handle(new TestMessageContext<FlowlysysStartRecurringJobMessage>(new FlowlysysStartRecurringJobMessage(Guid.NewGuid())));
