@@ -652,15 +652,25 @@ public class EventHubsStreamBackgroundServicesTests
     {
         private readonly Lock _lock = new();
         private readonly List<TaskCompletionSource> _waiters = [];
+        private readonly List<(IReadOnlyCollection<string> Messages, int? Partition)> _invocations = [];
 
-        public List<(IReadOnlyCollection<string> Messages, int? Partition)> Invocations { get; } = [];
+        public IReadOnlyList<(IReadOnlyCollection<string> Messages, int? Partition)> Invocations
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return [.. _invocations];
+                }
+            }
+        }
 
         public override async Task Handle(IMessageStreamContext<string> messageContext)
         {
             List<TaskCompletionSource> toSignal;
             lock (_lock)
             {
-                Invocations.Add((messageContext.Messages, messageContext.Partition));
+                _invocations.Add((messageContext.Messages, messageContext.Partition));
                 toSignal = [.. _waiters];
             }
 
@@ -680,7 +690,7 @@ public class EventHubsStreamBackgroundServicesTests
                 TaskCompletionSource waiter;
                 lock (_lock)
                 {
-                    if (Invocations.Count >= count)
+                    if (_invocations.Count >= count)
                         return;
 
                     waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

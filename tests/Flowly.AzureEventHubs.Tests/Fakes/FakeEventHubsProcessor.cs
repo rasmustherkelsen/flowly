@@ -6,6 +6,9 @@ namespace Flowly.AzureEventHubs.Tests.Fakes;
 
 internal sealed class FakeEventHubsProcessor(string eventHubName, string consumerGroup, IEventHubsPartitionCallbacks callbacks) : IEventHubsProcessor
 {
+    private int _starts;
+    private int _stops;
+
     public string EventHubName => eventHubName;
 
     public string ConsumerGroup => consumerGroup;
@@ -14,20 +17,20 @@ internal sealed class FakeEventHubsProcessor(string eventHubName, string consume
 
     public Exception? StartFailure { get; set; }
 
-    public int Starts { get; private set; }
+    public int Starts => Volatile.Read(ref _starts);
 
-    public int Stops { get; private set; }
+    public int Stops => Volatile.Read(ref _stops);
 
     public Task StartProcessing(CancellationToken cancellationToken)
     {
-        Starts++;
+        Interlocked.Increment(ref _starts);
 
         return StartFailure is null ? Task.CompletedTask : Task.FromException(StartFailure);
     }
 
     public Task StopProcessing(CancellationToken cancellationToken)
     {
-        Stops++;
+        Interlocked.Increment(ref _stops);
 
         return Task.CompletedTask;
     }

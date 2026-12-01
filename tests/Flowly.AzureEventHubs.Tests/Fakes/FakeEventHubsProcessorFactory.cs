@@ -2,7 +2,19 @@ namespace Flowly.AzureEventHubs.Tests.Fakes;
 
 internal sealed class FakeEventHubsProcessorFactory : IEventHubsProcessorFactory
 {
-    public List<FakeEventHubsProcessor> Created { get; } = [];
+    private readonly Lock _gate = new();
+    private readonly List<FakeEventHubsProcessor> _created = [];
+
+    public IReadOnlyList<FakeEventHubsProcessor> Created
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _created];
+            }
+        }
+    }
 
     public FakeEventHubsProcessor Processor => Assert.Single(Created);
 
@@ -11,7 +23,11 @@ internal sealed class FakeEventHubsProcessorFactory : IEventHubsProcessorFactory
     public IEventHubsProcessor Create(string eventHubName, string consumerGroup, IEventHubsPartitionCallbacks callbacks)
     {
         var processor = new FakeEventHubsProcessor(eventHubName, consumerGroup, callbacks) { StartFailure = StartFailure };
-        Created.Add(processor);
+
+        lock (_gate)
+        {
+            _created.Add(processor);
+        }
 
         return processor;
     }
