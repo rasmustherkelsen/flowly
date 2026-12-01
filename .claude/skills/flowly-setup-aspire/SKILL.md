@@ -189,7 +189,7 @@ azureServiceBus.AddFlowly(receiver);  // registers the main queue
 azureServiceBus.AddFlowly(sender);    // registers the reply queues (InstanceName read from FlowlyConfiguration)
 ```
 
-Without `InstanceName` overridden on the sender's `FlowlyConfiguration`, the reply queues will not exist in the emulator and calls will fail at runtime.
+Without `InstanceName` overridden on the sender's `FlowlyConfiguration`, `AddCallSubmitter` throws `InvalidOperationException` when the AppHost calls `AddFlowly` for the sender.
 
 **RabbitMQ does not need this** — `CreateTopology = true` means Flowly creates the reply queues at startup; no design-time registration is required.
 

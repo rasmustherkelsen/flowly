@@ -1604,28 +1604,14 @@ backendProcessor
     .WaitFor(azureServiceBus);
 ```
 
-When a service uses inline Flowly configuration (no `FlowlyConfiguration` class), there is no design-time class to discover — declare the topology explicitly instead:
+`AddFlowly(project)` only discovers queues and events from a `Configuration` subclass; a project that configures Flowly inline (no configuration class) is not supported and throws at AppHost startup.
 
-```csharp
-var backendFinanceProcessor = builder.AddProject<Projects.BackendFinanceProcessor>("BackendFinanceProcessor");
-
-// Explicit topology for services that use inline AddFlowly() configuration
-azureServiceBus.AddFlowly(backendFinanceProcessor, topology =>
-    topology.AddEventSubscription<OrderProcessedEvent>("finance-order-processed-event-handler"));
-
-backendFinanceProcessor
-    .WithReference(azureServiceBus)
-    .WaitFor(azureServiceBus);
-```
-
-`IFlowlyAspireTopologyBuilder` supports `.AddQueue(name)` and `.AddEventSubscription<TEvent>(subscriptionName)`. The topic name for `AddEventSubscription` is derived from the event type the same way as at runtime.
-
-**RPC call handlers:** When a sender uses `AddCallSubmitter<TMessage>()` it owns a reply queue per call queue, named `{callQueue}-reply-{InstanceName}` with the default kebab-case resolver. The emulator must have these queues pre-created, so call `AddFlowly` for the sender project as well and pass the `instanceName` that matches `FlowlyOptions.InstanceName` in the sender's `Program.cs`:
+**RPC call handlers:** When a sender uses `AddCallSubmitter<TMessage>()` it owns a reply queue per call queue, named `{callQueue}-reply-{InstanceName}` with the default kebab-case resolver. The emulator must have these queues pre-created, so call `AddFlowly` for the sender project as well. The instance name is read from the sender's configuration class: override `InstanceName` there (`public override string? InstanceName => "sender";`); `AddFlowly<TConfiguration>()` at runtime uses the same value, unless the options delegate sets `FlowlyOptions.InstanceName`, which then wins at runtime but is not seen by the AppHost, so the reply queues would not match.
 
 ```csharp
 // AppHost Program.cs
-azureServiceBus.AddFlowly(receiver);                         // registers the main queue
-azureServiceBus.AddFlowly(sender, instanceName: "sender");   // registers the reply queues
+azureServiceBus.AddFlowly(receiver);   // registers the main queue
+azureServiceBus.AddFlowly(sender);     // registers the reply queues
 ```
 
 Reference `Flowly.AzureServiceBus.Aspire` in the AppHost `.csproj` with `IsAspireProjectResource="false"`:
