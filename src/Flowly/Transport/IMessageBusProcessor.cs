@@ -21,6 +21,8 @@ public interface IMessageBusProcessor<TMessage> : IAsyncDisposable
     ///         another message (for example while a halted partition holds its failed batch). Implementations must await it before delivering
     ///         the next message of the same queue or partition, and must not drop the message or buffer further messages without bound while it
     ///         is pending, so the broker keeps the data. The token passed to the delegate is cancelled when the transport itself is stopping.
+    ///         A stream processor raises this event for one delivery at a time, in stream offset order, never concurrently: the handler's
+    ///         loop checkpoints the offset of the last message of a batch, so an earlier offset arriving later would be lost after a restart.
     ///     </para>
     /// </summary>
     event Func<IReceivedMessage<TMessage>, CancellationToken, Task> ProcessMessage;

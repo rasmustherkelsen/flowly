@@ -108,6 +108,42 @@ public class RabbitMqMessageBusProcessorTests
         }
 
         [Fact]
+        public async Task OnAStream_WhileAnEarlierHandOverRuns_DoesNotHandOverTheNextDeliveryEvenBelowMaxConcurrentCalls()
+        {
+            var channel = new ConsumeCapturingChannel();
+            var processor = new RabbitMqMessageBusProcessor<TestMessage>(
+                channel,
+                "test-stream",
+                new MessageBusProcessorOptions(10, MessageBusReceiveMode.PeekLock),
+                new RabbitMqStreamResumeOffset("first"));
+            var firstRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handedOver = 0;
+            processor.ProcessMessage += async (received, _) =>
+            {
+                Interlocked.Increment(ref handedOver);
+                if (received.Properties.StreamOffset == 40)
+                {
+                    firstRunning.SetResult();
+                    await releaseFirst.Task;
+                }
+            };
+            await processor.StartProcessingMessages();
+            var first = channel.Deliver(1, streamOffset: 40);
+            await firstRunning.Task.WaitAsync(WaitLimit);
+
+            var next = channel.Deliver(2, streamOffset: 41);
+
+            Assert.False(next.IsCompleted);
+            Assert.Equal(1, Volatile.Read(ref handedOver));
+
+            releaseFirst.SetResult();
+            await Task.WhenAll(first, next).WaitAsync(WaitLimit);
+
+            Assert.Equal(2, handedOver);
+        }
+
+        [Fact]
         public async Task BelowMaxConcurrentCalls_RunsHandlersConcurrently()
         {
             var channel = new ConsumeCapturingChannel();

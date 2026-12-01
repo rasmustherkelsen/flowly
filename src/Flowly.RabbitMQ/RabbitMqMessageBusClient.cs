@@ -116,12 +116,7 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
     public async Task<IMessageBusProcessor<TMessage>> CreateStreamProcessor<TMessage>(string queueName, StartPosition startPosition, MessageBusProcessorOptions options)
     {
         var connection = await connectionPool.GetConsumerConnection();
-        var channelOptions = new CreateChannelOptions(
-            false,
-            false,
-            consumerDispatchConcurrency: (ushort)Math.Max(1, options.MaxConcurrentCalls));
-
-        var channel = await connection.CreateChannelAsync(channelOptions);
+        var channel = await connection.CreateChannelAsync(new CreateChannelOptions(false, false, consumerDispatchConcurrency: 1));
 
         return new RabbitMqMessageBusProcessor<TMessage>(
             channel,
@@ -132,7 +127,7 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
                 () => "next",
                 offset => offset,
                 timestamp => AmqpStreamOffset.Timestamp(timestamp))),
-            CreateRecoverySettings(connection, options.MaxConcurrentCalls));
+            CreateRecoverySettings(connection, 1));
     }
 
     public async Task<IPartitionedStreamConsumer<TMessage>> CreatePartitionedStreamConsumer<TMessage>(

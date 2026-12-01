@@ -12,7 +12,7 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
     RabbitMqChannelRecoverySettings? recoverySettings = null) : IMessageBusProcessor<TMessage>
 {
     private readonly RabbitMqConsumerChannelRecovery _recovery = new(channel, queueName, recoverySettings);
-    private readonly RabbitMqHandlerConcurrencyLimit _concurrencyLimit = new(options.MaxConcurrentCalls);
+    private readonly RabbitMqHandlerConcurrencyLimit _concurrencyLimit = new(streamResumeOffset is null ? options.MaxConcurrentCalls : 1);
     private readonly List<Func<ErrorDetails, Task>> _processErrorHandlers = [];
     private readonly Lock _processErrorLock = new();
     private readonly List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> _processMessageHandlers = [];

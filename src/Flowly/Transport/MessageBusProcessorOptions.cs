@@ -7,7 +7,9 @@ namespace Flowly.Transport;
 /// </summary>
 /// <param name="MaxConcurrentCalls">
 ///     The maximum number of messages to process concurrently. Maps to
-///     <see cref="HandlerQueueOptions.MaxConcurrentCalls" /> resolved from the handler's configuration.
+///     <see cref="HandlerQueueOptions.MaxConcurrentCalls" /> resolved from the handler's configuration. For a stream processor it
+///     carries <see cref="MessageStreamHandlerOptions.MaxMessagesBeforeProcessing" /> instead: the batch size, which a transport may
+///     use to size its prefetch, while stream deliveries are always handed over one at a time.
 /// </param>
 /// <param name="ReceiveMode">
 ///     Whether messages should be locked during processing (<see cref="MessageBusReceiveMode.PeekLock" />) or
