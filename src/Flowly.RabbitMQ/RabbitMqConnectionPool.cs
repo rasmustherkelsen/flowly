@@ -1,14 +1,15 @@
 using System.Net;
 using System.Reflection;
+using Flowly.MessageInfrastructure.Registration;
 using RabbitMQ.Client;
 using RabbitMQ.Stream.Client;
 
 namespace Flowly.RabbitMQ;
 
-internal sealed class RabbitMqConnectionPool(string uri, int streamPort = 5552) : IRabbitMqConnectionPool, IAsyncDisposable
+internal sealed class RabbitMqConnectionPool(string uri, int streamPort = 5552, StreamQueueManifest? streamQueueManifest = null) : IRabbitMqConnectionPool, IAsyncDisposable
 {
     private readonly RabbitMqLazyConnection _publisherConnection = new(uri, ResolveClientProvidedName("publisher"));
-    private readonly RabbitMqLazyConnection _consumerConnection = new(uri, ResolveClientProvidedName("consumer"));
+    private readonly RabbitMqLazyConnection _consumerConnection = new(uri, ResolveClientProvidedName("consumer"), queueName => streamQueueManifest?.IsStreamQueue(queueName) == true);
     private readonly SemaphoreSlim _streamSystemLock = new(1, 1);
     private StreamSystem? _streamSystem;
 

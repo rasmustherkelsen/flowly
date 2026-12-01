@@ -109,8 +109,8 @@ public static class RabbitMqRegistration
             DefaultProviderName,
             "Secondary RabbitMQ providers must have an explicit name. Pass name: \"...\" to UseRabbitMq().");
 
-        var connectionPool = new RabbitMqConnectionPool(uri, streamPort);
         var streamQueueManifest = StreamQueueManifest.GetOrCreate(services);
+        var connectionPool = new RabbitMqConnectionPool(uri, streamPort, streamQueueManifest);
         var messageBusClient = new RabbitMqMessageBusClient(connectionPool, maxMessageSizeBytes, streamQueueManifest);
         var topologyCreator = new RabbitMqMessagingTopologyCreator(connectionPool, streamQueueManifest);
 

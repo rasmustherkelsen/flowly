@@ -2,7 +2,7 @@ using RabbitMQ.Client;
 
 namespace Flowly.RabbitMQ;
 
-internal sealed class RabbitMqLazyConnection(string uri, string clientProvidedName) : IAsyncDisposable
+internal sealed class RabbitMqLazyConnection(string uri, string clientProvidedName, Func<string, bool>? isUnrecoveredConsumerQueue = null) : IAsyncDisposable
 {
     private readonly SemaphoreSlim _lock = new(1, 1);
     private IConnection? _connection;
@@ -25,6 +25,9 @@ internal sealed class RabbitMqLazyConnection(string uri, string clientProvidedNa
                 AutomaticRecoveryEnabled = true,
                 ClientProvidedName = clientProvidedName
             };
+
+            if (isUnrecoveredConsumerQueue is not null)
+                factory.TopologyRecoveryFilter = new TopologyRecoveryFilter { ConsumerFilter = consumer => !isUnrecoveredConsumerQueue(consumer.Queue) };
 
             _connection = await factory.CreateConnectionAsync(cancellationToken);
 

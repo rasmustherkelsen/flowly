@@ -117,6 +117,7 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
     {
         var connection = await connectionPool.GetConsumerConnection();
         var channel = await connection.CreateChannelAsync(new CreateChannelOptions(false, false, consumerDispatchConcurrency: 1));
+        var connectionRecovery = new RabbitMqConnectionRecoveryTracker(connection);
 
         return new RabbitMqMessageBusProcessor<TMessage>(
             channel,
@@ -127,7 +128,7 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
                 () => "next",
                 offset => offset,
                 timestamp => AmqpStreamOffset.Timestamp(timestamp))),
-            CreateRecoverySettings(connection, 1));
+            CreateRecoverySettings(connection, 1, connectionRecovery) with { ResumeAfterConnectionLoss = true });
     }
 
     public async Task<IPartitionedStreamConsumer<TMessage>> CreatePartitionedStreamConsumer<TMessage>(
@@ -209,12 +210,12 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
         return result.MessageCount;
     }
 
-    private RabbitMqChannelRecoverySettings CreateRecoverySettings(IConnection connection, int maxConcurrentCalls)
+    private RabbitMqChannelRecoverySettings CreateRecoverySettings(IConnection connection, int maxConcurrentCalls, RabbitMqConnectionRecoveryTracker? connectionRecovery = null)
         => new(
-            async cancellationToken => connection.IsOpen
+            async cancellationToken => connection.IsOpen && connectionRecovery?.IsRecovering != true
                 ? await connection.CreateChannelAsync(new CreateChannelOptions(false, false, consumerDispatchConcurrency: (ushort)Math.Max(1, maxConcurrentCalls)), cancellationToken)
                 : null,
-            () => connection.IsOpen,
+            () => connection.IsOpen && connectionRecovery?.IsRecovering != true,
             () => Logger,
             RabbitMqChannelRecoverySettings.DefaultRetryDelay);
 
