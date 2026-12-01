@@ -250,6 +250,75 @@ public class RabbitMqMessageBusReceiverTests
         }
     }
 
+    public class ConnectionLost
+    {
+        [Fact]
+        public async Task DropsTheDeliveriesBufferedBeforeTheConnectionRecovered()
+        {
+            var channel = new RecoverableChannel();
+            var receiver = CreateRecoveringReceiver(channel, new RecordingLogger(), isConnectionOpen: false);
+            await receiver.ReceiveMessages<TestMessage>(1, TimeSpan.FromMilliseconds(10));
+            await channel.Deliver(1, new TestMessage("buffered"));
+
+            await channel.LoseConnection();
+            channel.RecoverConnection();
+            await channel.Deliver(1, new TestMessage("redelivered"));
+
+            var result = await receiver.ReceiveMessages<TestMessage>(1, TimeSpan.FromSeconds(5));
+
+            Assert.Equal("redelivered", Assert.Single(result).Body.Value);
+        }
+
+        [Fact]
+        public async Task LogsTheDroppedDeliveriesAsAWarning()
+        {
+            var channel = new RecoverableChannel();
+            var logger = new RecordingLogger();
+            var receiver = CreateRecoveringReceiver(channel, logger, isConnectionOpen: false);
+            await receiver.ReceiveMessages<TestMessage>(2, TimeSpan.FromMilliseconds(10));
+            await channel.Deliver(1, new TestMessage("a"));
+            await channel.Deliver(2, new TestMessage("b"));
+            await channel.LoseConnection();
+            channel.RecoverConnection();
+
+            await receiver.ReceiveMessages<TestMessage>(2, TimeSpan.FromMilliseconds(10));
+
+            Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Warning && entry.Message.StartsWith("Dropped 2 buffered messages of queue test-queue"));
+        }
+
+        [Fact]
+        public async Task DropsADeliveryDispatchedAfterTheConnectionWasLost()
+        {
+            var channel = new RecoverableChannel();
+            var receiver = CreateRecoveringReceiver(channel, new RecordingLogger(), isConnectionOpen: false);
+            await receiver.ReceiveMessages<TestMessage>(1, TimeSpan.FromMilliseconds(10));
+            await channel.LoseConnection();
+            await channel.Deliver(1, new TestMessage("dispatched-late"));
+            channel.RecoverConnection();
+            await channel.Deliver(1, new TestMessage("redelivered"));
+
+            var result = await receiver.ReceiveMessages<TestMessage>(1, TimeSpan.FromSeconds(5));
+
+            Assert.Equal("redelivered", Assert.Single(result).Body.Value);
+        }
+
+        [Fact]
+        public async Task KeepsConsumingOnTheSameChannel()
+        {
+            var channel = new RecoverableChannel();
+            var receiver = CreateRecoveringReceiver(channel, new RecordingLogger(), isConnectionOpen: false);
+            await receiver.ReceiveMessages<TestMessage>(1, TimeSpan.FromMilliseconds(10));
+            await channel.LoseConnection();
+            channel.RecoverConnection();
+            await channel.Deliver(3, new TestMessage("next"));
+
+            var result = await receiver.ReceiveMessages<TestMessage>(1, TimeSpan.FromSeconds(5));
+            await receiver.CompleteMessages(result);
+
+            Assert.Equal([3UL], channel.AcknowledgedDeliveryTags);
+        }
+    }
+
     public class CompleteMessages
     {
         [Fact]
@@ -290,6 +359,12 @@ public class RabbitMqMessageBusReceiverTests
     private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(10);
 
     private static RabbitMqMessageBusReceiver CreateRecoveringReceiver(RecoverableChannel original, RecordingLogger logger, params RecoverableChannel[] replacements)
+        => CreateRecoveringReceiver(original, logger, isConnectionOpen: true, replacements);
+
+    private static RabbitMqMessageBusReceiver CreateRecoveringReceiver(RecoverableChannel original, RecordingLogger logger, bool isConnectionOpen)
+        => CreateRecoveringReceiver(original, logger, isConnectionOpen, []);
+
+    private static RabbitMqMessageBusReceiver CreateRecoveringReceiver(RecoverableChannel original, RecordingLogger logger, bool isConnectionOpen, RecoverableChannel[] replacements)
     {
         var queue = new Queue<RecoverableChannel>(replacements);
 
@@ -298,10 +373,12 @@ public class RabbitMqMessageBusReceiverTests
             "test-queue",
             new RabbitMqChannelRecoverySettings(
                 _ => Task.FromResult<IChannel?>(queue.Dequeue()),
-                () => true,
+                () => isConnectionOpen,
                 () => logger,
                 TimeSpan.FromMilliseconds(10)));
     }
+
+    private static ShutdownEventArgs ConnectionLoss() => new(ShutdownInitiator.Library, 541, "Unexpected Exception");
 
     private static ShutdownEventArgs BrokerClose() => new(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED - delivery acknowledgement on channel 1 timed out");
 
@@ -312,8 +389,25 @@ public class RabbitMqMessageBusReceiverTests
         private readonly TaskCompletionSource _consumed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly List<ulong> _acknowledgedDeliveryTags = [];
         private IAsyncBasicConsumer? _consumer;
+        private CancellationTokenSource _dispatcherShutdown = new();
+        private bool _connectionRecovered;
 
         public Task Consumed => _consumed.Task;
+
+        public override bool IsClosed => !_connectionRecovered && base.IsClosed;
+
+        public Task LoseConnection()
+        {
+            _dispatcherShutdown.Cancel();
+
+            return RaiseChannelShutdown(ConnectionLoss());
+        }
+
+        public void RecoverConnection()
+        {
+            _dispatcherShutdown = new CancellationTokenSource();
+            _connectionRecovered = true;
+        }
 
         public string? ConsumedQueue { get; private set; }
         public ushort? PrefetchCount { get; private set; }
@@ -358,7 +452,7 @@ public class RabbitMqMessageBusReceiverTests
                 routingKey: "test-queue",
                 properties: new BasicProperties(),
                 body: JsonSerializer.SerializeToUtf8Bytes(message),
-                cancellationToken: CancellationToken.None);
+                cancellationToken: _dispatcherShutdown.Token);
     }
 
     private class FakeChannel : IChannel

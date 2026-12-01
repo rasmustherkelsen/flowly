@@ -29,13 +29,13 @@ internal class RabbitMqMessageBusReceiver(IChannel channel, string queueName, Ra
         {
             try
             {
-                dropped += AddUnlessChannelClosed(messages, await _messageBuffer.Reader.ReadAsync(timeoutCts.Token));
+                dropped += AddUnlessStale(messages, await _messageBuffer.Reader.ReadAsync(timeoutCts.Token));
             }
             catch (OperationCanceledException)
             {
                 while (messages.Count < maxMessagesBeforeProcessing && _messageBuffer.Reader.TryRead(out var buffered))
                 {
-                    dropped += AddUnlessChannelClosed(messages, buffered);
+                    dropped += AddUnlessStale(messages, buffered);
                 }
 
                 break;
@@ -67,7 +67,7 @@ internal class RabbitMqMessageBusReceiver(IChannel channel, string queueName, Ra
         if (notAcknowledged > 0)
         {
             recoverySettings?.Logger().LogWarning(
-                "{Count} messages of queue {QueueName} were not acknowledged because the broker closed the channel they were received on; the broker delivers them again",
+                "{Count} messages of queue {QueueName} were not acknowledged because the channel they were received on was closed; the broker delivers them again",
                 notAcknowledged,
                 queueName);
         }
@@ -75,21 +75,23 @@ internal class RabbitMqMessageBusReceiver(IChannel channel, string queueName, Ra
 
     public ValueTask DisposeAsync() => _recovery.DisposeAsync();
 
-    private static int AddUnlessChannelClosed<TMessage>(List<IReceivedMessage<TMessage>> messages, BufferedDelivery delivery)
+    private static int AddUnlessStale<TMessage>(List<IReceivedMessage<TMessage>> messages, BufferedDelivery delivery)
     {
-        if (delivery.Channel.IsClosed) return 1;
+        if (IsStale(delivery)) return 1;
 
         messages.Add(new RabbitMqBatchReceivedMessage<TMessage>(delivery.Channel, delivery.DeliveryTag, delivery.Body, delivery.Properties));
 
         return 0;
     }
 
+    private static bool IsStale(BufferedDelivery delivery) => delivery.Channel.IsClosed || delivery.ChannelShutdown.IsCancellationRequested;
+
     private void LogDropped(int dropped)
     {
         if (dropped == 0) return;
 
         recoverySettings?.Logger().LogWarning(
-            "Dropped {Count} buffered messages of queue {QueueName} because the broker closed the channel they were received on; the broker delivers them again",
+            "Dropped {Count} buffered messages of queue {QueueName} because the channel they were received on was closed or lost its connection; the broker delivers them again",
             dropped,
             queueName);
     }
@@ -127,12 +129,18 @@ internal class RabbitMqMessageBusReceiver(IChannel channel, string queueName, Ra
 
         consumer.ReceivedAsync += (_, args) =>
         {
-            _messageBuffer.Writer.TryWrite(new BufferedDelivery(consumingChannel, args.DeliveryTag, args.Body.ToArray(), args.BasicProperties));
+            _messageBuffer.Writer.TryWrite(new BufferedDelivery(
+                consumingChannel,
+                args.CancellationToken,
+                args.DeliveryTag,
+                args.Body.ToArray(),
+                args.BasicProperties));
+
             return Task.CompletedTask;
         };
 
         return await consumingChannel.BasicConsumeAsync(queueName, false, consumer, cancellationToken);
     }
 
-    private sealed record BufferedDelivery(IChannel Channel, ulong DeliveryTag, ReadOnlyMemory<byte> Body, IReadOnlyBasicProperties Properties);
+    private sealed record BufferedDelivery(IChannel Channel, CancellationToken ChannelShutdown, ulong DeliveryTag, ReadOnlyMemory<byte> Body, IReadOnlyBasicProperties Properties);
 }
