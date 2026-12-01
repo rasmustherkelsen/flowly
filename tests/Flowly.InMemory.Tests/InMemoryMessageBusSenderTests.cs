@@ -76,6 +76,28 @@ public class InMemoryMessageBusSenderTests
         }
 
         [Fact]
+        public async Task SetsSubmittedByInApplicationProperties()
+        {
+            var (broker, sender) = CreateQueueSender();
+
+            await sender.SendMessage(new TestMessage("x"), MessageProperties.Empty with { SubmittedBy = "user-1" });
+
+            broker.GetQueue("test-queue").Reader.TryRead(out var envelope);
+            Assert.Equal("user-1", envelope!.ApplicationProperties[FlowlyMessageProperties.SubmittedBy]);
+        }
+
+        [Fact]
+        public async Task WithoutSubmittedBy_LeavesItOutOfApplicationProperties()
+        {
+            var (broker, sender) = CreateQueueSender();
+
+            await sender.SendMessage(new TestMessage("x"), MessageProperties.Empty);
+
+            broker.GetQueue("test-queue").Reader.TryRead(out var envelope);
+            Assert.False(envelope!.ApplicationProperties.ContainsKey(FlowlyMessageProperties.SubmittedBy));
+        }
+
+        [Fact]
         public async Task WithSessionId_WritesToSessionChannel()
         {
             var options = new InMemoryOptions();

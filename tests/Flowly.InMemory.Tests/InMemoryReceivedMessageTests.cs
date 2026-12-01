@@ -68,6 +68,24 @@ public class InMemoryReceivedMessageTests
         }
 
         [Fact]
+        public void WithSubmittedByProperty_ExtractsSubmittedByAndLeavesItOutOfCustomProperties()
+        {
+            var envelope = BuildEnvelope(applicationProperties: new Dictionary<string, object> { [FlowlyMessageProperties.SubmittedBy] = "user-1" });
+            var receivedMessage = new InMemoryReceivedMessage<TestPayload>(envelope, Channel.CreateUnbounded<InMemoryEnvelope>());
+
+            Assert.Equal("user-1", receivedMessage.Properties.SubmittedBy);
+            Assert.Empty(receivedMessage.Properties.CustomProperties);
+        }
+
+        [Fact]
+        public void WithoutSubmittedByProperty_SubmittedByIsNull()
+        {
+            var receivedMessage = new InMemoryReceivedMessage<TestPayload>(BuildEnvelope(), Channel.CreateUnbounded<InMemoryEnvelope>());
+
+            Assert.Null(receivedMessage.Properties.SubmittedBy);
+        }
+
+        [Fact]
         public void WithoutApplicationProperties_CustomPropertiesAreEmpty()
         {
             var receivedMessage = new InMemoryReceivedMessage<TestPayload>(BuildEnvelope(), Channel.CreateUnbounded<InMemoryEnvelope>());

@@ -34,6 +34,7 @@ internal class InMemoryReceivedMessage<TMessage>(InMemoryEnvelope envelope, Chan
         e.ApplicationProperties.TryGetValue(InMemoryConstants.CorrelationIdKey, out var cid);
         e.ApplicationProperties.TryGetValue(InMemoryConstants.ReplyToKey, out var replyTo);
         e.ApplicationProperties.TryGetValue(FlowlyMessageProperties.StartBefore, out var startBefore);
+        e.ApplicationProperties.TryGetValue(FlowlyMessageProperties.SubmittedBy, out var submittedBy);
 
         return new MessageProperties(
             e.MessageId,
@@ -46,7 +47,8 @@ internal class InMemoryReceivedMessage<TMessage>(InMemoryEnvelope envelope, Chan
             StreamOffset: streamOffset)
         {
             CustomProperties = CustomMessageProperties.Read(e.ApplicationProperties!),
-            StartBefore = StartBeforeProperty.Read(startBefore)
+            StartBefore = StartBeforeProperty.Read(startBefore),
+            SubmittedBy = submittedBy as string
         };
     }
 

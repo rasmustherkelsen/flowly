@@ -74,6 +74,28 @@ public class RabbitMqMessageBusSenderTests
         }
 
         [Fact]
+        public async Task WithSubmittedBy_PublishesItAsHeader()
+        {
+            var recordingChannel = new RecordingChannel();
+            var sender = new RabbitMqMessageBusSender("test-queue", recordingChannel, null);
+
+            await sender.SendMessage(new TestMessage("hello"), new MessageProperties("m", "c") { SubmittedBy = "user-1" });
+
+            Assert.Equal("user-1", recordingChannel.LastBasicProperties!.Headers![FlowlyMessageProperties.SubmittedBy]);
+        }
+
+        [Fact]
+        public async Task WithoutSubmittedBy_DoesNotPublishTheHeader()
+        {
+            var recordingChannel = new RecordingChannel();
+            var sender = new RabbitMqMessageBusSender("test-queue", recordingChannel, null);
+
+            await sender.SendMessage(new TestMessage("hello"), MessageProperties.Empty);
+
+            Assert.False(recordingChannel.LastBasicProperties!.Headers!.ContainsKey(FlowlyMessageProperties.SubmittedBy));
+        }
+
+        [Fact]
         public async Task WhenMessageIdIsMissing_GeneratesOne()
         {
             var recordingChannel = new RecordingChannel();

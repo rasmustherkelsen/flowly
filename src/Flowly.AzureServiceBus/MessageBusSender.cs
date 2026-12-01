@@ -56,6 +56,9 @@ internal class MessageBusSender(ServiceBusSender serviceBusSender, long? maxMess
         if (messageProperties.StartBefore is { } startBefore)
             serviceBusMessage.ApplicationProperties[FlowlyMessageProperties.StartBefore] = startBefore.ToUnixTimeMilliseconds();
 
+        if (messageProperties.SubmittedBy is { } submittedBy)
+            serviceBusMessage.ApplicationProperties[FlowlyMessageProperties.SubmittedBy] = submittedBy;
+
         if (messageProperties.ScheduledEnqueueTime.HasValue)
             serviceBusMessage.ScheduledEnqueueTime = messageProperties.ScheduledEnqueueTime.Value;
 

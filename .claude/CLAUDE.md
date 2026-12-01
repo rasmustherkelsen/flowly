@@ -116,7 +116,7 @@ Owned by the **message contract**, not the handler. Auto-generated using the act
 
 - `IMessageSender.Send(msg)` — fire and forget (requires `.AddMessageSubmitter<T>()`)
 - `IMessageCaller.Call<T, TReturn>(msg, ct)` — blocking RPC call (requires `.AddCallSubmitter<T>()` and `FlowlyOptions.InstanceName`)
-- `IJobMessageSender.QueueJob(msg)` — returns `JobId` (requires `.AddJobSubmitter<T>()`)
+- `IJobMessageSender.QueueJob(msg)` — returns `JobId` (requires `.AddJobSubmitter<T>()`); the overload `QueueJob(msg, JobSubmitOptions, ct)` also records `SubmittedBy` and `CorrelationId` (stored on the job, read by the handler from `IJobMessageContext<T>`); `builder.AddJobSubmitterIdentity(...)` or an `IJobSubmitterIdentityProvider` supplies `SubmittedBy` from the current user. Details: `docs/ai/CONTEXT.md` ("Job submitter and correlation id")
 - `IEventSender.RaiseEvent<TEvent>(event)` — fan-out event publish (requires `.AddEventSubmitter<TEvent>()`)
 - `IMessageRecorder.Record<T>(msg, ct, partitionKey)` — appends to a replayable stream (requires `.AddMessageRecorder<T>()` and a stream-capable transport). Optional trailing `partitionKey` selects a partition on a `[StreamPartitions]` stream (same key, same partition; omit for round-robin)
 

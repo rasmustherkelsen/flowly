@@ -60,6 +60,80 @@ public class JobStateRepositoryTests
         }
 
         [Fact]
+        public async Task StoresSubmitterAndCorrelationId()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            var jobId = new JobId();
+
+            await repository.CreateJobState(new Flowly.Jobs.Messages.FlowlysysCreateJobStateMessage(
+                jobId,
+                UniqueTypeName(),
+                "desc",
+                DateTime.UtcNow,
+                SubmittedBy: "user-1",
+                CorrelationId: "batch-1"));
+
+            var job = await GetJob(factory, jobId);
+            Assert.Equal("user-1", job.SubmittedBy);
+            Assert.Equal("batch-1", job.CorrelationId);
+        }
+
+        [Fact]
+        public async Task WithoutSubmitterAndCorrelationId_StoresNull()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            var jobId = new JobId();
+
+            await repository.CreateJobState(new Flowly.Jobs.Messages.FlowlysysCreateJobStateMessage(jobId, UniqueTypeName(), "desc", DateTime.UtcNow));
+
+            var job = await GetJob(factory, jobId);
+            Assert.Null(job.SubmittedBy);
+            Assert.Null(job.CorrelationId);
+        }
+
+        [Fact]
+        public async Task WithTooLongOrBlankSubmitterAndCorrelationId_StoresTheJobWithoutThem()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            var jobId = new JobId();
+
+            await repository.CreateJobState(new Flowly.Jobs.Messages.FlowlysysCreateJobStateMessage(
+                jobId,
+                UniqueTypeName(),
+                "desc",
+                DateTime.UtcNow,
+                SubmittedBy: new string('u', JobSubmitOptions.SubmittedByMaxLength + 1),
+                CorrelationId: " "));
+
+            var job = await GetJob(factory, jobId);
+            Assert.Null(job.SubmittedBy);
+            Assert.Null(job.CorrelationId);
+        }
+
+        [Fact]
+        public async Task WithControlCharacterInSubmitterAndNonAsciiCorrelationId_StoresTheJobWithoutThem()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new JobStateRepository(factory);
+            var jobId = new JobId();
+
+            await repository.CreateJobState(new Flowly.Jobs.Messages.FlowlysysCreateJobStateMessage(
+                jobId,
+                UniqueTypeName(),
+                "desc",
+                DateTime.UtcNow,
+                SubmittedBy: "user\01",
+                CorrelationId: "batch-é"));
+
+            var job = await GetJob(factory, jobId);
+            Assert.Null(job.SubmittedBy);
+            Assert.Null(job.CorrelationId);
+        }
+
+        [Fact]
         public async Task SetsInitialStateToCreated()
         {
             using var factory = new SqliteDbContextFactory();

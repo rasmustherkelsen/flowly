@@ -93,6 +93,28 @@ public class MessageBusSenderTests
         }
 
         [Fact]
+        public async Task WithSubmittedBy_SetsItAsStringApplicationProperty()
+        {
+            var serviceBusSender = new FakeServiceBusSender();
+            var sender = new MessageBusSender(serviceBusSender, null);
+
+            await sender.SendMessage(new TestMessage("hello"), new MessageProperties("m", "c") { SubmittedBy = "user-1" });
+
+            Assert.Equal("user-1", serviceBusSender.LastSentMessage!.ApplicationProperties[FlowlyMessageProperties.SubmittedBy]);
+        }
+
+        [Fact]
+        public async Task WithoutSubmittedBy_DoesNotSetTheApplicationProperty()
+        {
+            var serviceBusSender = new FakeServiceBusSender();
+            var sender = new MessageBusSender(serviceBusSender, null);
+
+            await sender.SendMessage(new TestMessage("hello"), MessageProperties.Empty);
+
+            Assert.False(serviceBusSender.LastSentMessage!.ApplicationProperties.ContainsKey(FlowlyMessageProperties.SubmittedBy));
+        }
+
+        [Fact]
         public async Task WhenMessageIdIsProvided_SendsItUnchanged()
         {
             var serviceBusSender = new FakeServiceBusSender();

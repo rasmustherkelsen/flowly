@@ -18,6 +18,7 @@ internal static class ServiceBusReceivedMessagePropertiesMapper
     {
         CustomProperties = CustomMessageProperties.Read(message.ApplicationProperties!),
         StartBefore = GetStartBefore(message.ApplicationProperties),
+        SubmittedBy = GetStringProperty(message.ApplicationProperties, FlowlyMessageProperties.SubmittedBy),
         Redelivered = message.DeliveryCount > 1
     };
 

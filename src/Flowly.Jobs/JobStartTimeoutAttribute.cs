@@ -7,7 +7,7 @@ namespace Flowly.Jobs;
 ///     <see cref="IJobMessage" />). Contracts without the attribute get <see cref="DefaultStartTimeout" /> (1 day, the same
 ///     as the default queue time to live). The deadline cannot be turned off, only made longer.
 ///     <para>
-///         <see cref="IJobMessageSender.QueueJob{TMessage}" /> stores the deadline (the time of queueing plus
+///         <see cref="IJobMessageSender.QueueJob{TMessage}(TMessage, CancellationToken, IReadOnlyDictionary{string, string})" /> stores the deadline (the time of queueing plus
 ///         <see cref="StartTimeout" />) with the job and on the job message. A job receiver that gets the message on its first
 ///         delivery after the deadline does not run the handler or the handler steps, reports the job
 ///         <see cref="JobState.Failed" /> and completes the message. The job tracker also fails a job that is still

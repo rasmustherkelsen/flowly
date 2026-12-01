@@ -56,4 +56,10 @@ public static class FlowlyMessageProperties
     ///     a job message must start, as Unix time in milliseconds (UTC).
     /// </summary>
     public const string StartBefore = "flowly-start-before";
+
+    /// <summary>
+    ///     The name of the message property that carries <see cref="MessageProperties.SubmittedBy" />, who submitted the job a
+    ///     job message belongs to, as a string.
+    /// </summary>
+    public const string SubmittedBy = "flowly-submitted-by";
 }

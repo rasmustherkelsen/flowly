@@ -733,6 +733,8 @@ The single process handles regular messages, runs job handlers, and writes job s
 
 **Start deadline** — a job that has not started 1 day after it was queued is marked `Failed` and its message is not run; set a longer limit with `[JobStartTimeout("7.00:00:00")]` on the job message contract. See [Job lifecycle](../README.md#job-lifecycle).
 
+**Submitter and correlation id** — `QueueJob(message, new JobSubmitOptions { SubmittedBy = userId, CorrelationId = batchId }, ct)` stores who queued a job and which batch it belongs to, and the handler reads both from its context. `builder.AddJobSubmitterIdentity(services => services.GetRequiredService<IHttpContextAccessor>().HttpContext?.User)` fills in the submitter from the signed-in user of a web request (the background `JobSubmitterService` in this quickstart has no user, so it would pass `SubmittedBy` itself). Use a submitter that is unique and never reused (not an e-mail address or display name) and one correlation id per batch; the submitter is not authenticated and may be personal data. See [Submitter and correlation id](../README.md#submitter-and-correlation-id).
+
 **Database outages** — a database that becomes unavailable while `JobTracker` runs does not stop it: the recurring job scheduler and the maintenance of old and hung jobs log the failure and continue when the database is back. State transitions that arrive in the meantime are dead-lettered. See [Database and broker outages](../README.md#database-and-broker-outages).
 
 ---

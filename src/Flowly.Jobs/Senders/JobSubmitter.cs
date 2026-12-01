@@ -18,32 +18,61 @@ internal class JobSubmitter<TMessage>(
     IMessageSender messageSender,
     ISubmitterInstrumentation submitterInstrumentation,
     ISendStepRunner sendStepRunner,
-    ILogger? logger = null) : IJobSubmitter<TMessage> where TMessage : IJobMessage
+    ILogger? logger = null,
+    IJobSubmitterIdentityProvider? identityProvider = null) : IJobSubmitter<TMessage> where TMessage : IJobMessage
 {
     private static readonly TimeSpan StartTimeout = JobStartTimeoutAttribute.Resolve(typeof(TMessage));
 
     private static readonly TimeSpan FailureReportTimeout = TimeSpan.FromSeconds(10);
 
-    public async Task<JobId> SubmitJob(TMessage message, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? customProperties = null)
+    public Task<JobId> SubmitJob(TMessage message, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? customProperties = null)
     {
         CustomMessageProperties.Validate(customProperties, nameof(customProperties));
 
+        return Submit(message, new JobSubmission(customProperties, null, ResolveSubmittedBy(null)), cancellationToken);
+    }
+
+    public Task<JobId> SubmitJob(TMessage message, JobSubmitOptions jobSubmitOptions, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(jobSubmitOptions);
+        CustomMessageProperties.Validate(jobSubmitOptions.CustomProperties, nameof(jobSubmitOptions));
+        JobSubmitValues.ValidateCorrelationId(jobSubmitOptions.CorrelationId, nameof(jobSubmitOptions));
+        JobSubmitValues.ValidateSubmittedBy(jobSubmitOptions.SubmittedBy, nameof(jobSubmitOptions));
+
+        return Submit(
+            message,
+            new JobSubmission(jobSubmitOptions.CustomProperties, jobSubmitOptions.CorrelationId, ResolveSubmittedBy(jobSubmitOptions.SubmittedBy)),
+            cancellationToken);
+    }
+
+    private string? ResolveSubmittedBy(string? submittedBy)
+        => submittedBy ?? (identityProvider is null ? null : JobSubmitValues.FromIdentityProvider(identityProvider));
+
+    private async Task<JobId> Submit(TMessage message, JobSubmission jobSubmission, CancellationToken cancellationToken)
+    {
         JobId? jobId = null;
 
-        await sendStepRunner.Run(message, cancellationToken, async () => jobId = await SubmitJobCore(message, cancellationToken, customProperties));
+        await sendStepRunner.Run(message, cancellationToken, async () => jobId = await SubmitJobCore(message, jobSubmission, cancellationToken));
 
         return jobId ?? throw new InvalidOperationException(
             $"A send step prevented the job '{typeof(TMessage).Name}' from being queued, so there is no job id to return. " +
             "Throw from the send step to reject the job instead of returning without calling next.");
     }
 
-    private async Task<JobId> SubmitJobCore(TMessage message, CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? customProperties)
+    private async Task<JobId> SubmitJobCore(TMessage message, JobSubmission jobSubmission, CancellationToken cancellationToken)
     {
         var jobId = new JobId(Guid.NewGuid());
         var messageId = jobId.InnerId.ToString();
         var now = DateTime.UtcNow;
         var startBefore = new DateTimeOffset(now) + StartTimeout;
-        var createJobState = new FlowlysysCreateJobStateMessage(jobId, message.JobTypeName, message.Description, now, startBefore);
+        var createJobState = new FlowlysysCreateJobStateMessage(
+            jobId,
+            message.JobTypeName,
+            message.Description,
+            now,
+            startBefore,
+            jobSubmission.SubmittedBy,
+            jobSubmission.CorrelationId);
         var client = clientRegistry.GetClient(providerName);
         using var activity = submitterInstrumentation.StartSending(queueName, client.MessagingSystem, messageId);
 
@@ -54,10 +83,11 @@ internal class JobSubmitter<TMessage>(
             await messageSender.Send(createJobState, cancellationToken);
 
             var sw = Stopwatch.StartNew();
-            var messageProperties = new MessageProperties(messageId, string.Empty)
+            var messageProperties = new MessageProperties(messageId, jobSubmission.CorrelationId ?? string.Empty)
             {
-                CustomProperties = customProperties ?? CustomMessageProperties.Empty,
-                StartBefore = startBefore
+                CustomProperties = jobSubmission.CustomProperties ?? CustomMessageProperties.Empty,
+                StartBefore = startBefore,
+                SubmittedBy = jobSubmission.SubmittedBy
             };
             await SendJobMessage(
                 client,
@@ -114,4 +144,6 @@ internal class JobSubmitter<TMessage>(
                 jobId.InnerId);
         }
     }
+
+    private readonly record struct JobSubmission(IReadOnlyDictionary<string, string>? CustomProperties, string? CorrelationId, string? SubmittedBy);
 }

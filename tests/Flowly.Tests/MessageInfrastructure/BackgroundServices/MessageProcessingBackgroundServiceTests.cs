@@ -453,6 +453,21 @@ public class MessageProcessingBackgroundServiceTests
         }
 
         [Fact]
+        public async Task WhenRetrying_RepublishesMessageWithItsSubmitterAndCorrelationId()
+        {
+            var (messageProcessingBackgroundService, client) = BuildWithSteps([], [typeof(ThrowingStep)], maxRetries: 3);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            var properties = new MessageProperties("msg-1", "batch-1") { SubmittedBy = "user-1" };
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello"), properties));
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            var republishedProperties = Assert.Single(client.RepublishedProperties);
+            Assert.Equal("user-1", republishedProperties.SubmittedBy);
+            Assert.Equal("batch-1", republishedProperties.CorrelationId);
+        }
+
+        [Fact]
         public async Task WithUnregisteredException_StillRetries()
         {
             var instrumentation = new RecordingHandlerInstrumentation();

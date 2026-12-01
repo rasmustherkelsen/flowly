@@ -148,6 +148,7 @@ Rules:
   - `messageContext.Message` — the job message payload
   - `messageContext.JobId` — the `JobId` (`Flowly.Jobs.Model`) that `QueueJob` returned to the sender, unchanged across retries
   - `messageContext.Properties` — the transport-level `MessageProperties`, e.g. `messageContext.Properties.RetryCount` and the (unauthenticated) `messageContext.Properties.CustomProperties` passed to `QueueJob`
+  - `messageContext.SubmittedBy` / `messageContext.CorrelationId` — who submitted the job and which batch it belongs to (`null` when not set, always for recurring jobs); pass them on in a `JobSubmitOptions` when the handler queues further jobs, nothing carries them along implicitly
   - `messageContext.SaveState(object state)` — persist arbitrary JSON state visible in the Dashboard
   - `messageContext.CancellationToken`
 - Apply `[RetryPolicy(maxRetries: 3, delaySeconds: 60)]` on the class to retry on failure. The delay may be long: a job waiting for its retry is not considered hung.
@@ -199,6 +200,21 @@ var jobId = await jobMessageSender.QueueJob(new $0
 ```
 
 `QueueJob` returns a `JobId` that can be used with `IJobTrackingService.GetJobs()` to track the job's progress and completion state.
+
+To record who submitted the job and which batch it belongs to, pass `JobSubmitOptions` (both values are stored with the job and delivered to the handler):
+
+```csharp
+var jobId = await jobMessageSender.QueueJob(
+    new $0 { /* set properties */ },
+    new JobSubmitOptions { SubmittedBy = userId, CorrelationId = batchId },
+    cancellationToken);
+```
+
+- `SubmittedBy` (at most 256 characters) must be unique and never reused for another user: not an e-mail address, UPN or `preferred_username` when jobs are filtered by it, never a display name. With Microsoft Entra ID use the `oid` claim when several applications share one job tracker (`sub` differs per app registration). Database case sensitivity differs.
+- `CorrelationId` (at most 128 printable ASCII characters): one new value per batch.
+- `null` means not set; an empty, whitespace or too long value (or control characters in `SubmittedBy`) throws `ArgumentException` before anything is sent. Do not call `QueueJob(message, default)`: it is ambiguous between the two overloads (CS0121).
+- To take the submitter from the signed-in user automatically, add `builder.Services.AddHttpContextAccessor()` and, in the `FlowlyConfiguration`, `builder.AddJobSubmitterIdentity(services => services.GetRequiredService<IHttpContextAccessor>().HttpContext?.User)` (default claim: name identifier, or `sub`; pass a second argument such as `user => user.FindFirst("oid")?.Value` for another claim). An explicit `SubmittedBy` wins. There is no user in SignalR hubs, interactive Blazor, work continuing after a request, hosted services and job handlers: pass `SubmittedBy` explicitly there. `Task.WhenAll` over many `QueueJob` calls is safe; `Parallel.ForEachAsync` is not.
+- The submitter is not authenticated (anyone who can publish to the queue can set it), may be personal data and is kept until job retention removes the job.
 
 ## Final step — Regenerate sbconfig.json (ASB emulator / Docker Compose only)
 

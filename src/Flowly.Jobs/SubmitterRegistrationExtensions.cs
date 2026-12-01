@@ -31,7 +31,7 @@ public static class SubmitterRegistrationExtensions
 
         /// <summary>
         ///     Registers a job submitter for <typeparamref name="TMessage" /> so that jobs of that type can be enqueued
-        ///     using <see cref="IJobMessageSender.QueueJob{TMessage}" />. The target queue name is resolved from the
+        ///     using <see cref="IJobMessageSender.QueueJob{TMessage}(TMessage, CancellationToken, IReadOnlyDictionary{string, string})" />. The target queue name is resolved from the
         ///     message contract via <see cref="QueueNameAttribute" /> or the auto-generated kebab-case convention. Also
         ///     registers the internal job state submitters required for lifecycle tracking. Calling this method more than
         ///     once for the same type is safe — subsequent calls are ignored.
@@ -70,7 +70,8 @@ public static class SubmitterRegistrationExtensions
                     serviceProvider.GetRequiredService<IMessageSender>(),
                     serviceProvider.GetRequiredService<ISubmitterInstrumentation>(),
                     serviceProvider.GetRequiredService<ISendStepRunner>(),
-                    serviceProvider.GetService<ILogger<JobSubmitter<TMessage>>>()))
+                    serviceProvider.GetService<ILogger<JobSubmitter<TMessage>>>(),
+                    serviceProvider.GetService<IJobSubmitterIdentityProvider>()))
                 .AddSingleton<IJobMessageSender, JobMessageSender>();
 
             FlowlySubmitterManifest.GetOrCreate(flowlyBuilder.Services)

@@ -73,6 +73,26 @@ public class ServiceBusReceivedMessagePropertiesMapperTests
         }
 
         [Fact]
+        public void PopulatesSubmittedByFromApplicationPropertyAndLeavesItOutOfCustomProperties()
+        {
+            var serviceBusReceivedMessage = ServiceBusModelFactory.ServiceBusReceivedMessage(
+                properties: new Dictionary<string, object> { [FlowlyMessageProperties.SubmittedBy] = "user-1" });
+
+            var messageProperties = ServiceBusReceivedMessagePropertiesMapper.Map(serviceBusReceivedMessage);
+
+            Assert.Equal("user-1", messageProperties.SubmittedBy);
+            Assert.Empty(messageProperties.CustomProperties);
+        }
+
+        [Fact]
+        public void WithoutSubmittedByProperty_SubmittedByIsNull()
+        {
+            var messageProperties = ServiceBusReceivedMessagePropertiesMapper.Map(ServiceBusModelFactory.ServiceBusReceivedMessage());
+
+            Assert.Null(messageProperties.SubmittedBy);
+        }
+
+        [Fact]
         public void PopulatesTraceparentAndTracestateFromApplicationProperties()
         {
             var applicationProperties = new Dictionary<string, object>

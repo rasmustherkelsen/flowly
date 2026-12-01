@@ -49,6 +49,22 @@ public class JobMessageSenderTests
 
             Assert.Same(customProperties, capturingSubmitter.ReceivedCustomProperties);
         }
+
+        [Fact]
+        public async Task WithJobSubmitOptions_PassesOptionsAndCancellationTokenThroughToSubmitter()
+        {
+            var serviceProvider = new FakeServiceProvider();
+            var capturingSubmitter = new FakeJobSubmitter<SomeJobMessage>(new JobId());
+            serviceProvider.Register<IJobSubmitter<SomeJobMessage>>(capturingSubmitter);
+            var jobMessageSender = new JobMessageSender(serviceProvider, new FakeMessageSender());
+            var jobSubmitOptions = new JobSubmitOptions { CorrelationId = "batch-1", SubmittedBy = "user-1" };
+            using var cancellationTokenSource = new CancellationTokenSource();
+
+            await jobMessageSender.QueueJob(new SomeJobMessage(), jobSubmitOptions, cancellationTokenSource.Token);
+
+            Assert.Same(jobSubmitOptions, capturingSubmitter.ReceivedJobSubmitOptions);
+            Assert.Equal(cancellationTokenSource.Token, capturingSubmitter.ReceivedToken);
+        }
     }
 
     public class StartRecurringJob
@@ -81,11 +97,19 @@ public class JobMessageSenderTests
     {
         public CancellationToken ReceivedToken { get; private set; }
         public IReadOnlyDictionary<string, string>? ReceivedCustomProperties { get; private set; }
+        public JobSubmitOptions? ReceivedJobSubmitOptions { get; private set; }
 
         public Task<JobId> SubmitJob(TMessage message, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? customProperties = null)
         {
             ReceivedToken = cancellationToken;
             ReceivedCustomProperties = customProperties;
+            return Task.FromResult(returnedJobId);
+        }
+
+        public Task<JobId> SubmitJob(TMessage message, JobSubmitOptions jobSubmitOptions, CancellationToken cancellationToken = default)
+        {
+            ReceivedToken = cancellationToken;
+            ReceivedJobSubmitOptions = jobSubmitOptions;
             return Task.FromResult(returnedJobId);
         }
     }

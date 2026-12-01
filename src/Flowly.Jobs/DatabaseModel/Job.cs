@@ -47,9 +47,9 @@ internal class Job
 
     public DateTimeOffset? Triggered { get; set; }
 
-    [MaxLength(256)]
+    [MaxLength(JobSubmitOptions.SubmittedByMaxLength)]
     public string? SubmittedBy { get; set; }
 
-    [MaxLength(128)]
+    [MaxLength(JobSubmitOptions.CorrelationIdMaxLength)]
     public string? CorrelationId { get; set; }
 }

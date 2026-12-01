@@ -2,7 +2,7 @@
 
 /// <summary>
 ///     A strongly-typed identifier for a job instance, returned by
-///     <see cref="IJobMessageSender.QueueJob{TMessage}" />. Wraps a <see cref="Guid" /> to prevent accidental
+///     <see cref="IJobMessageSender.QueueJob{TMessage}(TMessage, CancellationToken, IReadOnlyDictionary{string, string})" />. Wraps a <see cref="Guid" /> to prevent accidental
 ///     confusion with other identifiers in the application.
 /// </summary>
 public record JobId

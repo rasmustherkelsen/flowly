@@ -95,6 +95,27 @@ public class RabbitMqReceivedMessageTests
             Assert.Null(message.Properties.StartBefore);
         }
 
+        [Fact]
+        public void WithSubmittedByHeaderAsBytes_ExtractsSubmittedByAndLeavesItOutOfCustomProperties()
+        {
+            var props = new BasicProperties
+            {
+                Headers = new Dictionary<string, object?> { [FlowlyMessageProperties.SubmittedBy] = Encoding.UTF8.GetBytes("jörgen") }
+            };
+            var message = new RabbitMqReceivedMessage<TestMessage>(new ChannelStub(), BuildArgs(new TestMessage("x"), props));
+
+            Assert.Equal("jörgen", message.Properties.SubmittedBy);
+            Assert.Empty(message.Properties.CustomProperties);
+        }
+
+        [Fact]
+        public void WithNoHeaders_SubmittedByIsNull()
+        {
+            var message = new RabbitMqReceivedMessage<TestMessage>(new ChannelStub(), BuildArgs(new TestMessage("x"), new BasicProperties()));
+
+            Assert.Null(message.Properties.SubmittedBy);
+        }
+
         [Theory]
         [InlineData(true)]
         [InlineData(false)]

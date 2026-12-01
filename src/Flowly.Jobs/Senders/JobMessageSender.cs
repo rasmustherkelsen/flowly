@@ -12,6 +12,9 @@ internal class JobMessageSender(IServiceProvider serviceProvider, IMessageSender
         IReadOnlyDictionary<string, string>? customProperties = null) where TMessage : IJobMessage
         => serviceProvider.GetRequiredService<IJobSubmitter<TMessage>>().SubmitJob(message, cancellationToken, customProperties);
 
+    public Task<JobId> QueueJob<TMessage>(TMessage message, JobSubmitOptions jobSubmitOptions, CancellationToken cancellationToken = default) where TMessage : IJobMessage
+        => serviceProvider.GetRequiredService<IJobSubmitter<TMessage>>().SubmitJob(message, jobSubmitOptions, cancellationToken);
+
     public async Task StartRecurringJob(Guid jobId)
     {
         await messageSender.Send(new FlowlysysStartRecurringJobMessage(jobId));

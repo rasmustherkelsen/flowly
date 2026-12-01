@@ -90,6 +90,9 @@ internal class RabbitMqMessageBusSender(string queueName, IChannel channel, long
         if (messageProperties.StartBefore is { } startBefore)
             props.Headers[FlowlyMessageProperties.StartBefore] = StartBeforeProperty.ToValue(startBefore);
 
+        if (messageProperties.SubmittedBy is { } submittedBy)
+            props.Headers[FlowlyMessageProperties.SubmittedBy] = submittedBy;
+
         if (Activity.Current?.Id is { } traceparent)
             props.Headers["traceparent"] = traceparent;
 

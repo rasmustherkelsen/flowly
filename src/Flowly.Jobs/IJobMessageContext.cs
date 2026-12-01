@@ -23,7 +23,7 @@ public interface IJobMessageContext<T>
 
     /// <summary>
     ///     The identifier of the job instance being processed: the same <see cref="Model.JobId" /> that
-    ///     <see cref="IJobMessageSender.QueueJob{TMessage}" /> returned to the sender. It stays the same when the job is
+    ///     <see cref="IJobMessageSender.QueueJob{TMessage}(TMessage, CancellationToken, IReadOnlyDictionary{string, string})" /> returned to the sender. It stays the same when the job is
     ///     retried, so it identifies the job across all of its attempts.
     /// </summary>
     /// <exception cref="NotSupportedException">
@@ -35,12 +35,29 @@ public interface IJobMessageContext<T>
     /// <summary>
     ///     The transport-level <see cref="MessageProperties" /> of the delivery being processed, such as the retry count and the
     ///     application-defined <see cref="MessageProperties.CustomProperties" /> the sender attached through the
-    ///     <c>customProperties</c> parameter of <see cref="IJobMessageSender.QueueJob{TMessage}" />. The custom properties are
+    ///     <c>customProperties</c> parameter of <see cref="IJobMessageSender.QueueJob{TMessage}(TMessage, CancellationToken, IReadOnlyDictionary{string, string})" />. The custom properties are
     ///     not authenticated and must not be treated as proof of identity. The default implementation, used by implementations
     ///     of this interface that do not declare the property, returns <see cref="MessageProperties.Empty" />, which has no
     ///     custom properties.
     /// </summary>
     MessageProperties Properties => MessageProperties.Empty;
+
+    /// <summary>
+    ///     Who submitted the job, as given in <see cref="JobSubmitOptions.SubmittedBy" /> or supplied by the sender's
+    ///     <see cref="IJobSubmitterIdentityProvider" />, or <see langword="null" /> when the job has no submitter. Recurring jobs
+    ///     store neither value. Pass it on in <see cref="JobSubmitOptions.SubmittedBy" /> when the handler queues further jobs on the
+    ///     same user's behalf; nothing carries it along implicitly. Read from <see cref="MessageProperties.SubmittedBy" /> of
+    ///     <see cref="Properties" />. The value is not authenticated: anyone who can publish to the queue can set any value.
+    /// </summary>
+    string? SubmittedBy => Properties.SubmittedBy;
+
+    /// <summary>
+    ///     The group of jobs this job belongs to, as given in <see cref="JobSubmitOptions.CorrelationId" />, or
+    ///     <see langword="null" /> when the job has none. Pass it on in
+    ///     <see cref="JobSubmitOptions.CorrelationId" /> when the handler queues further jobs of the same group; nothing carries
+    ///     it along implicitly. Read from <see cref="MessageProperties.CorrelationId" /> of <see cref="Properties" />.
+    /// </summary>
+    string? CorrelationId => string.IsNullOrEmpty(Properties.CorrelationId) ? null : Properties.CorrelationId;
 
     /// <summary>
     ///     A cancellation token that can be used to signal cancellation of the job processing. This allows the job handler to

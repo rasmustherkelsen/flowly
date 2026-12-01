@@ -1346,10 +1346,12 @@ public class ProcessReportJobHandler : JobHandler<ProcessReportJob>
 | `Message` | The job message |
 | `JobId` | The identifier of the job instance (`Flowly.Jobs.Model.JobId`), equal to the one `QueueJob` returned to the sender and unchanged across retries |
 | `Properties` | The transport-level `MessageProperties` of the delivery, including `RetryCount` and the `CustomProperties` passed to `QueueJob` (see [Custom message properties](#custom-message-properties)) |
+| `SubmittedBy` | Who submitted the job (see [Submitter and correlation id](#submitter-and-correlation-id)), or `null` |
+| `CorrelationId` | The group of jobs the job belongs to, or `null` |
 | `CancellationToken` | Signals that processing should stop |
 | `SaveState(state)` | Persists custom JSON state with the job record |
 
-`JobId` and `Properties` are default interface members, so your own implementation of `IJobMessageContext<T>` (for example a test double) compiles without them. `Properties` is then `MessageProperties.Empty`, and reading `JobId` throws `NotSupportedException` until you implement it.
+`JobId`, `Properties`, `SubmittedBy` and `CorrelationId` are default interface members, so your own implementation of `IJobMessageContext<T>` (for example a test double) compiles without them. `Properties` is then `MessageProperties.Empty`, `SubmittedBy` and `CorrelationId` are read from `Properties`, and reading `JobId` throws `NotSupportedException` until you implement it.
 
 Register:
 
@@ -1373,6 +1375,47 @@ public class ReportController(IJobMessageSender jobSender)
     }
 }
 ```
+
+### Submitter and correlation id
+
+A job can record who submitted it and which group of jobs it belongs to, for example a user who queues 100 "update contact" jobs in one action. Pass `JobSubmitOptions` to `QueueJob`:
+
+```csharp
+var correlationId = Guid.NewGuid().ToString(); // one value per batch
+foreach (var contact in contacts)
+{
+    await jobSender.QueueJob(
+        new UpdateContactJob(contact.Id),
+        new JobSubmitOptions { CorrelationId = correlationId, SubmittedBy = userId },
+        cancellationToken);
+}
+```
+
+Both values are stored with the job in the nullable columns `SubmittedBy` (at most 256 characters) and `CorrelationId` (at most 128 characters), indexed by (`SubmittedBy`, `Created`) and by `CorrelationId`. A group is the combination of correlation id and job type. The handler reads them from `IJobMessageContext<T>.SubmittedBy` and `.CorrelationId`. The correlation id travels as the transport's native correlation id of the job message, the submitter as the reserved `flowly-submitted-by` property (RabbitMQ header, Azure Service Bus application property, InMemory envelope property); retries keep both. `JobSubmitOptions.CustomProperties` takes the custom properties of the other overload.
+
+- `null` means not set. An empty, whitespace or too long value, a submitter with control characters, and a correlation id with anything but printable ASCII (RabbitMQ limits the correlation id to 255 bytes), throws `ArgumentException` before the send steps run or anything is sent; the exception comes from the `QueueJob` call itself, not from the returned task (this now also applies to invalid custom properties on the other overload). Values are never shortened.
+- **Choose `SubmittedBy` carefully.** It must be unique and never reused for another user: not an e-mail address, user principal name or `preferred_username` when you filter jobs by user, and never a display name. With Microsoft Entra ID the `sub` claim differs per app registration; use the `oid` claim when several applications share one job tracker. Whether comparisons ignore case depends on the database (SQL Server's default collation does, PostgreSQL and SQLite do not).
+- **Use one correlation id per batch.** A new value for each user action keeps groups apart.
+- **Handlers pass both on explicitly.** A job handler that queues further jobs passes `context.SubmittedBy` and `context.CorrelationId` in a new `JobSubmitOptions`; nothing is carried along implicitly.
+- **The submitter is not authenticated.** Anyone who can publish to the job queue can set any value. It may be personal data and is kept until job retention removes the job. Recurring jobs have neither value.
+
+**The current user as submitter.** Register a submitter identity provider to fill in `SubmittedBy` when the caller does not; an explicit value always wins. Flowly ships a claims-based one; it adds no ASP.NET Core dependency to `Flowly.Jobs`, so you pass the current user in:
+
+```csharp
+builder.Services.AddHttpContextAccessor();
+
+// in your FlowlyConfiguration
+builder.AddJobSubmitterIdentity(services => services.GetRequiredService<IHttpContextAccessor>().HttpContext?.User);
+
+// or pick another claim, e.g. the Entra ID object id
+builder.AddJobSubmitterIdentity(
+    services => services.GetRequiredService<IHttpContextAccessor>().HttpContext?.User,
+    user => user.FindFirst("oid")?.Value);
+```
+
+By default the submitter is the value of the name identifier claim, or of `sub` when inbound claim mapping is turned off; never `Identity.Name`, which can be a display name. A user that is missing or not authenticated gives no submitter. You can also register your own `IJobSubmitterIdentityProvider`. The provider is read synchronously before `QueueJob` first awaits, so starting many `QueueJob` calls and awaiting them with `Task.WhenAll` is safe; `Parallel.ForEachAsync` is not, because it reads `HttpContext` from several threads. No user is available in SignalR hubs, interactive Blazor components, work that continues after the request ended, hosted services and job handlers: pass `SubmittedBy` explicitly there.
+
+**Upgrading.** `QueueJob(message, default)` no longer compiles (CS0121, the call is ambiguous between the two overloads); write `QueueJob(message, CancellationToken.None)` or leave the token out. Upgrade the job state tracking services first: an older tracker drops the submitter and correlation id. An implementation of `IJobMessageSender` of your own keeps compiling; the new overload's default implementation forwards to the old one when neither value is set and throws `NotSupportedException` otherwise.
 
 ### Job lifecycle
 

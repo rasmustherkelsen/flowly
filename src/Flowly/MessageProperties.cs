@@ -84,6 +84,16 @@ public record MessageProperties(
     public DateTimeOffset? StartBefore { get; init; }
 
     /// <summary>
+    ///     Who submitted the job this message belongs to, set by Flowly on job messages queued through
+    ///     <c>IJobMessageSender.QueueJob</c> with a <c>JobSubmitOptions.SubmittedBy</c> value or a value supplied by a registered
+    ///     <c>IJobSubmitterIdentityProvider</c>, and carried in the reserved <see cref="FlowlyMessageProperties.SubmittedBy" />
+    ///     property by the RabbitMQ, Azure Service Bus and InMemory transports. <see langword="null" /> when no submitter was
+    ///     given, for every other message and for job messages queued by an older Flowly version. Retries carry the value along
+    ///     unchanged. The value is not authenticated: anyone who can publish to the queue can set any value.
+    /// </summary>
+    public string? SubmittedBy { get; init; }
+
+    /// <summary>
     ///     <see langword="true" /> when the broker reports that it delivered this message before (the RabbitMQ
     ///     <c>redelivered</c> flag on messages received one at a time from a queue, or an Azure Service Bus
     ///     <see cref="DeliveryCount" /> above 1), for example after the receiver that held it stopped without acknowledging it.

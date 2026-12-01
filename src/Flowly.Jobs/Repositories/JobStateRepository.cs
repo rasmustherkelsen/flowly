@@ -2,6 +2,7 @@
 using Flowly.Jobs.DatabaseModel;
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
+using Flowly.Jobs.Senders;
 using Microsoft.EntityFrameworkCore;
 
 namespace Flowly.Jobs.Repositories;
@@ -36,7 +37,9 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
             JobTypeId = await GetOrCreateJobTypeId(context, flowlysysCreateJobStateMessage.JobTypeName),
             JobTypeName =  flowlysysCreateJobStateMessage.JobTypeName,
             Description = flowlysysCreateJobStateMessage.Description,
-            StartBefore = flowlysysCreateJobStateMessage.StartBefore?.ToUniversalTime()
+            StartBefore = flowlysysCreateJobStateMessage.StartBefore?.ToUniversalTime(),
+            SubmittedBy = JobSubmitValues.NullIfInvalidSubmittedBy(flowlysysCreateJobStateMessage.SubmittedBy),
+            CorrelationId = JobSubmitValues.NullIfInvalidCorrelationId(flowlysysCreateJobStateMessage.CorrelationId)
         };
 
         await context.Jobs.AddAsync(job);

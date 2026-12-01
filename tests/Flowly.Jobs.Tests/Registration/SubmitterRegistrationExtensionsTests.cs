@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Flowly.Jobs.Senders;
 using Flowly.Jobs.Tests.Fakes;
 using Flowly.MessageInfrastructure;
@@ -38,6 +39,22 @@ public class SubmitterRegistrationExtensionsTests
             using var serviceProvider = builder.Services.BuildServiceProvider();
             await serviceProvider.GetRequiredService<IJobSubmitter<SomeJobMessage>>().SubmitJob(new SomeJobMessage());
             Assert.Equal(["some-job"], client.CreatedSenders);
+        }
+
+        [Fact]
+        public async Task RegisteredJobSubmitterUsesTheRegisteredJobSubmitterIdentity()
+        {
+            var client = new FakeMessageBusClient();
+            var builder = CreateBuilder(client);
+            builder.Services.AddSingleton<IMessageSender>(new FakeMessageSender());
+            builder.Services.AddSingleton<ISendStepRunner>(SendStepRunner.None);
+            var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "user-1")], "test"));
+
+            builder.AddJobSubmitter<SomeJobMessage>().AddJobSubmitterIdentity(_ => user);
+
+            using var serviceProvider = builder.Services.BuildServiceProvider();
+            await serviceProvider.GetRequiredService<IJobSubmitter<SomeJobMessage>>().SubmitJob(new SomeJobMessage());
+            Assert.Equal("user-1", Assert.Single(client.GetSender("some-job").SentMessages).Properties.SubmittedBy);
         }
 
         [Fact]

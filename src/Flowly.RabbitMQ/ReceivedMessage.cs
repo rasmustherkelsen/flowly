@@ -31,6 +31,7 @@ internal class RabbitMqReceivedMessage<TMessage>(IChannel channel, BasicDeliverE
     {
         CustomProperties = RabbitMqCustomProperties.Read(args.BasicProperties.Headers),
         StartBefore = GetStartBefore(args.BasicProperties),
+        SubmittedBy = GetStringHeader(args.BasicProperties, FlowlyMessageProperties.SubmittedBy),
         Redelivered = args.Redelivered
     };
 

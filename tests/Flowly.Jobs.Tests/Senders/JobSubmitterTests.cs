@@ -111,6 +111,237 @@ public class JobSubmitterTests
         }
 
         [Fact]
+        public async Task WithJobSubmitOptions_SendsSubmitterAndCorrelationIdOnJobMessageAndCreateJobState()
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var fakeMessageBusClient = new FakeMessageBusClient();
+            var jobSubmitter = CreateSubmitter(fakeMessageSender, fakeMessageBusClient);
+
+            await jobSubmitter.SubmitJob(
+                new SomeJobMessage(),
+                new JobSubmitOptions { SubmittedBy = "user-1", CorrelationId = "batch-1", CustomProperties = new Dictionary<string, string> { ["tenant"] = "contoso" } });
+
+            var createJobState = Assert.IsType<FlowlysysCreateJobStateMessage>(Assert.Single(fakeMessageSender.SentMessages));
+            var (_, properties) = Assert.Single(fakeMessageBusClient.GetSender("some-job-queue").SentMessages);
+            Assert.Equal("user-1", createJobState.SubmittedBy);
+            Assert.Equal("batch-1", createJobState.CorrelationId);
+            Assert.Equal("user-1", properties.SubmittedBy);
+            Assert.Equal("batch-1", properties.CorrelationId);
+            Assert.Equal("contoso", properties.CustomProperties["tenant"]);
+        }
+
+        [Fact]
+        public async Task WithoutSubmitterOrCorrelationId_SendsNeither()
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var fakeMessageBusClient = new FakeMessageBusClient();
+            var jobSubmitter = CreateSubmitter(fakeMessageSender, fakeMessageBusClient);
+
+            await jobSubmitter.SubmitJob(new SomeJobMessage(), new JobSubmitOptions());
+
+            var createJobState = Assert.IsType<FlowlysysCreateJobStateMessage>(Assert.Single(fakeMessageSender.SentMessages));
+            var (_, properties) = Assert.Single(fakeMessageBusClient.GetSender("some-job-queue").SentMessages);
+            Assert.Null(createJobState.SubmittedBy);
+            Assert.Null(createJobState.CorrelationId);
+            Assert.Null(properties.SubmittedBy);
+            Assert.Equal(string.Empty, properties.CorrelationId);
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("   ")]
+        [InlineData("batch\u00e9")]
+        [InlineData("batch\n1")]
+        public async Task WithInvalidCorrelationId_ThrowsArgumentExceptionBeforeSending(string correlationId)
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var fakeMessageBusClient = new FakeMessageBusClient();
+            var jobSubmitter = CreateSubmitter(fakeMessageSender, fakeMessageBusClient);
+
+            await Assert.ThrowsAsync<ArgumentException>(() => jobSubmitter.SubmitJob(new SomeJobMessage(), new JobSubmitOptions { CorrelationId = correlationId }));
+
+            Assert.Empty(fakeMessageSender.SentMessages);
+            Assert.Empty(fakeMessageBusClient.CreatedSenders);
+        }
+
+        [Fact]
+        public async Task WithCorrelationIdOfMaximumLength_SendsItUnchanged()
+        {
+            var fakeMessageBusClient = new FakeMessageBusClient();
+            var jobSubmitter = CreateSubmitter(new FakeMessageSender(), fakeMessageBusClient);
+            var correlationId = new string('a', JobSubmitOptions.CorrelationIdMaxLength);
+
+            await jobSubmitter.SubmitJob(new SomeJobMessage(), new JobSubmitOptions { CorrelationId = correlationId });
+
+            Assert.Equal(correlationId, Assert.Single(fakeMessageBusClient.GetSender("some-job-queue").SentMessages).Properties.CorrelationId);
+        }
+
+        [Fact]
+        public async Task WithTooLongCorrelationId_ThrowsArgumentException()
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var jobSubmitter = CreateSubmitter(fakeMessageSender, new FakeMessageBusClient());
+
+            await Assert.ThrowsAsync<ArgumentException>(() => jobSubmitter.SubmitJob(
+                new SomeJobMessage(),
+                new JobSubmitOptions { CorrelationId = new string('a', JobSubmitOptions.CorrelationIdMaxLength + 1) }));
+
+            Assert.Empty(fakeMessageSender.SentMessages);
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("   ")]
+        public async Task WithBlankSubmittedBy_ThrowsArgumentException(string submittedBy)
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var jobSubmitter = CreateSubmitter(fakeMessageSender, new FakeMessageBusClient());
+
+            await Assert.ThrowsAsync<ArgumentException>(() => jobSubmitter.SubmitJob(new SomeJobMessage(), new JobSubmitOptions { SubmittedBy = submittedBy }));
+
+            Assert.Empty(fakeMessageSender.SentMessages);
+        }
+
+        [Fact]
+        public async Task WithTooLongSubmittedBy_ThrowsArgumentException()
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var jobSubmitter = CreateSubmitter(fakeMessageSender, new FakeMessageBusClient());
+
+            await Assert.ThrowsAsync<ArgumentException>(() => jobSubmitter.SubmitJob(
+                new SomeJobMessage(),
+                new JobSubmitOptions { SubmittedBy = new string('u', JobSubmitOptions.SubmittedByMaxLength + 1) }));
+
+            Assert.Empty(fakeMessageSender.SentMessages);
+        }
+
+        [Fact]
+        public async Task WithControlCharacterInSubmittedBy_ThrowsArgumentException()
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var jobSubmitter = CreateSubmitter(fakeMessageSender, new FakeMessageBusClient());
+
+            await Assert.ThrowsAsync<ArgumentException>(() => jobSubmitter.SubmitJob(new SomeJobMessage(), new JobSubmitOptions { SubmittedBy = "user\01" }));
+
+            Assert.Empty(fakeMessageSender.SentMessages);
+        }
+
+        [Theory]
+        [InlineData("flowly-x")]
+        [InlineData("traceparent")]
+        public async Task WithReservedKeyInJobSubmitOptionsCustomProperties_ThrowsArgumentException(string key)
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var jobSubmitter = CreateSubmitter(fakeMessageSender, new FakeMessageBusClient());
+
+            await Assert.ThrowsAsync<ArgumentException>(() => jobSubmitter.SubmitJob(
+                new SomeJobMessage(),
+                new JobSubmitOptions { CustomProperties = new Dictionary<string, string> { [key] = "1" } }));
+
+            Assert.Empty(fakeMessageSender.SentMessages);
+        }
+
+        [Fact]
+        public async Task WithNonAsciiSubmittedBy_SendsItUnchanged()
+        {
+            var fakeMessageBusClient = new FakeMessageBusClient();
+            var jobSubmitter = CreateSubmitter(new FakeMessageSender(), fakeMessageBusClient);
+
+            await jobSubmitter.SubmitJob(new SomeJobMessage(), new JobSubmitOptions { SubmittedBy = "jörgen" });
+
+            Assert.Equal("jörgen", Assert.Single(fakeMessageBusClient.GetSender("some-job-queue").SentMessages).Properties.SubmittedBy);
+        }
+
+        [Fact]
+        public async Task WithNullJobSubmitOptions_ThrowsArgumentNullException()
+        {
+            var jobSubmitter = CreateSubmitter(new FakeMessageSender(), new FakeMessageBusClient());
+
+            await Assert.ThrowsAsync<ArgumentNullException>(() => jobSubmitter.SubmitJob(new SomeJobMessage(), (JobSubmitOptions)null!));
+        }
+
+        [Fact]
+        public async Task WithIdentityProviderAndNoSubmittedBy_SendsTheProvidedSubmitter()
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var fakeMessageBusClient = new FakeMessageBusClient();
+            var jobSubmitter = CreateSubmitter(fakeMessageSender, fakeMessageBusClient, new FixedIdentityProvider("provided-user"));
+
+            await jobSubmitter.SubmitJob(new SomeJobMessage(), new JobSubmitOptions { CorrelationId = "batch-1" });
+
+            Assert.Equal("provided-user", Assert.IsType<FlowlysysCreateJobStateMessage>(Assert.Single(fakeMessageSender.SentMessages)).SubmittedBy);
+            Assert.Equal("provided-user", Assert.Single(fakeMessageBusClient.GetSender("some-job-queue").SentMessages).Properties.SubmittedBy);
+        }
+
+        [Fact]
+        public async Task WithIdentityProviderAndOverloadWithoutOptions_SendsTheProvidedSubmitter()
+        {
+            var fakeMessageBusClient = new FakeMessageBusClient();
+            var jobSubmitter = CreateSubmitter(new FakeMessageSender(), fakeMessageBusClient, new FixedIdentityProvider("provided-user"));
+
+            await jobSubmitter.SubmitJob(new SomeJobMessage());
+
+            Assert.Equal("provided-user", Assert.Single(fakeMessageBusClient.GetSender("some-job-queue").SentMessages).Properties.SubmittedBy);
+        }
+
+        [Fact]
+        public async Task WithIdentityProviderAndExplicitSubmittedBy_ExplicitValueWinsAndProviderIsNotCalled()
+        {
+            var fakeMessageBusClient = new FakeMessageBusClient();
+            var fixedIdentityProvider = new FixedIdentityProvider("provided-user");
+            var jobSubmitter = CreateSubmitter(new FakeMessageSender(), fakeMessageBusClient, fixedIdentityProvider);
+
+            await jobSubmitter.SubmitJob(new SomeJobMessage(), new JobSubmitOptions { SubmittedBy = "explicit-user" });
+
+            Assert.Equal("explicit-user", Assert.Single(fakeMessageBusClient.GetSender("some-job-queue").SentMessages).Properties.SubmittedBy);
+            Assert.Equal(0, fixedIdentityProvider.Calls);
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData(" ")]
+        [InlineData("user\n1")]
+        public async Task WithIdentityProviderReturningInvalidSubmitter_ThrowsInvalidOperationExceptionBeforeSending(string submittedBy)
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var jobSubmitter = CreateSubmitter(fakeMessageSender, new FakeMessageBusClient(), new FixedIdentityProvider(submittedBy));
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => jobSubmitter.SubmitJob(new SomeJobMessage()));
+
+            Assert.Empty(fakeMessageSender.SentMessages);
+        }
+
+        [Fact]
+        public async Task WithIdentityProviderReturningTooLongSubmitter_ThrowsInvalidOperationException()
+        {
+            var fakeMessageSender = new FakeMessageSender();
+            var jobSubmitter = CreateSubmitter(fakeMessageSender, new FakeMessageBusClient(), new FixedIdentityProvider(new string('u', JobSubmitOptions.SubmittedByMaxLength + 1)));
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => jobSubmitter.SubmitJob(new SomeJobMessage()));
+
+            Assert.Empty(fakeMessageSender.SentMessages);
+        }
+
+        [Fact]
+        public void ReadsTheIdentityProviderSynchronouslyBeforeReturning()
+        {
+            var fixedIdentityProvider = new FixedIdentityProvider("provided-user");
+            var jobSubmitter = new JobSubmitter<SomeJobMessage>(
+                new FakeMessageBusClientRegistry(new FakeMessageBusClient()),
+                "some-job-queue",
+                "primary",
+                new NeverCompletingMessageSender(),
+                new NullSubmitterInstrumentation(),
+                SendStepRunner.None,
+                identityProvider: fixedIdentityProvider);
+
+            var submission = jobSubmitter.SubmitJob(new SomeJobMessage());
+
+            Assert.False(submission.IsCompleted);
+            Assert.Equal(1, fixedIdentityProvider.Calls);
+        }
+
+        [Fact]
         public async Task CreateJobStateCarriesSameJobIdAsSubmittedMessage()
         {
             var fakeMessageSender = new FakeMessageSender();
@@ -279,6 +510,19 @@ public class JobSubmitterTests
             var createJobState = Assert.IsType<FlowlysysCreateJobStateMessage>(Assert.Single(fakeMessageSender.SentMessages));
             Assert.InRange(createJobState.StartBefore!.Value, before.AddHours(2), DateTimeOffset.UtcNow.AddHours(2));
         }
+
+        private static JobSubmitter<SomeJobMessage> CreateSubmitter(
+            FakeMessageSender fakeMessageSender,
+            FakeMessageBusClient fakeMessageBusClient,
+            IJobSubmitterIdentityProvider? identityProvider = null)
+            => new(
+                new FakeMessageBusClientRegistry(fakeMessageBusClient),
+                "some-job-queue",
+                "primary",
+                fakeMessageSender,
+                new NullSubmitterInstrumentation(),
+                SendStepRunner.None,
+                identityProvider: identityProvider);
 
         private static void SpinFor(TimeSpan duration)
         {
@@ -711,6 +955,15 @@ public class JobSubmitterTests
         }
 
         [Fact]
+        public async Task WithInvalidJobSubmitOptions_ThrowsArgumentExceptionBeforeTheStepsRun()
+        {
+            using var serviceProvider = CreateServiceProvider(typeof(RejectingStep));
+            var jobSubmitter = CreateSubmitter(serviceProvider, new FakeMessageSender(), new FakeMessageBusClient(), typeof(RejectingStep));
+
+            await Assert.ThrowsAsync<ArgumentException>(() => jobSubmitter.SubmitJob(new SomeJobMessage(), new JobSubmitOptions { CorrelationId = " " }));
+        }
+
+        [Fact]
         public async Task StepThatSkipsNext_ThrowsInvalidOperationExceptionAndSendsNothing()
         {
             var fakeMessageSender = new FakeMessageSender();
@@ -862,6 +1115,23 @@ public class JobSubmitterTests
             messageSender ?? new FakeMessageSender(),
             submitterInstrumentation,
             sendStepRunner ?? SendStepRunner.None);
+
+    private sealed class FixedIdentityProvider(string? submittedBy) : IJobSubmitterIdentityProvider
+    {
+        public int Calls { get; private set; }
+
+        public string? GetSubmittedBy()
+        {
+            Calls++;
+            return submittedBy;
+        }
+    }
+
+    private sealed class NeverCompletingMessageSender : IMessageSender
+    {
+        public Task Send<TMessage>(TMessage message, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? customProperties = null)
+            => new TaskCompletionSource().Task;
+    }
 
     private sealed class CallbackSender(Action onSend) : IMessageBusSender
     {

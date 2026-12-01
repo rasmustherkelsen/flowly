@@ -34,7 +34,7 @@ public class ProcessReportJobHandler : JobHandler<ProcessReportJob>
 }
 ```
 
-The context also exposes `ctx.JobId` (the id `QueueJob` returned, unchanged across retries) and `ctx.Properties` (the transport-level `MessageProperties`, including the `CustomProperties` passed to `QueueJob`).
+The context also exposes `ctx.JobId` (the id `QueueJob` returned, unchanged across retries), `ctx.Properties` (the transport-level `MessageProperties`, including the `CustomProperties` passed to `QueueJob`), `ctx.SubmittedBy` and `ctx.CorrelationId` (see below).
 
 ### Register and submit
 
@@ -53,6 +53,14 @@ public class ReportController(IJobMessageSender jobSender)
         => jobSender.QueueJob(new ProcessReportJob(Guid.NewGuid(), period), ct);
 }
 ```
+
+### Submitter and correlation id
+
+`QueueJob(message, new JobSubmitOptions { SubmittedBy = userId, CorrelationId = batchId }, ct)` records who submitted a job and which group of jobs it belongs to (a group is correlation id plus job type). Both are stored with the job (nullable, indexed, at most 256 and 128 characters) and delivered to the handler as `ctx.SubmittedBy` and `ctx.CorrelationId`; a handler that queues further jobs passes them on explicitly. `null` means not set; an empty, whitespace or too long value, a submitter with control characters, or a correlation id that is not printable ASCII, throws `ArgumentException` from the `QueueJob` call before anything is sent, and values are never shortened. Use one correlation id per batch.
+
+`builder.AddJobSubmitterIdentity(services => services.GetRequiredService<IHttpContextAccessor>().HttpContext?.User)` (plus `builder.Services.AddHttpContextAccessor()`) fills in `SubmittedBy` from the current user when the caller does not set it: the name identifier claim, or `sub` without claim mapping, never `Identity.Name`; pass a second argument to pick another claim, such as Entra ID's `oid` when several applications share a tracker (`sub` differs per app registration). Or register your own `IJobSubmitterIdentityProvider`. It is read synchronously before `QueueJob` first awaits, so `Task.WhenAll` over many calls is safe and `Parallel.ForEachAsync` is not. SignalR hubs, interactive Blazor, work after the request, hosted services and job handlers have no user: pass `SubmittedBy` there.
+
+Choose a submitter that is unique and never reused: not an e-mail address, UPN or `preferred_username` when you filter by it, never a display name; case sensitivity of comparisons depends on the database. The submitter is not authenticated (anyone who can publish to the queue can set it), may be personal data and is kept until retention removes the job. Recurring jobs have neither value. `QueueJob(message, default)` is ambiguous since this overload exists (CS0121); upgrade the job state tracking services first, because an older tracker drops both values.
 
 ### Tracing
 
