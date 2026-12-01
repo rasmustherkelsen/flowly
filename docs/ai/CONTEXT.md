@@ -554,6 +554,8 @@ builder.AddSQLiteJobStateTracking("Data Source=jobs.db");
 
 The `connection` parameter accepts either a connection string name from `IConfiguration` (resolved under `ConnectionStrings:`) or a literal connection string — the same convention used by transport providers such as `UseAzureServiceBus`.
 
+The SQLite registrations (`AddSQLiteJobStateTracking`, `AddSQLiteDeadLetterTracking`, `AddSQLiteMessageStreamPersistence` and the SQLite `AddJobStateTrackingClient`/`AddDeadLetterTrackingClient`) parse the connection string at registration to detect in-memory databases. When the name is not configured under `ConnectionStrings:` and is not a SQLite connection string itself, registration still completes, like the SQL Server and PostgreSQL variants, so `flowly` queue discovery lists the job queues of a host run without its connection strings; the first database access (the startup migration, or the first query when migrations are off) throws `InvalidOperationException` (`Connection string '<name>' is not configured. ...`) from an EF Core connection interceptor. A configured value that is not a valid SQLite connection string still fails at registration.
+
 All three accept an optional `enableMigrations` parameter (default `true`) that runs EF Core migrations at startup, and an optional `Action<JobStateTrackingOptions>` for cleanup configuration:
 
 ```csharp

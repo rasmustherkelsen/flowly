@@ -1,4 +1,5 @@
 using Flowly.MessageStreams;
+using Flowly.MessageStreams.DatabaseModel;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -62,7 +63,60 @@ public class SQLiteMessageStreamPersistenceRegistrationExtensionTests
 
             Assert.NotNull(ResolveConnectionString(builder.Services, null));
         }
+
+        [Fact]
+        public void WithUnconfiguredConnectionName_CompletesRegistration()
+        {
+            var builder = new StubFlowlyBuilder(new ServiceCollection(), new ConfigurationBuilder().Build());
+
+            var exception = Record.Exception(() => builder.AddSQLiteMessageStreamPersistence("MsgStreamDb", enableMigrations: false));
+
+            Assert.Null(exception);
+        }
+
+        [Fact]
+        public void WithUnconfiguredConnectionName_ThrowsNamingTheConnectionStringOnFirstDatabaseAccess()
+        {
+            var builder = new StubFlowlyBuilder(new ServiceCollection(), new ConfigurationBuilder().Build());
+            builder.AddSQLiteMessageStreamPersistence("MsgStreamDb", enableMigrations: false);
+
+            var exception = Assert.Throws<InvalidOperationException>(() => OpenConnection(builder.Services));
+
+            Assert.Contains("Connection string 'MsgStreamDb' is not configured", exception.Message);
+        }
+
+        [Fact]
+        public void WithUnconfiguredConnectionName_ThrowsNamingTheConnectionStringOnMigration()
+        {
+            var builder = new StubFlowlyBuilder(new ServiceCollection(), new ConfigurationBuilder().Build());
+            builder.AddSQLiteMessageStreamPersistence("MsgStreamDb", enableMigrations: false);
+
+            var exception = Assert.Throws<InvalidOperationException>(() => Migrate(builder.Services));
+
+            Assert.Contains("Connection string 'MsgStreamDb' is not configured", exception.Message);
+        }
     }
+
+    private static void OpenConnection(IServiceCollection services)
+    {
+        using var context = CreateDbContext(services);
+        context.Database.OpenConnection();
+    }
+
+    private static void Migrate(IServiceCollection services)
+    {
+        using var context = CreateDbContext(services);
+        context.Database.Migrate();
+    }
+
+    private static MessageStreamCheckpointDataContext CreateDbContext(IServiceCollection services)
+        => services
+            .Where(s => s.ServiceType == typeof(MessageStreamCheckpointStoreRegistry))
+            .Select(s => s.ImplementationInstance)
+            .OfType<MessageStreamCheckpointStoreRegistry>()
+            .First()
+            .Resolve(null)
+            .CreateDbContext();
 
     private static string? ResolveConnectionString(IServiceCollection services, string? name)
     {

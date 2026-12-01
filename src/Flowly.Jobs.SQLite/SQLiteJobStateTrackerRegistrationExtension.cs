@@ -1,7 +1,9 @@
+using System.Data.Common;
 using Flowly.Jobs;
 using Flowly.Jobs.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -24,6 +26,9 @@ public static class SQLiteJobStateTrackerRegistrationExtension
     /// <param name="connection">
     ///     The name of a connection string in <c>IConfiguration</c> (looked up under <c>ConnectionStrings:</c>),
     ///     or a literal SQLite connection string if no matching entry is found, for example <c>Data Source=flowly-jobs.db</c>.
+    ///     When the value is neither the name of a configured connection string nor a valid SQLite connection string,
+    ///     registration still completes and the first database access throws an
+    ///     <see cref="InvalidOperationException"/> naming the missing connection string.
     /// </param>
     /// <param name="enableMigrations">
     ///     When <see langword="true"/> (the default), a hosted service applies pending EF Core migrations
@@ -43,9 +48,10 @@ public static class SQLiteJobStateTrackerRegistrationExtension
         if (configure is not null)
             flowlyBuilder.Services.Configure(configure);
 
-        var connectionString = flowlyBuilder.Configuration.GetConnectionString(connection) ?? connection;
+        var connectionString = ResolveConnectionString(flowlyBuilder.Configuration, connection);
 
-        RegisterInMemoryKeepAliveIfNeeded(flowlyBuilder.Services, connectionString);
+        if (connectionString is not null)
+            RegisterInMemoryKeepAliveIfNeeded(flowlyBuilder.Services, connectionString);
 
         flowlyBuilder
             .AddJobStateTracking()
@@ -56,9 +62,46 @@ public static class SQLiteJobStateTrackerRegistrationExtension
                     sqliteOptions =>
                         sqliteOptions.MigrationsAssembly(
                             typeof(SQLiteJobStateTrackerRegistrationExtension).Assembly.GetName().Name));
+
+                if (connectionString is null)
+                    dbOptions.AddInterceptors(new UnconfiguredConnectionStringInterceptor(connection));
             });
 
         if (enableMigrations) flowlyBuilder.Services.AddJobHandlerStateDatabaseMigrations();
+
+        return flowlyBuilder;
+    }
+
+    /// <summary>
+    ///     Adds a read-only job state tracking client backed by SQLite.
+    /// </summary>
+    /// <remarks>
+    ///     Registers only the EF Core query repositories — no job processing infrastructure, no background
+    ///     services, and no migration service. Use this in applications that need to query job state (e.g.
+    ///     an API or dashboard) without participating in job processing.
+    /// </remarks>
+    /// <param name="flowlyBuilder">The <see cref="IFlowlyBuilder"/> to configure.</param>
+    /// <param name="connection">
+    ///     The name of a connection string in <c>IConfiguration</c> (looked up under <c>ConnectionStrings:</c>),
+    ///     or a literal SQLite connection string if no matching entry is found, for example <c>Data Source=flowly-jobs.db</c>.
+    ///     When the value is neither the name of a configured connection string nor a valid SQLite connection string,
+    ///     registration still completes and the first database access throws an
+    ///     <see cref="InvalidOperationException"/> naming the missing connection string.
+    /// </param>
+    /// <returns>The same <see cref="IFlowlyBuilder"/> instance, for fluent chaining.</returns>
+    public static IFlowlyBuilder AddJobStateTrackingClient(
+        this IFlowlyBuilder flowlyBuilder,
+        string connection)
+    {
+        var connectionString = ResolveConnectionString(flowlyBuilder.Configuration, connection);
+
+        flowlyBuilder.AddRepositories(dbOptions =>
+        {
+            dbOptions.UseSqlite(connectionString);
+
+            if (connectionString is null)
+                dbOptions.AddInterceptors(new UnconfiguredConnectionStringInterceptor(connection));
+        });
 
         return flowlyBuilder;
     }
@@ -92,28 +135,36 @@ public static class SQLiteJobStateTrackerRegistrationExtension
         public void Dispose() => connection.Dispose();
     }
 
-    /// <summary>
-    ///     Adds a read-only job state tracking client backed by SQLite.
-    /// </summary>
-    /// <remarks>
-    ///     Registers only the EF Core query repositories — no job processing infrastructure, no background
-    ///     services, and no migration service. Use this in applications that need to query job state (e.g.
-    ///     an API or dashboard) without participating in job processing.
-    /// </remarks>
-    /// <param name="flowlyBuilder">The <see cref="IFlowlyBuilder"/> to configure.</param>
-    /// <param name="connection">
-    ///     The name of a connection string in <c>IConfiguration</c> (looked up under <c>ConnectionStrings:</c>),
-    ///     or a literal SQLite connection string if no matching entry is found, for example <c>Data Source=flowly-jobs.db</c>.
-    /// </param>
-    /// <returns>The same <see cref="IFlowlyBuilder"/> instance, for fluent chaining.</returns>
-    public static IFlowlyBuilder AddJobStateTrackingClient(
-        this IFlowlyBuilder flowlyBuilder,
-        string connection)
+    private static string? ResolveConnectionString(IConfiguration configuration, string connection)
     {
-        var connectionString = flowlyBuilder.Configuration.GetConnectionString(connection) ?? connection;
+        var configuredConnectionString = configuration.GetConnectionString(connection);
 
-        flowlyBuilder.AddRepositories(dbOptions => dbOptions.UseSqlite(connectionString));
+        if (configuredConnectionString is not null)
+            return configuredConnectionString;
 
-        return flowlyBuilder;
+        return IsSqliteConnectionString(connection) ? connection : null;
+    }
+
+    private static bool IsSqliteConnectionString(string value)
+    {
+        try
+        {
+            _ = new SqliteConnectionStringBuilder(value);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private sealed class UnconfiguredConnectionStringInterceptor(string connection) : DbConnectionInterceptor
+    {
+        public override InterceptionResult<DbConnection> ConnectionCreating(ConnectionCreatingEventData eventData, InterceptionResult<DbConnection> result)
+            => throw new InvalidOperationException(
+                $"Connection string '{connection}' is not configured. Flowly SQLite job state tracking found no " +
+                $"'ConnectionStrings:{connection}' entry in the configuration, and '{connection}' is not a SQLite connection " +
+                "string itself. Add the entry to the configuration of the current environment, or pass a literal SQLite " +
+                "connection string such as 'Data Source=flowly-jobs.db'.");
     }
 }

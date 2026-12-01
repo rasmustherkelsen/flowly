@@ -1,6 +1,8 @@
+using System.Data.Common;
 using Flowly.MessageStreams;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -21,6 +23,9 @@ public static class SQLiteMessageStreamPersistenceRegistrationExtension
     ///     The name of a connection string in <c>IConfiguration</c> (looked up under <c>ConnectionStrings:</c>),
     ///     or a literal SQLite connection string if no matching entry is found, for example
     ///     <c>Data Source=flowly-message-streams.db</c>.
+    ///     When the value is neither the name of a configured connection string nor a valid SQLite connection string,
+    ///     registration still completes and the first database access throws an
+    ///     <see cref="InvalidOperationException"/> naming the missing connection string.
     /// </param>
     /// <param name="name">
     ///     An optional name distinguishing this store from other registered message stream persistence stores.
@@ -41,17 +46,24 @@ public static class SQLiteMessageStreamPersistenceRegistrationExtension
         bool enableMigrations = true,
         Action<MessageStreamCheckpointPersistenceOptions>? configure = null)
     {
-        var connectionString = flowlyBuilder.Configuration.GetConnectionString(connection) ?? connection;
+        var connectionString = ResolveConnectionString(flowlyBuilder.Configuration, connection);
 
-        RegisterInMemoryKeepAliveIfNeeded(flowlyBuilder.Services, connectionString);
+        if (connectionString is not null)
+            RegisterInMemoryKeepAliveIfNeeded(flowlyBuilder.Services, connectionString);
 
         return flowlyBuilder.AddMessageStreamCheckpointPersistence(
             name,
-            dbOptions => dbOptions.UseSqlite(
-                connectionString,
-                sqliteOptions =>
-                    sqliteOptions.MigrationsAssembly(
-                        typeof(SQLiteMessageStreamPersistenceRegistrationExtension).Assembly.GetName().Name)),
+            dbOptions =>
+            {
+                dbOptions.UseSqlite(
+                    connectionString,
+                    sqliteOptions =>
+                        sqliteOptions.MigrationsAssembly(
+                            typeof(SQLiteMessageStreamPersistenceRegistrationExtension).Assembly.GetName().Name));
+
+                if (connectionString is null)
+                    dbOptions.AddInterceptors(new UnconfiguredConnectionStringInterceptor(connection));
+            },
             enableMigrations,
             configure);
     }
@@ -83,5 +95,38 @@ public static class SQLiteMessageStreamPersistenceRegistrationExtension
     private sealed class InMemoryConnectionKeepAlive(SqliteConnection connection) : IDisposable
     {
         public void Dispose() => connection.Dispose();
+    }
+
+    private static string? ResolveConnectionString(IConfiguration configuration, string connection)
+    {
+        var configuredConnectionString = configuration.GetConnectionString(connection);
+
+        if (configuredConnectionString is not null)
+            return configuredConnectionString;
+
+        return IsSqliteConnectionString(connection) ? connection : null;
+    }
+
+    private static bool IsSqliteConnectionString(string value)
+    {
+        try
+        {
+            _ = new SqliteConnectionStringBuilder(value);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private sealed class UnconfiguredConnectionStringInterceptor(string connection) : DbConnectionInterceptor
+    {
+        public override InterceptionResult<DbConnection> ConnectionCreating(ConnectionCreatingEventData eventData, InterceptionResult<DbConnection> result)
+            => throw new InvalidOperationException(
+                $"Connection string '{connection}' is not configured. Flowly SQLite message stream persistence found no " +
+                $"'ConnectionStrings:{connection}' entry in the configuration, and '{connection}' is not a SQLite connection " +
+                "string itself. Add the entry to the configuration of the current environment, or pass a literal SQLite " +
+                "connection string such as 'Data Source=flowly-message-streams.db'.");
     }
 }

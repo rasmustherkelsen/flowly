@@ -40,6 +40,38 @@ public class SQLiteJobStateTrackerRegistrationExtensionTests
 
             Assert.Equal("Data Source=direct-jobs.db", ResolveConnectionString(builder.Services));
         }
+
+        [Fact]
+        public void WithUnconfiguredConnectionName_CompletesRegistration()
+        {
+            var builder = CreateFullBuilder();
+
+            var exception = Record.Exception(() => builder.AddSQLiteJobStateTracking("FlowlyJobs"));
+
+            Assert.Null(exception);
+        }
+
+        [Fact]
+        public void WithUnconfiguredConnectionName_ThrowsNamingTheConnectionStringOnFirstDatabaseAccess()
+        {
+            var builder = CreateFullBuilder();
+            builder.AddSQLiteJobStateTracking("FlowlyJobs");
+
+            var exception = Assert.Throws<InvalidOperationException>(() => OpenConnection(builder.Services));
+
+            Assert.Contains("Connection string 'FlowlyJobs' is not configured", exception.Message);
+        }
+
+        [Fact]
+        public void WithUnconfiguredConnectionName_ThrowsNamingTheConnectionStringOnMigration()
+        {
+            var builder = CreateFullBuilder();
+            builder.AddSQLiteJobStateTracking("FlowlyJobs");
+
+            var exception = Assert.Throws<InvalidOperationException>(() => Migrate(builder.Services));
+
+            Assert.Contains("Connection string 'FlowlyJobs' is not configured", exception.Message);
+        }
     }
 
     public class AddJobStateTrackingClient
@@ -69,6 +101,17 @@ public class SQLiteJobStateTrackerRegistrationExtensionTests
 
             Assert.Equal("Data Source=direct-jobs.db", ResolveConnectionString(builder.Services));
         }
+
+        [Fact]
+        public void WithUnconfiguredConnectionName_ThrowsNamingTheConnectionStringOnFirstDatabaseAccess()
+        {
+            var builder = CreateSimpleBuilder();
+            builder.AddJobStateTrackingClient("FlowlyJobs");
+
+            var exception = Assert.Throws<InvalidOperationException>(() => OpenConnection(builder.Services));
+
+            Assert.Contains("Connection string 'FlowlyJobs' is not configured", exception.Message);
+        }
     }
 
     private static string? ResolveConnectionString(IServiceCollection services)
@@ -76,6 +119,20 @@ public class SQLiteJobStateTrackerRegistrationExtensionTests
         using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<DbContextOptions<JobStateDataContext>>();
         return options.Extensions.OfType<RelationalOptionsExtension>().First().ConnectionString;
+    }
+
+    private static void OpenConnection(IServiceCollection services)
+    {
+        using var provider = services.BuildServiceProvider();
+        using var context = provider.GetRequiredService<IDbContextFactory<JobStateDataContext>>().CreateDbContext();
+        context.Database.OpenConnection();
+    }
+
+    private static void Migrate(IServiceCollection services)
+    {
+        using var provider = services.BuildServiceProvider();
+        using var context = provider.GetRequiredService<IDbContextFactory<JobStateDataContext>>().CreateDbContext();
+        context.Database.Migrate();
     }
 
     private static StubFlowlyBuilder CreateSimpleBuilder(IConfiguration? configuration = null) =>
