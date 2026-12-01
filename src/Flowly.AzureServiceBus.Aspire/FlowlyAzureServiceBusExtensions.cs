@@ -13,6 +13,7 @@ namespace Flowly.AzureServiceBus.Aspire;
 public static class FlowlyAzureServiceBusExtensions
 {
     private const string AzureServiceBusTransportType = "AzureServiceBus";
+    private static readonly TimeSpan EmulatorMaxTimeToLive = TimeSpan.FromHours(1);
 
     /// <summary>
     ///     Discovers the messaging topology from the project's <see cref="IFlowlyConfiguration" /> class and
@@ -43,7 +44,11 @@ public static class FlowlyAzureServiceBusExtensions
     ///         <c>.dll</c> under the project's <c>bin/</c> directory.
     ///     </para>
     ///     <para>
-    ///         Queue and topic TTL values longer than one hour are clamped to one hour to comply with emulator limits.
+    ///         Queues and topics get the time to live configured in Flowly (<see cref="DefaultMessageTimeToLiveAttribute" />,
+    ///         1 day by default). When the Service Bus resource runs as the emulator
+    ///         (<c>RunAsEmulator</c>, whether called before or after this method), a time to live longer than one hour is
+    ///         capped at one hour when the application starts, because the emulator does not accept a longer one. A real
+    ///         Azure Service Bus namespace keeps the configured value.
     ///     </para>
     /// </remarks>
     /// <param name="serviceBus">The <see cref="AzureServiceBusResource" /> builder to register topology with.</param>
@@ -104,7 +109,7 @@ public static class FlowlyAzureServiceBusExtensions
                 .WithProperties(q =>
                 {
                     q.LockDuration = queue.LockDuration ?? TimeSpan.FromMinutes(5);
-                    q.DefaultMessageTimeToLive = EmulatorMaxTtl(queue.DefaultMessageTimeToLive ?? TimeSpan.FromDays(1));
+                    q.DefaultMessageTimeToLive = queue.DefaultMessageTimeToLive ?? TimeSpan.FromDays(1);
                     q.DeadLetteringOnMessageExpiration = queue.DeadLetterOnMessageExpiration ?? true;
                     q.RequiresSession = queue.RequiresSession;
                 });
@@ -125,7 +130,7 @@ public static class FlowlyAzureServiceBusExtensions
             {
                 topicBuilder = serviceBus
                     .AddServiceBusTopic(@event.TopicName)
-                    .WithProperties(t => { t.DefaultMessageTimeToLive = EmulatorMaxTtl(@event.DefaultMessageTimeToLive ?? TimeSpan.FromDays(1)); });
+                    .WithProperties(t => { t.DefaultMessageTimeToLive = @event.DefaultMessageTimeToLive ?? TimeSpan.FromDays(1); });
 
                 annotation.AddTopic(@event.TopicName, topicBuilder);
             }
@@ -147,8 +152,19 @@ public static class FlowlyAzureServiceBusExtensions
 
         annotation = new FlowlyQueueAnnotation();
         serviceBus.WithAnnotation(annotation);
+        CapTimeToLiveOnEmulatorAtStart(serviceBus, annotation);
+
         return annotation;
     }
+
+    private static void CapTimeToLiveOnEmulatorAtStart(IResourceBuilder<AzureServiceBusResource> serviceBus, FlowlyQueueAnnotation annotation)
+        => serviceBus.ApplicationBuilder.Eventing.Subscribe<BeforeStartEvent>((_, _) =>
+        {
+            if (serviceBus.Resource.IsEmulator)
+                annotation.CapTimeToLive(EmulatorMaxTimeToLive);
+
+            return Task.CompletedTask;
+        });
 
     private static (IReadOnlyList<DeferredQueueRegistration> Queues, IReadOnlyList<DeferredEventRegistration> Events) DiscoverFromAssembly(string assemblyPath, string? providerName, FlowlyOptions? options = null)
     {
@@ -233,11 +249,6 @@ public static class FlowlyAzureServiceBusExtensions
 
         var primaryManifests = manifests.Where(m => m.IsPrimary).ToList();
         return primaryManifests.Count > 0 ? primaryManifests : manifests;
-    }
-
-    private static TimeSpan EmulatorMaxTtl(TimeSpan value)
-    {
-        return value > TimeSpan.FromHours(1) ? TimeSpan.FromHours(1) : value;
     }
 
     private static string FindAssemblyPath(string projectPath)

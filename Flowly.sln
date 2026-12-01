@@ -291,6 +291,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Receiver", "samples\AzureEv
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Flowly.OpenTelemetry.Tests", "tests\Flowly.OpenTelemetry.Tests\Flowly.OpenTelemetry.Tests.csproj", "{F833912B-931E-4925-8A7B-C2295EF6D85A}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Flowly.AzureServiceBus.Aspire.Tests", "tests\Flowly.AzureServiceBus.Aspire.Tests\Flowly.AzureServiceBus.Aspire.Tests.csproj", "{6B97E010-E02C-4426-9FD4-BE2FDB2DF2E8}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -1657,6 +1659,18 @@ Global
 		{F833912B-931E-4925-8A7B-C2295EF6D85A}.Release|x64.Build.0 = Release|Any CPU
 		{F833912B-931E-4925-8A7B-C2295EF6D85A}.Release|x86.ActiveCfg = Release|Any CPU
 		{F833912B-931E-4925-8A7B-C2295EF6D85A}.Release|x86.Build.0 = Release|Any CPU
+		{6B97E010-E02C-4426-9FD4-BE2FDB2DF2E8}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6B97E010-E02C-4426-9FD4-BE2FDB2DF2E8}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6B97E010-E02C-4426-9FD4-BE2FDB2DF2E8}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{6B97E010-E02C-4426-9FD4-BE2FDB2DF2E8}.Debug|x64.Build.0 = Debug|Any CPU
+		{6B97E010-E02C-4426-9FD4-BE2FDB2DF2E8}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{6B97E010-E02C-4426-9FD4-BE2FDB2DF2E8}.Debug|x86.Build.0 = Debug|Any CPU
+		{6B97E010-E02C-4426-9FD4-BE2FDB2DF2E8}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6B97E010-E02C-4426-9FD4-BE2FDB2DF2E8}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6B97E010-E02C-4426-9FD4-BE2FDB2DF2E8}.Release|x64.ActiveCfg = Release|Any CPU
+		{6B97E010-E02C-4426-9FD4-BE2FDB2DF2E8}.Release|x64.Build.0 = Release|Any CPU
+		{6B97E010-E02C-4426-9FD4-BE2FDB2DF2E8}.Release|x86.ActiveCfg = Release|Any CPU
+		{6B97E010-E02C-4426-9FD4-BE2FDB2DF2E8}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
