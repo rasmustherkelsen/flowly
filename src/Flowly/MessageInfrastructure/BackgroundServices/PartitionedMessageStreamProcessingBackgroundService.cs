@@ -17,7 +17,9 @@ namespace Flowly.MessageInfrastructure.BackgroundServices;
 ///     backpressure cannot keep the transport from stopping. Records the state of every partition this process
 ///     owns (running, waiting for an unresolved start position, halted) into the <see cref="IStreamPartitionStateRegistry" />;
 ///     the transport only reports assignment and revocation. A revocation of a partition without a loop (it never became assigned) removes only the waiting entry this service
-///     recorded for it, so a late revoke cannot delete the entry of a newer assignment.
+///     recorded for it, so a late revoke cannot delete the entry of a newer assignment. A stop that begins while the consumer is
+///     being created or started still stops it: a consumer created after the stop began is disposed without being started, and
+///     a consumer that is starting is told to cancel its start and is stopped once its start has returned.
 /// </summary>
 internal sealed class PartitionedMessageStreamProcessingBackgroundService<TMessage, THandler>(
     IMessageBusClientRegistry clientRegistry,
@@ -37,7 +39,12 @@ internal sealed class PartitionedMessageStreamProcessingBackgroundService<TMessa
     private readonly Dictionary<int, long> _waitingVersions = new();
     private readonly HashSet<int> _initializedPartitions = new();
     private readonly Lock _lock = new();
+    private readonly CancellationTokenSource _startupCancellation = new();
+    private readonly TaskCompletionSource _consumerStartCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private IPartitionedStreamConsumer<TMessage>? _consumer;
+    private bool _stopping;
+    private bool _consumerStartReturned;
+    private bool _consumerStopDeferred;
     private CancellationToken _stoppingToken;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -50,7 +57,7 @@ internal sealed class PartitionedMessageStreamProcessingBackgroundService<TMessa
         var startOffsetResolver = transportClient as IStreamStartOffsetResolver;
         MessageStreamCheckpointHelper.ThrowIfCheckpointRegisteredForInMemory<TMessage>(serviceScopeFactory, messagingSystem);
 
-        _consumer = await partitionedClient.CreatePartitionedStreamConsumer<TMessage>(
+        var consumer = await partitionedClient.CreatePartitionedStreamConsumer<TMessage>(
             handlerSettings.QueueName,
             handlerSettings.PartitionCount,
             (partition, ct) => ResolveStartPosition(partition, startOffsetResolver, ct),
@@ -60,18 +67,38 @@ internal sealed class PartitionedMessageStreamProcessingBackgroundService<TMessa
             },
             logger);
 
-        _consumer.PartitionAssigned += (partition, processor) =>
+        if (!TryPublishConsumer(consumer))
         {
-            StartPartitionLoop(partition, processor, messagingSystem);
-            return Task.CompletedTask;
-        };
+            await consumer.DisposeAsync();
+            return;
+        }
 
-        _consumer.PartitionRevoked += StopPartitionLoop;
+        using var startCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, _startupCancellation.Token);
 
-        if (_consumer is IStartPositionRetryingConsumer retryingConsumer)
-            retryingConsumer.StartPositionResolutionExhausted += RecordWaiting;
+        try
+        {
+            consumer.PartitionAssigned += (partition, processor) =>
+            {
+                StartPartitionLoop(partition, processor, messagingSystem);
+                return Task.CompletedTask;
+            };
 
-        await _consumer.StartProcessingMessages(stoppingToken);
+            consumer.PartitionRevoked += StopPartitionLoop;
+
+            if (consumer is IStartPositionRetryingConsumer retryingConsumer)
+                retryingConsumer.StartPositionResolutionExhausted += RecordWaiting;
+
+            await consumer.StartProcessingMessages(startCancellation.Token);
+        }
+        catch (OperationCanceledException) when (_startupCancellation.IsCancellationRequested || stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+        finally
+        {
+            await CompleteConsumerStart(consumer);
+        }
+
         logger.LogInformation("{HandlerName} waiting for partitioned stream messages on queue '{QueueName}' ({PartitionCount} partitions)",
             handlerSettings.HandlerName, handlerSettings.QueueName, handlerSettings.PartitionCount);
 
@@ -81,6 +108,53 @@ internal sealed class PartitionedMessageStreamProcessingBackgroundService<TMessa
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
+        }
+    }
+
+    private bool TryPublishConsumer(IPartitionedStreamConsumer<TMessage> consumer)
+    {
+        lock (_lock)
+        {
+            if (_stopping)
+                return false;
+
+            _consumer = consumer;
+            return true;
+        }
+    }
+
+    private async Task CompleteConsumerStart(IPartitionedStreamConsumer<TMessage> consumer)
+    {
+        bool stopDeferred;
+        lock (_lock)
+        {
+            _consumerStartReturned = true;
+            stopDeferred = _consumerStopDeferred;
+        }
+
+        _consumerStartCompletion.TrySetResult();
+
+        if (stopDeferred)
+            await StopAndDisposeConsumer(consumer, CancellationToken.None);
+    }
+
+    private static async Task StopAndDisposeConsumer(IPartitionedStreamConsumer<TMessage> consumer, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await consumer.StopProcessing(cancellationToken);
+        }
+        finally
+        {
+            await consumer.DisposeAsync();
+        }
+    }
+
+    private bool ConsumerRetriesStartPosition()
+    {
+        lock (_lock)
+        {
+            return _consumer is IStartPositionRetryingConsumer;
         }
     }
 
@@ -96,7 +170,7 @@ internal sealed class PartitionedMessageStreamProcessingBackgroundService<TMessa
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            if (_consumer is not IStartPositionRetryingConsumer)
+            if (!ConsumerRetriesStartPosition())
                 RecordWaiting(partition, exception);
 
             throw;
@@ -132,6 +206,12 @@ internal sealed class PartitionedMessageStreamProcessingBackgroundService<TMessa
 
     private void StartPartitionLoop(int partition, IMessageBusProcessor<TMessage> processor, string messagingSystem)
     {
+        lock (_lock)
+        {
+            if (_stopping)
+                return;
+        }
+
         var runner = new StreamPartitionRunner<TMessage, THandler>(
             processor,
             partition,
@@ -153,10 +233,21 @@ internal sealed class PartitionedMessageStreamProcessingBackgroundService<TMessa
         var runTask = runner.Run(cts.Token);
         var activeRunner = new ActiveRunner(runner, runTask, cts);
 
+        bool stoppingMeanwhile;
         lock (_lock)
         {
-            _activeRunners[partition] = activeRunner;
-            _waitingVersions.Remove(partition);
+            stoppingMeanwhile = _stopping;
+            if (!stoppingMeanwhile)
+            {
+                _activeRunners[partition] = activeRunner;
+                _waitingVersions.Remove(partition);
+            }
+        }
+
+        if (stoppingMeanwhile)
+        {
+            _ = StopUnregisteredRunner(activeRunner);
+            return;
         }
 
         _ = runTask.ContinueWith(_ =>
@@ -177,6 +268,21 @@ internal sealed class PartitionedMessageStreamProcessingBackgroundService<TMessa
             if (stillCurrent)
                 _ = DisposeEntry(activeRunner);
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private static async Task StopUnregisteredRunner(ActiveRunner entry)
+    {
+        await entry.Cts.CancelAsync();
+
+        try
+        {
+            await entry.RunTask;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        await DisposeEntry(entry);
     }
 
     private async Task StopPartitionLoop(int partition)
@@ -228,6 +334,17 @@ internal sealed class PartitionedMessageStreamProcessingBackgroundService<TMessa
 
     private async Task StopRunnersAndConsumer(CancellationToken cancellationToken)
     {
+        IPartitionedStreamConsumer<TMessage>? consumer;
+        lock (_lock)
+        {
+            _stopping = true;
+            consumer = _consumer;
+        }
+
+        await _startupCancellation.CancelAsync();
+
+        var consumerStartReturned = consumer == null || await WaitForConsumerStartToReturn(cancellationToken);
+
         List<ActiveRunner> entries;
         lock (_lock)
         {
@@ -251,10 +368,32 @@ internal sealed class PartitionedMessageStreamProcessingBackgroundService<TMessa
             await DisposeEntry(entry);
         }
 
-        if (_consumer != null)
+        if (consumer != null && TryTakeConsumerStop(consumerStartReturned))
+            await StopAndDisposeConsumer(consumer, cancellationToken);
+    }
+
+    private bool TryTakeConsumerStop(bool waitedForStart)
+    {
+        lock (_lock)
         {
-            await _consumer.StopProcessing(cancellationToken);
-            await _consumer.DisposeAsync();
+            if (waitedForStart || _consumerStartReturned)
+                return true;
+
+            _consumerStopDeferred = true;
+            return false;
+        }
+    }
+
+    private async Task<bool> WaitForConsumerStartToReturn(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _consumerStartCompletion.Task.WaitAsync(cancellationToken);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
         }
     }
 

@@ -636,6 +636,34 @@ public class RabbitMqPartitionedStreamConsumerTests
         }
 
         [Fact]
+        public async Task WhenTheStartIsCancelledWhileAPartitionIsResolving_CancelsTheResolutionSoTheStartReturns()
+        {
+            var time = new ManualTimeProvider();
+            var factory = new FakeSuperStreamConsumerFactory
+            {
+                DuringCreate = async onConsumerUpdate =>
+                {
+                    try
+                    {
+                        await onConsumerUpdate("orders-1", true);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                }
+            };
+            var rabbitMqPartitionedStreamConsumer = Build((_, _) => throw new InvalidOperationException("checkpoint store unavailable"), time, factory);
+            using var cancellation = new CancellationTokenSource();
+
+            var start = rabbitMqPartitionedStreamConsumer.StartProcessingMessages(cancellation.Token);
+            await time.WhenTimerArmed(Timings.ResolveBackoffInitial);
+            await cancellation.CancelAsync();
+
+            await start.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Single(factory.Incarnations);
+        }
+
+        [Fact]
         public async Task WhenAPartitionStaysUnresolved_RecreatesTheConsumerAfterTheBackoffAndRevokesTheLivePartitions()
         {
             var scenario = await WaitingPartitionScenario.Start();

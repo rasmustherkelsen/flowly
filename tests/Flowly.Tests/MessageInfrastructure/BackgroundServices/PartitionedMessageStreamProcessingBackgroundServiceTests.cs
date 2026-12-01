@@ -1193,6 +1193,142 @@ public class PartitionedMessageStreamProcessingBackgroundServiceTests
         }
     }
 
+    public class StopAsync
+    {
+        [Fact]
+        public async Task WhenStoppedWhileTheConsumerIsBeingCreated_DisposesTheConsumerWithoutStartingIt()
+        {
+            GatedPartitionedStreamClient? client = null;
+            var (backgroundService, consumer, _, _, _) = CreateService(
+                maxMessages: 1,
+                maxRetries: 0,
+                clientFactory: streamConsumer => client = new GatedPartitionedStreamClient(streamConsumer));
+            await backgroundService.StartAsync(CancellationToken.None);
+            await client!.CreateRequested.Task.WaitAsync(TestTimeout);
+
+            var stop = backgroundService.StopAsync(CancellationToken.None);
+            client.ReleaseCreate.TrySetResult();
+            await stop.WaitAsync(TestTimeout);
+            await backgroundService.ExecuteTask!.WaitAsync(TestTimeout);
+
+            Assert.False(consumer.Started.Task.IsCompleted);
+            Assert.True(consumer.Disposed);
+        }
+
+        [Fact]
+        public async Task WhenStoppedWhileTheConsumerIsStarting_StopsTheConsumerAfterItsStartReturned()
+        {
+            var (backgroundService, consumer, _, _, _) = CreateService(maxMessages: 1, maxRetries: 0);
+            var startEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var startCancellationRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseStart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            consumer.OnStart = async cancellationToken =>
+            {
+                cancellationToken.Register(() => startCancellationRequested.TrySetResult());
+                startEntered.TrySetResult();
+                await releaseStart.Task;
+            };
+            await backgroundService.StartAsync(CancellationToken.None);
+            await startEntered.Task.WaitAsync(TestTimeout);
+
+            var stop = backgroundService.StopAsync(CancellationToken.None);
+            await startCancellationRequested.Task.WaitAsync(TestTimeout);
+            releaseStart.TrySetResult();
+            await stop.WaitAsync(TestTimeout);
+
+            Assert.False(consumer.StopProcessingCalledWhileStarting);
+            Assert.True(consumer.StopProcessingCalled);
+            Assert.True(consumer.Disposed);
+        }
+
+        [Fact]
+        public async Task WhenStoppedWhileTheConsumerIsStarting_CancelsTheStartAndStopsTheConsumer()
+        {
+            var (backgroundService, consumer, _, _, _) = CreateService(maxMessages: 1, maxRetries: 0);
+            var startEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            consumer.OnStart = async cancellationToken =>
+            {
+                startEntered.TrySetResult();
+                await new TaskCompletionSource().Task.WaitAsync(cancellationToken);
+            };
+            await backgroundService.StartAsync(CancellationToken.None);
+            await startEntered.Task.WaitAsync(TestTimeout);
+
+            await backgroundService.StopAsync(CancellationToken.None).WaitAsync(TestTimeout);
+
+            Assert.True(consumer.StopProcessingCalled);
+            Assert.True(consumer.Disposed);
+            Assert.True(backgroundService.ExecuteTask!.IsCompletedSuccessfully);
+        }
+
+        [Fact]
+        public async Task WhenTheStopTokenExpiresWhileTheConsumerIsStarting_StopsTheConsumerOnceItsStartReturned()
+        {
+            var (backgroundService, consumer, _, _, _) = CreateService(maxMessages: 1, maxRetries: 0);
+            var startCancellationRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseStart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var startEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            consumer.OnStart = async cancellationToken =>
+            {
+                cancellationToken.Register(() => startCancellationRequested.TrySetResult());
+                startEntered.TrySetResult();
+                await releaseStart.Task;
+            };
+            await backgroundService.StartAsync(CancellationToken.None);
+            await startEntered.Task.WaitAsync(TestTimeout);
+            using var stopCancellation = new CancellationTokenSource();
+
+            var stop = backgroundService.StopAsync(stopCancellation.Token);
+            await startCancellationRequested.Task.WaitAsync(TestTimeout);
+            await stopCancellation.CancelAsync();
+            await stop.WaitAsync(TestTimeout);
+            var stoppedBeforeStartReturned = consumer.StopProcessingCalled;
+            releaseStart.TrySetResult();
+            await backgroundService.ExecuteTask!.WaitAsync(TestTimeout);
+
+            Assert.False(stoppedBeforeStartReturned);
+            Assert.True(consumer.StopProcessingCalled);
+            Assert.False(consumer.StopProcessingCalledWhileStarting);
+            Assert.True(consumer.Disposed);
+        }
+
+        [Fact]
+        public async Task WhenAPartitionIsAssignedWhileStopping_DoesNotStartAProcessingLoopForIt()
+        {
+            var (backgroundService, consumer, _, _, _) = CreateService(maxMessages: 1, maxRetries: 0);
+            var startCancellationRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            FakePartitionProcessor? processor = null;
+            consumer.OnStart = async cancellationToken =>
+            {
+                var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                cancellationToken.Register(() => cancelled.TrySetResult());
+                startCancellationRequested.TrySetResult();
+                await cancelled.Task;
+                processor = await consumer.AssignPartition(0);
+            };
+            await backgroundService.StartAsync(CancellationToken.None);
+            await startCancellationRequested.Task.WaitAsync(TestTimeout);
+
+            await backgroundService.StopAsync(CancellationToken.None).WaitAsync(TestTimeout);
+
+            Assert.NotNull(processor);
+            Assert.Equal(0, processor.ProcessMessageHandlerCount);
+        }
+
+        [Fact]
+        public async Task WhenTheConsumerHasStarted_StopsAndDisposesIt()
+        {
+            var (backgroundService, consumer, _, _, _) = CreateService(maxMessages: 1, maxRetries: 0);
+            await backgroundService.StartAsync(CancellationToken.None);
+            await consumer.Started.Task.WaitAsync(TestTimeout);
+
+            await backgroundService.StopAsync(CancellationToken.None);
+
+            Assert.True(consumer.StopProcessingCalled);
+            Assert.True(consumer.Disposed);
+        }
+    }
+
     private record TestMessage(string Payload);
 
     private sealed record Invocation(int? Partition, IReadOnlyCollection<TestMessage> Messages);
@@ -1246,7 +1382,7 @@ public class PartitionedMessageStreamProcessingBackgroundServiceTests
 
         public string MessagingSystem => "fake-partitioned-stream";
 
-        public Task<IPartitionedStreamConsumer<TMessage>> CreatePartitionedStreamConsumer<TMessage>(
+        public virtual Task<IPartitionedStreamConsumer<TMessage>> CreatePartitionedStreamConsumer<TMessage>(
             string queueName, int partitionCount, Func<int, CancellationToken, Task<StartPosition>> resolveStartPosition, MessageBusProcessorOptions options,
             ILogger logger)
         {
@@ -1279,6 +1415,22 @@ public class PartitionedMessageStreamProcessingBackgroundServiceTests
     {
         public Task<long?> ResolveStartOffset(string queueName, int? partition, StartPosition startPosition, CancellationToken cancellationToken)
             => startOffsetResolver.ResolveStartOffset(queueName, partition, startPosition, cancellationToken);
+    }
+
+    private sealed class GatedPartitionedStreamClient(FakePartitionedStreamConsumer consumer) : FakePartitionedStreamClient(consumer)
+    {
+        public TaskCompletionSource CreateRequested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseCreate { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async Task<IPartitionedStreamConsumer<TMessage>> CreatePartitionedStreamConsumer<TMessage>(
+            string queueName, int partitionCount, Func<int, CancellationToken, Task<StartPosition>> resolveStartPosition, MessageBusProcessorOptions options,
+            ILogger logger)
+        {
+            CreateRequested.TrySetResult();
+            await ReleaseCreate.Task;
+
+            return await base.CreatePartitionedStreamConsumer<TMessage>(queueName, partitionCount, resolveStartPosition, options, logger);
+        }
     }
 
     private sealed class StreamOnlyPartitionedClient(FakePartitionedStreamConsumer consumer) : IPartitionedStreamCapableMessageBusClient
@@ -1323,23 +1475,44 @@ public class PartitionedMessageStreamProcessingBackgroundServiceTests
         public FakePartitionedStreamClient? Client { get; set; }
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool StopProcessingCalled { get; private set; }
+        public bool Disposed { get; private set; }
+        public bool StopProcessingCalledWhileStarting { get; private set; }
+        public Func<CancellationToken, Task>? OnStart { get; set; }
+
+        private volatile bool _starting;
 
         public event Func<int, IMessageBusProcessor<TestMessage>, Task>? PartitionAssigned;
         public event Func<int, Task>? PartitionRevoked;
 
-        public Task StartProcessingMessages(CancellationToken cancellationToken = default)
+        public async Task StartProcessingMessages(CancellationToken cancellationToken = default)
         {
+            _starting = true;
+
+            try
+            {
+                if (OnStart != null)
+                    await OnStart(cancellationToken);
+            }
+            finally
+            {
+                _starting = false;
+            }
+
             Started.TrySetResult();
-            return Task.CompletedTask;
         }
 
         public Task StopProcessing(CancellationToken cancellationToken)
         {
             StopProcessingCalled = true;
+            StopProcessingCalledWhileStarting |= _starting;
             return Task.CompletedTask;
         }
 
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            return ValueTask.CompletedTask;
+        }
 
         public async Task<FakePartitionProcessor> AssignPartition(int partition)
         {
@@ -1362,6 +1535,7 @@ public class PartitionedMessageStreamProcessingBackgroundServiceTests
         private readonly List<Func<IReceivedMessage<TestMessage>, CancellationToken, Task>> _messageHandlers = [];
 
         public int DisposeAsyncCallCount { get; private set; }
+        public int ProcessMessageHandlerCount => _messageHandlers.Count;
         public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public event Func<IReceivedMessage<TestMessage>, CancellationToken, Task> ProcessMessage

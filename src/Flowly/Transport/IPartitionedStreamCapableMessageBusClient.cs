@@ -84,8 +84,14 @@ public interface IPartitionedStreamConsumer<TMessage> : IAsyncDisposable
 
     /// <summary>
     ///     Begins consuming. Called once by the background service during application start.
+    ///     <see cref="StopProcessing" /> and <see cref="IAsyncDisposable.DisposeAsync" /> are called only after this method has returned,
+    ///     even when the host stops while it is running, and <see cref="IAsyncDisposable.DisposeAsync" /> alone is called on a consumer that
+    ///     was created but never started.
     /// </summary>
-    /// <param name="cancellationToken">A cancellation token that can be used to stop consuming.</param>
+    /// <param name="cancellationToken">
+    ///     A cancellation token that is cancelled when the host stops while this method is running. It limits the start only and is
+    ///     not guaranteed to stay valid after this method has returned; use <see cref="StopProcessing" /> to stop consuming.
+    /// </param>
     Task StartProcessingMessages(CancellationToken cancellationToken = default);
 
     /// <summary>
