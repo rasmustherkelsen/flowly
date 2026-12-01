@@ -351,29 +351,43 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
 
         try
         {
-            var jobType = await jobStateDataContext.JobTypes
-                .AsNoTracking()
-                .FirstOrDefaultAsync(x => x.Name == jobTypeName);
+            var jobTypeId = await FindJobTypeId(jobStateDataContext, jobTypeName) ?? await InsertJobType(jobStateDataContext, jobTypeName);
 
-            if (jobType == null)
-            {
-                jobType = new JobType
-                {
-                    Name = jobTypeName
-                };
+            JobTypeCache.TryAdd(jobTypeName, jobTypeId);
 
-                jobStateDataContext.JobTypes.Add(jobType);
-
-                await jobStateDataContext.SaveChangesAsync();
-            }
-
-            JobTypeCache.TryAdd(jobTypeName, jobType.Id);
-
-            return jobType.Id;
+            return jobTypeId;
         }
         finally
         {
             ReadSemaphore.Release();
         }
     }
+
+    private static async Task<long> InsertJobType(JobStateDataContext jobStateDataContext, string jobTypeName)
+    {
+        var jobTypeEntry = jobStateDataContext.JobTypes.Add(new JobType { Name = jobTypeName });
+
+        try
+        {
+            await jobStateDataContext.SaveChangesAsync();
+
+            return jobTypeEntry.Entity.Id;
+        }
+        catch (DbUpdateException)
+        {
+            jobTypeEntry.State = EntityState.Detached;
+
+            if (await FindJobTypeId(jobStateDataContext, jobTypeName) is not { } concurrentlyCreatedJobTypeId)
+                throw;
+
+            return concurrentlyCreatedJobTypeId;
+        }
+    }
+
+    private static Task<long?> FindJobTypeId(JobStateDataContext jobStateDataContext, string jobTypeName)
+        => jobStateDataContext.JobTypes
+            .AsNoTracking()
+            .Where(x => x.Name == jobTypeName)
+            .Select(x => (long?)x.Id)
+            .FirstOrDefaultAsync();
 }

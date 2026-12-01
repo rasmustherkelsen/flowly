@@ -101,6 +101,22 @@ public class JobStateRepositoryTests
             var count = await context.JobTypes.CountAsync(t => t.Name == typeName);
             Assert.Equal(1, count);
         }
+
+        [Fact]
+        public async Task WhenJobTypeIsCreatedConcurrently_StoresJobWithExistingJobType()
+        {
+            var runBeforeCommandInterceptor = new RunBeforeCommandInterceptor("INSERT INTO \"JobTypes\"");
+            using var factory = new SqliteDbContextFactory(runBeforeCommandInterceptor);
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = new JobId();
+            var typeName = UniqueTypeName();
+            runBeforeCommandInterceptor.Action = () => InsertJobType(factory, typeName);
+
+            await jobStateRepository.CreateJobState(new Flowly.Jobs.Messages.FlowlysysCreateJobStateMessage(jobId, typeName, "desc", BaseTime));
+
+            Assert.Null(runBeforeCommandInterceptor.Action);
+            Assert.Equal(await GetJobTypeId(factory, typeName), (await GetJob(factory, jobId)).JobTypeId);
+        }
     }
 
     public class TryRecordTrigger
@@ -255,6 +271,24 @@ public class JobStateRepositoryTests
 
     public class FlowlysysCreateRecurringJobStateMessage
     {
+        [Fact]
+        public async Task WhenJobTypeIsCreatedConcurrently_StoresRecurringJobWithExistingJobType()
+        {
+            var runBeforeCommandInterceptor = new RunBeforeCommandInterceptor("INSERT INTO \"JobTypes\"");
+            using var factory = new SqliteDbContextFactory(runBeforeCommandInterceptor);
+            var jobStateRepository = new JobStateRepository(factory);
+            var jobId = new JobId();
+            var typeName = UniqueTypeName();
+            runBeforeCommandInterceptor.Action = () => InsertJobType(factory, typeName);
+
+            await jobStateRepository.CreateRecurringJobState(
+                new Flowly.Jobs.Messages.FlowlysysCreateRecurringJobStateMessage(typeName, "desc", BaseTime, "0 2 * * *"),
+                jobId);
+
+            Assert.Null(runBeforeCommandInterceptor.Action);
+            Assert.Equal(await GetJobTypeId(factory, typeName), (await GetJob(factory, jobId)).JobTypeId);
+        }
+
         [Fact]
         public async Task WhenJobTypeDoesNotExist_CreatesNewRecurringJob()
         {
@@ -1843,6 +1877,19 @@ public class JobStateRepositoryTests
     }
 
     private static string UniqueTypeName() => $"JobType_{Guid.NewGuid():N}";
+
+    private static async Task InsertJobType(SqliteDbContextFactory factory, string typeName)
+    {
+        await using var context = await factory.CreateDbContextAsync();
+        context.JobTypes.Add(new JobType { Name = typeName });
+        await context.SaveChangesAsync();
+    }
+
+    private static async Task<long> GetJobTypeId(SqliteDbContextFactory factory, string typeName)
+    {
+        await using var context = await factory.CreateDbContextAsync();
+        return await context.JobTypes.AsNoTracking().Where(t => t.Name == typeName).Select(t => t.Id).SingleAsync();
+    }
 
     private static async Task<JobId> SeedJob(
         SqliteDbContextFactory factory,
