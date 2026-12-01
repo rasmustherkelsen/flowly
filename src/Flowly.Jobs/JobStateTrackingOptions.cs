@@ -7,13 +7,15 @@ namespace Flowly.Jobs;
 public class JobStateTrackingOptions
 {
     /// <summary>
-    ///     Gets or sets the duration after which completed jobs should be deleted from the system. If this value is null,
+    ///     Gets or sets the duration after which completed jobs should be deleted from the system, measured from the time
+    ///     the job ended. Deleting a job also deletes its saved custom state and alive status. If this value is null,
     ///     completed jobs will not be automatically deleted.
     /// </summary>
     public TimeSpan? DeleteCompletedJobsAfter { get; set; }
 
     /// <summary>
-    ///     Gets or sets the duration after which failed jobs should be deleted from the system. If this value is null, failed
+    ///     Gets or sets the duration after which failed jobs should be deleted from the system, measured from the time
+    ///     the job ended. Deleting a job also deletes its saved custom state and alive status. If this value is null, failed
     ///     jobs will not be automatically deleted.
     /// </summary>
     public TimeSpan? DeleteFailedJobsAfter { get; set; }

@@ -3,6 +3,7 @@ using Flowly.MessageInfrastructure.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Flowly.InMemory.Tests;
 
@@ -103,6 +104,21 @@ public class InMemoryRegistrationTests
             builder.UseInMemory(name: "secondary");
 
             Assert.Equal(2, registry.GetAll().Count);
+        }
+
+        [Fact]
+        public void SecondCallWithName_RegistersOneHostedSchedulerPerProvider()
+        {
+            var (builder, _) = CreateBuilder();
+
+            builder.UseInMemory();
+            builder.UseInMemory(name: "secondary");
+
+            using var serviceProvider = builder.Services.BuildServiceProvider();
+            var schedulers = serviceProvider.GetServices<IHostedService>().OfType<InMemoryScheduler>().ToList();
+
+            Assert.Equal(2, schedulers.Count);
+            Assert.NotSame(schedulers[0], schedulers[1]);
         }
     }
 

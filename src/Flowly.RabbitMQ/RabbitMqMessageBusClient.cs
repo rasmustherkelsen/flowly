@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using RabbitMQ.Client;
 
 namespace Flowly.RabbitMQ;
@@ -12,6 +13,8 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
     private readonly SemaphoreSlim _senderLock = new(1, 1);
     private readonly ConcurrentDictionary<string, IMessageBusSender> _senders = new();
     private readonly IStreamStartOffsetResolver _startOffsetResolver = new RabbitMqStreamStartOffsetResolver(new RabbitMqStreamOffsetProbe(connectionPool));
+
+    internal ILogger Logger { get; set; } = NullLogger.Instance;
 
     public async Task<IMessageBusSender> CreateEventPublisher(string topicName)
     {
@@ -53,7 +56,7 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
 
         var channel = await connection.CreateChannelAsync(channelOptions);
 
-        return new RabbitMqEventProcessor<TEvent>(channel, perHandlerQueueName, options);
+        return new RabbitMqEventProcessor<TEvent>(channel, perHandlerQueueName, options, CreateRecoverySettings(connection, options.MaxConcurrentCalls));
     }
 
     public Task<IMessageBusSender> CreateEventRetrySender(string topicName, string subscriptionName)
@@ -92,8 +95,9 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
     public async Task<IMessageBusReceiver> CreateReceiver(string queueName)
     {
         var connection = await connectionPool.GetConsumerConnection();
-        var channel = await connection.CreateChannelAsync();
-        return new RabbitMqMessageBusReceiver(channel, queueName);
+        var channel = await connection.CreateChannelAsync(new CreateChannelOptions(false, false, consumerDispatchConcurrency: 1));
+
+        return new RabbitMqMessageBusReceiver(channel, queueName, CreateRecoverySettings(connection, 1));
     }
 
     public async Task<IMessageBusProcessor<TMessage>> CreateProcessor<TMessage>(string queueName, MessageBusProcessorOptions options)
@@ -106,29 +110,24 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
 
         var channel = await connection.CreateChannelAsync(channelOptions);
 
-        return new RabbitMqMessageBusProcessor<TMessage>(channel, queueName, options);
+        return new RabbitMqMessageBusProcessor<TMessage>(channel, queueName, options, recoverySettings: CreateRecoverySettings(connection, options.MaxConcurrentCalls));
     }
 
     public async Task<IMessageBusProcessor<TMessage>> CreateStreamProcessor<TMessage>(string queueName, StartPosition startPosition, MessageBusProcessorOptions options)
     {
         var connection = await connectionPool.GetConsumerConnection();
-        var channelOptions = new CreateChannelOptions(
-            false,
-            false,
-            consumerDispatchConcurrency: (ushort)Math.Max(1, options.MaxConcurrentCalls));
+        var channel = await connection.CreateChannelAsync(new CreateChannelOptions(false, false, consumerDispatchConcurrency: 1));
 
-        var channel = await connection.CreateChannelAsync(channelOptions);
-
-        var consumeArguments = new Dictionary<string, object?>
-        {
-            [StreamOffsetHeader.Name] = startPosition.Match<object>(
+        return new RabbitMqMessageBusProcessor<TMessage>(
+            channel,
+            queueName,
+            options,
+            new RabbitMqStreamResumeOffset(startPosition.Match<object>(
                 () => "first",
                 () => "next",
                 offset => offset,
-                timestamp => AmqpStreamOffset.Timestamp(timestamp))
-        };
-
-        return new RabbitMqMessageBusProcessor<TMessage>(channel, queueName, options, consumeArguments);
+                timestamp => AmqpStreamOffset.Timestamp(timestamp))),
+            CreateRecoverySettings(connection, 1));
     }
 
     public async Task<IPartitionedStreamConsumer<TMessage>> CreatePartitionedStreamConsumer<TMessage>(
@@ -160,7 +159,7 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
 
         var channel = await connection.CreateChannelAsync(channelOptions);
 
-        return new RabbitMqExecutionLaneProcessor(channel, queueName, laneFilter, options);
+        return new RabbitMqExecutionLaneProcessor(channel, queueName, laneFilter, options, CreateRecoverySettings(connection, 1));
     }
 
     public async Task<IMessageBusSender> CreateMessageBusSender(string queueName)
@@ -209,6 +208,15 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
 
         return result.MessageCount;
     }
+
+    private RabbitMqChannelRecoverySettings CreateRecoverySettings(IConnection connection, int maxConcurrentCalls)
+        => new(
+            async cancellationToken => connection.IsOpen
+                ? await connection.CreateChannelAsync(new CreateChannelOptions(false, false, consumerDispatchConcurrency: (ushort)Math.Max(1, maxConcurrentCalls)), cancellationToken)
+                : null,
+            () => connection.IsOpen,
+            () => Logger,
+            RabbitMqChannelRecoverySettings.DefaultRetryDelay);
 
     public async ValueTask DisposeAsync()
     {

@@ -135,6 +135,47 @@ public class MessageSubmitterRegistrationExtensionsTests
             Assert.Null(primaryClient.CreatedSenderForQueue);
         }
 
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public async Task WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var primaryClient = new FakeMessageBusClient(new FakeMessageBusSender());
+            var secondaryClient = new FakeMessageBusClient(new FakeMessageBusSender());
+            var flowlyBuilder = CreateBuilder("primary", registeredProviderName, primaryClient, secondaryClient);
+
+            flowlyBuilder.AddMessageSubmitter<CapitalizedAffinityMessage>();
+
+            await ResolveSubmitter<CapitalizedAffinityMessage>(flowlyBuilder).Submit(new CapitalizedAffinityMessage());
+            Assert.Equal("capitalized-affinity", secondaryClient.CreatedSenderForQueue);
+            Assert.Null(primaryClient.CreatedSenderForQueue);
+        }
+
+        [Fact]
+        public void AfterMessageStreamHandlerForTheSameType_ThrowsNamingBothRegistrationsAndTheProvider()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageStreamHandler<OrderPlaced, OrderPlacedStreamHandler>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => flowlyBuilder.AddMessageSubmitter<OrderPlaced>());
+
+            Assert.Contains("'order-placed' on provider 'primary'", exception.Message);
+            Assert.Contains("as a message stream by AddMessageStreamHandler<OrderPlaced, OrderPlacedStreamHandler>()", exception.Message);
+            Assert.Contains("as a queue by AddMessageSubmitter<OrderPlaced>()", exception.Message);
+        }
+
+        [Fact]
+        public void AfterMessageRecorderForTheSameType_IsIgnoredWithoutThrowing()
+        {
+            var flowlyBuilder = FakeQueueAndStreamFlowlyBuilder.WithProviders("primary");
+            flowlyBuilder.AddMessageRecorder<OrderPlaced>();
+
+            flowlyBuilder.AddMessageSubmitter<OrderPlaced>();
+
+            Assert.Single(flowlyBuilder.Services, s => s.ServiceType == typeof(IMessageSubmitter<OrderPlaced>));
+            Assert.True(StreamQueueManifest.GetOrCreate(flowlyBuilder.Services).IsStreamQueue("order-placed"));
+        }
+
         [Fact]
         public void ReturnsTheBuilder_ForFluentChaining()
         {
@@ -169,4 +210,14 @@ public class MessageSubmitterRegistrationExtensionsTests
 
     [ProviderAffinity("secondary")]
     private record AffinityMessage;
+
+    private class OrderPlacedStreamHandler : MessageStreamHandler<OrderPlaced>
+    {
+        public override void Configure(MessageStreamHandlerOptions options) => options.StartPosition = StartPosition.First();
+
+        public override Task Handle(IMessageStreamContext<OrderPlaced> messageContext) => Task.CompletedTask;
+    }
+
+    [ProviderAffinity("Secondary")]
+    private record CapitalizedAffinityMessage;
 }

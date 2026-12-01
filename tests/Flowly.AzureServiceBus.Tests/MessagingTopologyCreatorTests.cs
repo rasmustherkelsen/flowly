@@ -68,6 +68,23 @@ public class MessagingTopologyCreatorTests
         }
 
         [Fact]
+        public async Task WhenReplyQueueDoesNotExist_CreatesQueueWithBrokerDefaults()
+        {
+            var adminClient = new FakeServiceBusAdministrationClient { QueueExists = false };
+            var messagingTopologyCreator = new MessagingTopologyCreator(CreateServiceBusClient("real.servicebus.windows.net"), adminClient);
+
+            await messagingTopologyCreator.CreateTopology([new FakeReplyQueueDescription("ask-reply-caller")], CancellationToken.None);
+
+            var defaults = new CreateQueueOptions("ask-reply-caller");
+            var createQueueOptions = Assert.Single(adminClient.CreatedQueues);
+            Assert.Equal("ask-reply-caller", createQueueOptions.Name);
+            Assert.False(createQueueOptions.DeadLetteringOnMessageExpiration);
+            Assert.Equal(defaults.DefaultMessageTimeToLive, createQueueOptions.DefaultMessageTimeToLive);
+            Assert.Equal(defaults.LockDuration, createQueueOptions.LockDuration);
+            Assert.False(createQueueOptions.RequiresSession);
+        }
+
+        [Fact]
         public async Task WhenMultipleQueuesDoNotExist_CreatesEachQueue()
         {
             var adminClient = new FakeServiceBusAdministrationClient { QueueExists = false };
@@ -216,6 +233,14 @@ public class MessagingTopologyCreatorTests
         public bool RequiresSession { get; }
     }
 
+    private record FakeReplyQueueDescription(string Name) : IReplyQueueDescription
+    {
+        public TimeSpan DefaultMessageTimeToLive { get; } = TimeSpan.FromDays(1);
+        public bool DeadLetterOnMessageExpiration { get; } = true;
+        public TimeSpan LockDuration { get; } = TimeSpan.FromMinutes(5);
+        public bool RequiresSession { get; } = true;
+    }
+
     private record FakeEventDescription(string TopicName) : IEventDescription
     {
         public TimeSpan? DefaultMessageTimeToLive { get; }
@@ -238,7 +263,8 @@ public class MessagingTopologyCreatorTests
         public Exception? ThrowOnCreateTopic { get; set; }
         public Exception? ThrowOnCreateSubscription { get; set; }
         public Exception? ThrowOnCreateRule { get; set; }
-        public int CreateQueueCallCount { get; private set; }
+        public int CreateQueueCallCount => CreatedQueues.Count;
+        public List<CreateQueueOptions> CreatedQueues { get; } = [];
         public int CreateTopicCallCount { get; private set; }
         public int CreateSubscriptionCallCount { get; private set; }
         public int CreateRuleCallCount { get; private set; }
@@ -249,7 +275,7 @@ public class MessagingTopologyCreatorTests
 
         public override Task<Response<QueueProperties>> CreateQueueAsync(CreateQueueOptions options, CancellationToken cancellationToken = default)
         {
-            CreateQueueCallCount++;
+            CreatedQueues.Add(options);
 
             if (ThrowOnCreateQueue is not null)
                 throw ThrowOnCreateQueue;

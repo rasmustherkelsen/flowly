@@ -16,7 +16,9 @@ internal static class ServiceBusReceivedMessagePropertiesMapper
         ReplyTo: string.IsNullOrEmpty(message.ReplyTo) ? null : message.ReplyTo,
         DeliveryCount: message.DeliveryCount)
     {
-        CustomProperties = CustomMessageProperties.Read(message.ApplicationProperties!)
+        CustomProperties = CustomMessageProperties.Read(message.ApplicationProperties!),
+        StartBefore = GetStartBefore(message.ApplicationProperties),
+        Redelivered = message.DeliveryCount > 1
     };
 
     private static int GetRetryCount(IReadOnlyDictionary<string, object> applicationProperties)
@@ -29,6 +31,18 @@ internal static class ServiceBusReceivedMessagePropertiesMapper
             long l => (int)l,
             byte[] { Length: 4 } b => BinaryPrimitives.ReadInt32LittleEndian(b),
             _ => 0
+        };
+    }
+
+    private static DateTimeOffset? GetStartBefore(IReadOnlyDictionary<string, object> applicationProperties)
+    {
+        if (!applicationProperties.TryGetValue(FlowlyMessageProperties.StartBefore, out var value)) return null;
+
+        return value switch
+        {
+            long l => DateTimeOffset.FromUnixTimeMilliseconds(l),
+            int i => DateTimeOffset.FromUnixTimeMilliseconds(i),
+            _ => null
         };
     }
 

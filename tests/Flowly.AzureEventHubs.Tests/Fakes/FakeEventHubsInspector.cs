@@ -7,13 +7,26 @@ internal sealed class FakeEventHubsInspector(
     EventHubsPartitionState? partitionState = null,
     bool neverCompletes = false) : IEventHubsInspector
 {
-    public int Calls { get; private set; }
+    private readonly Lock _gate = new();
+    private readonly List<string> _requestedPartitionStates = [];
+    private int _calls;
 
-    public List<string> RequestedPartitionStates { get; } = [];
+    public int Calls => Volatile.Read(ref _calls);
+
+    public IReadOnlyList<string> RequestedPartitionStates
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _requestedPartitionStates];
+            }
+        }
+    }
 
     public Task<EventHubsInfo> GetEventHubInfo(CancellationToken cancellationToken)
     {
-        Calls++;
+        Interlocked.Increment(ref _calls);
 
         if (neverCompletes)
             return NeverCompleting(cancellationToken);
@@ -25,7 +38,10 @@ internal sealed class FakeEventHubsInspector(
 
     public Task<EventHubsPartitionState> GetPartitionState(string partitionId, CancellationToken cancellationToken)
     {
-        RequestedPartitionStates.Add(partitionId);
+        lock (_gate)
+        {
+            _requestedPartitionStates.Add(partitionId);
+        }
 
         return failure is null
             ? Task.FromResult(partitionState ?? throw new InvalidOperationException("No partition state configured."))

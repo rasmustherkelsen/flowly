@@ -5,7 +5,7 @@ namespace Flowly.MessageInfrastructure.Registration;
 internal sealed class MessagingTopologyCreatorRegistry : IMessagingTopologyCreatorRegistry
 {
     private readonly Dictionary<string, IMessagingTopologyCreator> _creators
-        = new(StringComparer.OrdinalIgnoreCase);
+        = new(ProviderNames.Comparer);
 
     public void Register(string providerName, IMessagingTopologyCreator creator)
     {

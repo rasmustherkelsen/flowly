@@ -13,8 +13,10 @@ internal class FakeJobStateRepository : IJobStateRepository
     public List<FlowlysysJobFailedMessage> FailedJobs { get; } = [];
     public List<TimeSpan> CompletedJobsRemovedOlderThan { get; } = [];
     public List<TimeSpan> FailedJobsRemovedOlderThan { get; } = [];
-    public List<TimeSpan> UncompletedFailedOlderThan { get; } = [];
+    public List<TimeSpan> HungJobThresholds { get; } = [];
+    public List<TimeSpan> OrphanedJobAliveStatusesRemovedOlderThan { get; } = [];
     public List<JobQuery> QueriesExecuted { get; } = [];
+    public int JobsNotStartedBeforeDeadlineFailedCount { get; private set; }
 
     public IReadOnlyCollection<RecurringJob> RecurringJobsToReturn { get; set; } = [];
     public IReadOnlyCollection<JobInfo> JobInfosToReturn { get; set; } = [];
@@ -26,10 +28,12 @@ internal class FakeJobStateRepository : IJobStateRepository
         return Task.CompletedTask;
     }
 
-    public Task CreateRecurringJobState(FlowlysysCreateRecurringJobStateMessage flowlysysCreateRecurringJobStateMessage, JobId jobId)
+    public JobId? StoredRecurringJobId { get; set; }
+
+    public Task<JobId> CreateRecurringJobState(FlowlysysCreateRecurringJobStateMessage flowlysysCreateRecurringJobStateMessage, JobId jobId)
     {
         CreatedRecurringJobStates.Add((flowlysysCreateRecurringJobStateMessage, jobId));
-        return Task.CompletedTask;
+        return Task.FromResult(StoredRecurringJobId ?? jobId);
     }
 
     public Task UpdateJobState(FlowlysysUpdateJobStateMessage flowlysysUpdateJobStateMessage)
@@ -56,10 +60,35 @@ internal class FakeJobStateRepository : IJobStateRepository
         return Task.CompletedTask;
     }
 
+    public Task RemoveOrphanedJobAliveStatusesOlderThan(TimeSpan age)
+    {
+        OrphanedJobAliveStatusesRemovedOlderThan.Add(age);
+        return Task.CompletedTask;
+    }
+
     public Task<IReadOnlyCollection<RecurringJob>> GetRecurringJobs()
     {
         OnGetRecurringJobsCalled?.Invoke();
         return Task.FromResult(RecurringJobsToReturn);
+    }
+
+    public Action? OnTryRecordTriggerCalled { get; set; }
+
+    public Task<bool> TryRecordTrigger(RecurringJob recurringJob, DateTimeOffset triggered)
+    {
+        OnTryRecordTriggerCalled?.Invoke();
+
+        var stored = RecurringJobsToReturn.SingleOrDefault(x => x.JobId == recurringJob.JobId);
+        if (stored == null || stored.Started != recurringJob.Started || stored.Completed != recurringJob.Completed || stored.Triggered != recurringJob.Triggered)
+            return Task.FromResult(false);
+
+        RecurringJobsToReturn = RecurringJobsToReturn
+            .Select(x => x.JobId == stored.JobId
+                ? new RecurringJob(x.JobId, x.JobTypeName, x.Description, x.CronExpression, x.Created, x.Started, x.Completed, triggered)
+                : x)
+            .ToList();
+
+        return Task.FromResult(true);
     }
 
     public Task<IReadOnlyCollection<JobInfo>> Query(JobQuery query)
@@ -68,9 +97,15 @@ internal class FakeJobStateRepository : IJobStateRepository
         return Task.FromResult(JobInfosToReturn);
     }
 
-    public Task FailUncompletedJobsOlderThan(TimeSpan age)
+    public Task FailHungJobs(TimeSpan threshold)
     {
-        UncompletedFailedOlderThan.Add(age);
+        HungJobThresholds.Add(threshold);
+        return Task.CompletedTask;
+    }
+
+    public Task FailJobsNotStartedBeforeDeadline()
+    {
+        JobsNotStartedBeforeDeadlineFailedCount++;
         return Task.CompletedTask;
     }
 }

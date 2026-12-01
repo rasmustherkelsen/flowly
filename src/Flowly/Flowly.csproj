@@ -26,6 +26,8 @@
         <InternalsVisibleTo Include="Flowly.AzureEventHubs.Tests" />
         <InternalsVisibleTo Include="Flowly.ManagementApi" />
         <InternalsVisibleTo Include="Flowly.ManagementApi.Tests" />
+        <InternalsVisibleTo Include="Flowly.Dashboard" />
+        <InternalsVisibleTo Include="Flowly.Dashboard.Tests" />
     </ItemGroup>
 
     <ItemGroup>

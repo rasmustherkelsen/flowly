@@ -15,7 +15,7 @@ namespace Flowly.Jobs.SQLite.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.7");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.11");
 
             modelBuilder.Entity("Flowly.Jobs.DatabaseModel.CustomJobState", b =>
                 {
@@ -40,6 +40,10 @@ namespace Flowly.Jobs.SQLite.Migrations
                     b.Property<long?>("Completed")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("CorrelationId")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
                     b.Property<long>("Created")
                         .HasColumnType("INTEGER");
 
@@ -56,6 +60,9 @@ namespace Flowly.Jobs.SQLite.Migrations
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("TEXT");
+
+                    b.Property<int?>("EndedAttempt")
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("FaultReason")
                         .HasMaxLength(1024)
@@ -75,12 +82,26 @@ namespace Flowly.Jobs.SQLite.Migrations
                     b.Property<int>("RetryAttempt")
                         .HasColumnType("INTEGER");
 
+                    b.Property<long?>("StartBefore")
+                        .HasColumnType("INTEGER");
+
                     b.Property<long?>("Started")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("SubmittedBy")
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("Triggered")
                         .HasColumnType("INTEGER");
 
                     b.HasKey("JobIdentifier");
 
+                    b.HasIndex("CorrelationId");
+
                     b.HasIndex("JobTypeId");
+
+                    b.HasIndex("SubmittedBy", "Created");
 
                     b.ToTable("Jobs");
                 });

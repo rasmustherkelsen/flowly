@@ -45,6 +45,15 @@ public class RabbitMqRetryTopologyValidatorTests
         }
 
         [Fact]
+        public async Task WithReplyQueue_DoesNotRequireRetryQueue()
+        {
+            var pool = new FakeConnectionPool(new FailingChannel());
+            var validator = new RabbitMqRetryTopologyValidator("rabbitmq", pool);
+
+            await validator.Validate([new FakeReplyQueueDescription("ask-reply-caller")], CancellationToken.None);
+        }
+
+        [Fact]
         public async Task WithEmptyQueueDescriptions_DoesNotThrow()
         {
             var pool = new FakeConnectionPool();
@@ -123,6 +132,14 @@ public class RabbitMqRetryTopologyValidatorTests
     {
         public TimeSpan DefaultMessageTimeToLive => TimeSpan.FromDays(1);
         public bool DeadLetterOnMessageExpiration => true;
+        public TimeSpan LockDuration => TimeSpan.FromMinutes(5);
+        public bool RequiresSession => false;
+    }
+
+    private record FakeReplyQueueDescription(string Name) : IReplyQueueDescription
+    {
+        public TimeSpan DefaultMessageTimeToLive => TimeSpan.FromDays(1);
+        public bool DeadLetterOnMessageExpiration => false;
         public TimeSpan LockDuration => TimeSpan.FromMinutes(5);
         public bool RequiresSession => false;
     }

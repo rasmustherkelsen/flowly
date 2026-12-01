@@ -4,6 +4,7 @@ using Flowly.MessageInfrastructure;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.MessageInfrastructure.Senders;
 using Flowly.MessageInfrastructure.SendSteps;
+using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -56,6 +57,63 @@ public class SubmitterRegistrationExtensionsTests
             Assert.Empty(client.CreatedSenders);
         }
 
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public async Task WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var client = new FakeMessageBusClient();
+            var builder = CreateBuilder(client, registeredProviderName);
+            builder.Services.AddSingleton<IMessageSender>(new FakeMessageSender());
+            builder.Services.AddSingleton<ISendStepRunner>(SendStepRunner.None);
+
+            builder.AddJobSubmitter<SecondaryJobMessage>();
+
+            using var serviceProvider = builder.Services.BuildServiceProvider();
+            await serviceProvider.GetRequiredService<IJobSubmitter<SecondaryJobMessage>>().SubmitJob(new SecondaryJobMessage());
+            Assert.Equal(["secondary-job"], client.CreatedSenders);
+        }
+
+        [Fact]
+        public void AfterMessageRecorderForTheSameType_ThrowsNamingBothRegistrationsAndTheProvider()
+        {
+            var builder = FakeQueueAndStreamFlowlyBuilder.WithProvider("in-memory");
+            builder.AddMessageRecorder<SomeJobMessage>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => builder.AddJobSubmitter<SomeJobMessage>());
+
+            Assert.Contains("'some-job' on provider 'in-memory'", exception.Message);
+            Assert.Contains("as a message stream by AddMessageRecorder<SomeJobMessage>()", exception.Message);
+            Assert.Contains("as a queue by AddJobSubmitter<SomeJobMessage>()", exception.Message);
+        }
+
+        [Fact]
+        public void BeforeMessageRecorderForTheSameType_MakesTheRecorderThrow()
+        {
+            var builder = FakeQueueAndStreamFlowlyBuilder.WithProvider("in-memory");
+            builder.AddJobSubmitter<SomeJobMessage>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => builder.AddMessageRecorder<SomeJobMessage>());
+
+            Assert.Contains("as a message stream by AddMessageRecorder<SomeJobMessage>()", exception.Message);
+            Assert.Contains("as a queue by AddJobSubmitter<SomeJobMessage>()", exception.Message);
+        }
+
+        [Fact]
+        public async Task RegisteredJobSubmitterUsesSubmitterInstrumentationFromTheContainer()
+        {
+            var builder = CreateBuilder(new FakeMessageBusClient());
+            builder.Services.AddSingleton<IMessageSender>(new FakeMessageSender());
+            builder.Services.AddSingleton<ISendStepRunner>(SendStepRunner.None);
+
+            builder.AddJobSubmitter<SomeJobMessage>();
+
+            using var serviceProvider = builder.Services.BuildServiceProvider();
+            await serviceProvider.GetRequiredService<IJobSubmitter<SomeJobMessage>>().SubmitJob(new SomeJobMessage());
+            var fakeSubmitterInstrumentation = (FakeSubmitterInstrumentation)serviceProvider.GetRequiredService<ISubmitterInstrumentation>();
+            Assert.Equal("some-job", Assert.Single(fakeSubmitterInstrumentation.Started).QueueName);
+        }
+
         [Fact]
         public void WithStreamOnlyProvider_ThrowsDescriptiveError()
         {
@@ -68,12 +126,13 @@ public class SubmitterRegistrationExtensionsTests
         }
     }
 
-    private static IFlowlyBuilder CreateBuilder(ITransportClient client)
+    private static IFlowlyBuilder CreateBuilder(ITransportClient client, string providerName = "primary")
     {
         var services = new ServiceCollection();
         var registry = new MessageBusClientRegistry();
-        registry.Register("primary", client, null);
+        registry.Register(providerName, client, null);
         services.AddSingleton<IMessageBusClientRegistry>(registry);
+        services.AddSingleton<ISubmitterInstrumentation>(new FakeSubmitterInstrumentation());
 
         return new StubFlowlyBuilder(services);
     }
@@ -95,5 +154,12 @@ public class SubmitterRegistrationExtensionsTests
     {
         public string Description => "some description";
         public string JobTypeName => "SomeJob";
+    }
+
+    [ProviderAffinity("Secondary")]
+    private record SecondaryJobMessage : IJobMessage
+    {
+        public string Description => "secondary description";
+        public string JobTypeName => "SecondaryJob";
     }
 }

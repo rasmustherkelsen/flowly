@@ -57,6 +57,17 @@ public class InMemoryReceivedMessageTests
         }
 
         [Fact]
+        public void WithStartBeforeProperty_ExtractsStartBefore()
+        {
+            var startBefore = new DateTimeOffset(2025, 1, 2, 3, 4, 5, TimeSpan.Zero);
+            var envelope = BuildEnvelope(applicationProperties: new Dictionary<string, object> { [FlowlyMessageProperties.StartBefore] = startBefore.ToUnixTimeMilliseconds() });
+            var receivedMessage = new InMemoryReceivedMessage<TestPayload>(envelope, Channel.CreateUnbounded<InMemoryEnvelope>());
+
+            Assert.Equal(startBefore, receivedMessage.Properties.StartBefore);
+            Assert.Empty(receivedMessage.Properties.CustomProperties);
+        }
+
+        [Fact]
         public void WithoutApplicationProperties_CustomPropertiesAreEmpty()
         {
             var receivedMessage = new InMemoryReceivedMessage<TestPayload>(BuildEnvelope(), Channel.CreateUnbounded<InMemoryEnvelope>());

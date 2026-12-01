@@ -17,4 +17,19 @@ internal sealed class FlowlyQueueAnnotation : IResourceAnnotation
 
     public void AddTopic(string topicName, IResourceBuilder<AzureServiceBusTopicResource> topicBuilder)
         => _topics[topicName] = topicBuilder;
+
+    public void CapTimeToLive(TimeSpan maxTimeToLive)
+    {
+        foreach (var queue in _queues)
+        {
+            if (queue.Resource.DefaultMessageTimeToLive > maxTimeToLive)
+                queue.Resource.DefaultMessageTimeToLive = maxTimeToLive;
+        }
+
+        foreach (var topic in _topics.Values)
+        {
+            if (topic.Resource.DefaultMessageTimeToLive > maxTimeToLive)
+                topic.Resource.DefaultMessageTimeToLive = maxTimeToLive;
+        }
+    }
 }

@@ -78,7 +78,121 @@ public class RabbitMqExecutionLaneProcessorTests
 
             Assert.Equal(3, fakeChannel.LastPrefetchCount);
         }
+
+        [Fact]
+        public async Task WhileTheHandlerOfAnEarlierDeliveryRuns_DoesNotStartTheRedelivery()
+        {
+            var fakeChannel = new FakeChannel();
+            var processor = new RabbitMqExecutionLaneProcessor(fakeChannel, "recurring-jobs", "session-a", new MessageBusProcessorOptions(1, MessageBusReceiveMode.PeekLock));
+            var firstRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handled = 0;
+            processor.ProcessMessage += async (_, _) =>
+            {
+                if (Interlocked.Increment(ref handled) == 1)
+                {
+                    firstRunning.SetResult();
+                    await releaseFirst.Task;
+                }
+            };
+            await processor.StartProcessing();
+            using var firstDeliveryCancellation = new CancellationTokenSource();
+            var first = fakeChannel.DeliverAsync(1, firstDeliveryCancellation.Token);
+            await firstRunning.Task.WaitAsync(WaitLimit);
+            await firstDeliveryCancellation.CancelAsync();
+
+            var redelivery = fakeChannel.DeliverAsync(2);
+
+            Assert.False(redelivery.IsCompleted);
+            Assert.Equal(1, Volatile.Read(ref handled));
+
+            releaseFirst.SetResult();
+            await Task.WhenAll(first, redelivery).WaitAsync(WaitLimit);
+
+            Assert.Equal(2, handled);
+        }
+
+        [Fact]
+        public async Task WhenTheDeliveryIsCancelledWhileWaitingForAFreeHandler_NeitherHandlesNorAcksIt()
+        {
+            var fakeChannel = new FakeChannel();
+            var processor = new RabbitMqExecutionLaneProcessor(fakeChannel, "recurring-jobs", "session-a", new MessageBusProcessorOptions(1, MessageBusReceiveMode.PeekLock));
+            var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handled = 0;
+            processor.ProcessMessage += async (_, _) =>
+            {
+                if (Interlocked.Increment(ref handled) == 1)
+                    await releaseFirst.Task;
+            };
+            await processor.StartProcessing();
+            var first = fakeChannel.DeliverAsync(1);
+            using var waitingDeliveryCancellation = new CancellationTokenSource();
+            var waiting = fakeChannel.DeliverAsync(2, waitingDeliveryCancellation.Token);
+
+            await waitingDeliveryCancellation.CancelAsync();
+            await waiting.WaitAsync(WaitLimit);
+            releaseFirst.SetResult();
+            await first.WaitAsync(WaitLimit);
+
+            Assert.Equal(1, handled);
+            Assert.Equal([1UL], fakeChannel.AckedDeliveryTags);
+        }
+
+        [Fact]
+        public async Task WithReceiveAndDelete_WhenTheDeliveryIsCancelledWhileWaitingForAFreeHandler_HandlesTheNextTriggerAfterTheFirstReturned()
+        {
+            var fakeChannel = new FakeChannel();
+            var processor = new RabbitMqExecutionLaneProcessor(fakeChannel, "recurring-jobs", "session-a", new MessageBusProcessorOptions(1, MessageBusReceiveMode.ReceiveAndDelete));
+            var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handled = 0;
+            processor.ProcessMessage += async (_, _) =>
+            {
+                if (Interlocked.Increment(ref handled) == 1)
+                    await releaseFirst.Task;
+            };
+            await processor.StartProcessing();
+            var first = fakeChannel.DeliverAsync(1);
+            using var nextTriggerCancellation = new CancellationTokenSource();
+            var nextTrigger = fakeChannel.DeliverAsync(2, nextTriggerCancellation.Token);
+
+            await nextTriggerCancellation.CancelAsync();
+
+            Assert.False(nextTrigger.IsCompleted);
+            Assert.Equal(1, Volatile.Read(ref handled));
+
+            releaseFirst.SetResult();
+            await Task.WhenAll(first, nextTrigger).WaitAsync(WaitLimit);
+
+            Assert.Equal(2, handled);
+            Assert.Empty(fakeChannel.AckedDeliveryTags);
+        }
+
+        [Fact]
+        public async Task WithReceiveAndDelete_WhenStoppedWhileTheNextTriggerWaitsForAFreeHandler_DoesNotHandleIt()
+        {
+            var fakeChannel = new FakeChannel();
+            var processor = new RabbitMqExecutionLaneProcessor(fakeChannel, "recurring-jobs", "session-a", new MessageBusProcessorOptions(1, MessageBusReceiveMode.ReceiveAndDelete));
+            var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handled = 0;
+            processor.ProcessMessage += async (_, _) =>
+            {
+                if (Interlocked.Increment(ref handled) == 1)
+                    await releaseFirst.Task;
+            };
+            await processor.StartProcessing();
+            var first = fakeChannel.DeliverAsync(1);
+            var nextTrigger = fakeChannel.DeliverAsync(2);
+
+            await processor.StopProcessing();
+            await nextTrigger.WaitAsync(WaitLimit);
+            releaseFirst.SetResult();
+            await first.WaitAsync(WaitLimit);
+
+            Assert.Equal(1, handled);
+        }
     }
+
+    private static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(10);
 
     private class FakeChannel : ChannelStub
     {
@@ -89,7 +203,7 @@ public class RabbitMqExecutionLaneProcessorTests
         public ushort LastPrefetchCount { get; private set; }
         public List<ulong> AckedDeliveryTags { get; } = [];
 
-        public async Task DeliverAsync(ulong deliveryTag)
+        public async Task DeliverAsync(ulong deliveryTag, CancellationToken cancellationToken = default)
         {
             await _consumer!.HandleBasicDeliverAsync(
                 ConsumerTag,
@@ -99,7 +213,7 @@ public class RabbitMqExecutionLaneProcessorTests
                 routingKey: "recurring-jobs.lane.session-a",
                 properties: new BasicProperties(),
                 body: ReadOnlyMemory<byte>.Empty,
-                cancellationToken: CancellationToken.None);
+                cancellationToken: cancellationToken);
         }
 
         public override Task<QueueDeclareOk> QueueDeclareAsync(

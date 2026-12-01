@@ -3,6 +3,8 @@ using Flowly.Jobs.Repositories;
 
 namespace Flowly.Jobs.MessageHandlers;
 
+[RetryPolicy(JobStateRetryPolicy.MaxRetries, JobStateRetryPolicy.DelaySeconds)]
+[DefaultMessageTimeToLive(JobStateQueueTimeToLive.TimeToLive)]
 internal class CreateJobStateHandler(
     IJobStateRepository jobStateRepository,
     IJobAliveStatusRepository jobAliveStatusRepository,

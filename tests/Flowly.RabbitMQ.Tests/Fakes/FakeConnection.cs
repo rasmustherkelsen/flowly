@@ -5,14 +5,35 @@ namespace Flowly.RabbitMQ.Tests.Fakes;
 
 internal class FakeConnection(IChannel channel) : IConnection
 {
-    public int CreateChannelCallCount { get; private set; }
+    private readonly Dictionary<int, TaskCompletionSource<CreateChannelOptions?>> _channelsCreated = [];
+    private readonly Lock _channelsCreatedLock = new();
+    private int _createChannelCallCount;
+
+    public int CreateChannelCallCount => Volatile.Read(ref _createChannelCallCount);
     public CreateChannelOptions? LastCreateChannelOptions { get; private set; }
+
+    public Task<CreateChannelOptions?> ChannelCreated(int callNumber) => ChannelCreatedSource(callNumber).Task;
 
     public Task<IChannel> CreateChannelAsync(CreateChannelOptions? options = null, CancellationToken cancellationToken = default)
     {
-        CreateChannelCallCount++;
         LastCreateChannelOptions = options;
+        ChannelCreatedSource(Interlocked.Increment(ref _createChannelCallCount)).TrySetResult(options);
+
         return Task.FromResult(channel);
+    }
+
+    private TaskCompletionSource<CreateChannelOptions?> ChannelCreatedSource(int callNumber)
+    {
+        lock (_channelsCreatedLock)
+        {
+            if (!_channelsCreated.TryGetValue(callNumber, out var source))
+            {
+                source = new TaskCompletionSource<CreateChannelOptions?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _channelsCreated[callNumber] = source;
+            }
+
+            return source;
+        }
     }
 
     public bool IsOpen => true;

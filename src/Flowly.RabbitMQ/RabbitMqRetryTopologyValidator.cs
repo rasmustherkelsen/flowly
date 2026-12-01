@@ -18,7 +18,7 @@ internal class RabbitMqRetryTopologyValidator(
 
         foreach (var queue in queueDescriptions)
         {
-            if (streamQueueManifest?.IsStreamQueue(queue.Name) == true)
+            if (queue is IReplyQueueDescription || streamQueueManifest?.IsStreamQueue(queue.Name) == true)
                 continue;
 
             await ValidateRetryQueue(connection, queue.Name, cancellationToken);

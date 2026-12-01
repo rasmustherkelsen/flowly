@@ -107,18 +107,18 @@ public static class TransportRegistrationHelper
         string effectiveName,
         string transportType)
     {
-        var isPrimary = clientRegistry.GetAll().Single(transport => transport.Name == effectiveName).IsPrimary;
+        var isPrimary = clientRegistry.GetAll().Single(transport => ProviderNames.AreEqual(transport.Name, effectiveName)).IsPrimary;
         services.AddSingleton(new ProviderQueueManifest(effectiveName, isPrimary, transportType));
     }
 
     /// <summary>
     ///     Builds the health check name for a transport provider. Returns <paramref name="defaultProviderName" /> when
-    ///     <paramref name="effectiveName" /> matches it; otherwise returns
+    ///     <paramref name="effectiveName" /> matches it, ignoring case like every provider name comparison; otherwise returns
     ///     <c>"{defaultProviderName}-{effectiveName}"</c>.
     /// </summary>
     /// <param name="defaultProviderName">The transport's canonical default name.</param>
     /// <param name="effectiveName">The resolved provider name.</param>
     /// <returns>The health check registration name.</returns>
     public static string BuildHealthCheckName(string defaultProviderName, string effectiveName)
-        => effectiveName == defaultProviderName ? defaultProviderName : $"{defaultProviderName}-{effectiveName}";
+        => ProviderNames.AreEqual(effectiveName, defaultProviderName) ? defaultProviderName : $"{defaultProviderName}-{effectiveName}";
 }

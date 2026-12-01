@@ -10,6 +10,8 @@ using Flowly.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Flowly;
 
@@ -31,6 +33,12 @@ public static class CallHandlerRegistrationExtensions
     /// </typeparam>
     /// <typeparam name="THandler">The call handler implementation type.</typeparam>
     /// <returns>The same <see cref="IFlowlyBuilder" /> for further configuration.</returns>
+    /// <exception cref="InvalidOperationException">
+    ///     Thrown when the call queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
+    ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
+    ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
+    ///     registrations and the provider.
+    /// </exception>
     public static IFlowlyBuilder AddCallHandler<TMessage, THandler>(this IFlowlyBuilder flowlyBuilder)
         where TMessage : class
         where THandler : class
@@ -41,7 +49,7 @@ public static class CallHandlerRegistrationExtensions
             .GetMethod(nameof(RegisterCallHandler), BindingFlags.NonPublic | BindingFlags.Static)!
             .MakeGenericMethod(typeof(TMessage), typeof(THandler), returnType);
 
-        registerMethod.Invoke(null, [flowlyBuilder]);
+        registerMethod.Invoke(null, BindingFlags.DoNotWrapExceptions, null, [flowlyBuilder], null);
 
         return flowlyBuilder;
     }
@@ -49,7 +57,9 @@ public static class CallHandlerRegistrationExtensions
     /// <summary>
     ///     Registers a call submitter for <typeparamref name="TMessage" /> so that calls can be made using
     ///     <see cref="IMessageCaller.Call{TMessage,TReturn}" />. Stands up a background listener on the per-instance
-    ///     reply queue and registers <see cref="IMessageCaller" /> in the DI container.
+    ///     reply queue of the message's call queue, one listener per reply queue also when several call messages share a
+    ///     return type, and registers <see cref="IMessageCaller" /> in the DI container. Registering the same message
+    ///     again does not start a second listener.
     ///     Requires <see cref="FlowlyOptions.InstanceName" /> to be set; throws
     ///     <see cref="InvalidOperationException" /> if it is not.
     ///     Also declares the call/request queue's topology at this process's own startup (with default queue
@@ -67,6 +77,14 @@ public static class CallHandlerRegistrationExtensions
     ///     <c>TReturn</c>.
     /// </typeparam>
     /// <returns>The same <see cref="IFlowlyBuilder" /> for further configuration.</returns>
+    /// <exception cref="InvalidOperationException">
+    ///     Thrown when the call queue or the reply queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
+    ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
+    ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
+    ///     registrations and the provider. Also thrown when the reply queue of <typeparamref name="TMessage" /> has the name of
+    ///     a queue on the same provider that is not a call reply queue (for example a handler queue named through
+    ///     <see cref="QueueNameAttribute" />), whichever is registered first; the message names the queue and the provider.
+    /// </exception>
     public static IFlowlyBuilder AddCallSubmitter<TMessage>(
         this IFlowlyBuilder flowlyBuilder,
         Action<CallSubmitterOptions>? configure = null)
@@ -88,6 +106,10 @@ public static class CallHandlerRegistrationExtensions
         var callQueueName = flowlyBuilder.TopologyNameResolver.ResolveQueueName<TMessage>();
         var returnQueueName = flowlyBuilder.TopologyNameResolver.ResolveReplyQueueName(callQueueName, options.InstanceName);
         var providerName = ProviderNameResolver.Resolve<IMessageBusClient>(flowlyBuilder.Services, typeof(TMessage));
+
+        var queueAndStreamNames = QueueAndStreamNameRegistry.GetOrCreate(flowlyBuilder.Services);
+        queueAndStreamNames.AddQueue(providerName, callQueueName, $"AddCallSubmitter<{typeof(TMessage).Name}>()");
+        queueAndStreamNames.AddQueue(providerName, returnQueueName, $"AddCallSubmitter<{typeof(TMessage).Name}>() (reply queue)");
 
         var queueRegistrar = serviceProvider.GetRequiredService<IQueueRegistrar>();
         queueRegistrar.Register(
@@ -137,9 +159,29 @@ public static class CallHandlerRegistrationExtensions
         where TReturn : class
     {
         services.TryAddSingleton<IPendingCallRegistry<TReturn>, PendingCallRegistry<TReturn>>();
-        services.AddSingleton(new CallReturnQueueSettings<TReturn>(returnQueueName, providerName));
-        services.AddHostedService<CallReturnQueueBackgroundService<TReturn>>();
+
+        if (IsReturnQueueRegistered<TReturn>(services, returnQueueName, providerName))
+            return;
+
+        var settings = new CallReturnQueueSettings<TReturn>(returnQueueName, providerName);
+        services.AddSingleton(settings);
+        services.AddSingleton<IHostedService>(serviceProvider => new CallReturnQueueBackgroundService<TReturn>(
+            serviceProvider.GetRequiredService<IMessageBusClientRegistry>(),
+            settings,
+            serviceProvider.GetRequiredService<IPendingCallRegistry<TReturn>>(),
+            serviceProvider.GetRequiredService<ICallerInstrumentation>(),
+            serviceProvider.GetRequiredService<ILogger<CallReturnQueueBackgroundService<TReturn>>>()));
     }
+
+    private static bool IsReturnQueueRegistered<TReturn>(IServiceCollection services, string returnQueueName, string providerName)
+        where TReturn : class
+        => services
+            .Where(service => service.ServiceType == typeof(CallReturnQueueSettings<TReturn>))
+            .Select(service => service.ImplementationInstance)
+            .OfType<CallReturnQueueSettings<TReturn>>()
+            .Any(settings =>
+                string.Equals(settings.ReturnQueueName, returnQueueName, StringComparison.Ordinal) &&
+                string.Equals(settings.ProviderName, providerName, StringComparison.OrdinalIgnoreCase));
 
     private static void RegisterCallSubmitter<TMessage, TReturn>(
         IServiceCollection services,

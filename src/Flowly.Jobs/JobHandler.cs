@@ -5,7 +5,7 @@ namespace Flowly.Jobs;
 ///     handler will be responsible for processing the job message and performing the necessary actions based on the
 ///     message content.
 /// </summary>
-/// <typeparam name="TMessage"></typeparam>
+/// <typeparam name="TMessage">The type of the job message handled. Must implement <see cref="IJobMessage" />.</typeparam>
 public abstract class JobHandler<TMessage> where TMessage : IJobMessage
 {
     /// <summary>
@@ -21,7 +21,10 @@ public abstract class JobHandler<TMessage> where TMessage : IJobMessage
     ///     Handles the processing of the job message. This method must be implemented by derived classes to define the logic
     ///     for processing the message.
     /// </summary>
-    /// <param name="messageContext">The context of the job message being processed.</param>
+    /// <param name="messageContext">
+    ///     The <see cref="IJobMessageContext{T}" /> of the job being processed, with the message, the job identifier, the
+    ///     transport-level properties including custom properties, a cancellation token, and a method to save job state.
+    /// </param>
     /// <returns>A <see cref="Task" /> representing the asynchronous operation.</returns>
     public abstract Task Handle(IJobMessageContext<TMessage> messageContext);
 }

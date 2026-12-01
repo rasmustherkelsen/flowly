@@ -3,10 +3,11 @@ using System.Text.Json;
 using Flowly.Transport;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using RabbitMQ.Client.Exceptions;
 
 namespace Flowly.RabbitMQ;
 
-internal class RabbitMqReceivedMessage<TMessage>(IChannel channel, BasicDeliverEventArgs args, bool autoAck = false) : IReceivedMessage<TMessage>
+internal class RabbitMqReceivedMessage<TMessage>(IChannel channel, BasicDeliverEventArgs args, bool autoAck = false, bool isStreamDelivery = false) : IReceivedMessage<TMessage>
 {
     // RabbitMQ.Client only guarantees args.Body is valid for the duration of the ReceivedAsync callback that
     // delivered it — it must be copied before use outside that scope. This type is read outside that scope
@@ -28,14 +29,25 @@ internal class RabbitMqReceivedMessage<TMessage>(IChannel channel, BasicDeliverE
         ReplyTo: string.IsNullOrEmpty(args.BasicProperties.ReplyTo) ? null : args.BasicProperties.ReplyTo,
         StreamOffset: StreamOffsetHeader.Read(args.BasicProperties))
     {
-        CustomProperties = RabbitMqCustomProperties.Read(args.BasicProperties.Headers)
+        CustomProperties = RabbitMqCustomProperties.Read(args.BasicProperties.Headers),
+        StartBefore = GetStartBefore(args.BasicProperties),
+        Redelivered = args.Redelivered
     };
 
-    public Task Complete(CancellationToken cancellationToken = default)
+    public async Task Complete(CancellationToken cancellationToken = default)
     {
-        if (autoAck) return Task.CompletedTask;
-        return channel.BasicAckAsync(args.DeliveryTag, false, cancellationToken).AsTask();
+        if (autoAck || IsStreamDeliveryOfAClosedChannel) return;
+
+        try
+        {
+            await channel.BasicAckAsync(args.DeliveryTag, false, cancellationToken);
+        }
+        catch (AlreadyClosedException) when (isStreamDelivery)
+        {
+        }
     }
+
+    private bool IsStreamDeliveryOfAClosedChannel => isStreamDelivery && channel.IsClosed;
 
     public Task DeadLetter(string? reason = null, CancellationToken cancellationToken = default)
     {
@@ -55,6 +67,11 @@ internal class RabbitMqReceivedMessage<TMessage>(IChannel channel, BasicDeliverE
             _ => 0
         };
     }
+
+    private static DateTimeOffset? GetStartBefore(IReadOnlyBasicProperties properties)
+        => properties.Headers is not null && properties.Headers.TryGetValue(FlowlyMessageProperties.StartBefore, out var value)
+            ? StartBeforeProperty.Read(value)
+            : null;
 
     private static string? GetStringHeader(IReadOnlyBasicProperties properties, string key)
     {

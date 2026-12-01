@@ -32,10 +32,9 @@ public sealed class SubmitterInstrumentation : ISubmitterInstrumentation, IDispo
 
     /// <inheritdoc />
     public Activity? StartSending(string queueName, string messagingSystem, string messageId)
-        => FlowlyInstrumentationConstants.ActivitySource.StartActivity(
+        => FlowlyInstrumentationConstants.StartProducerActivity(
             $"flowly.send {queueName}",
             ActivityKind.Producer,
-            FlowlyInstrumentationConstants.ResolveProducerParentContext(),
             [
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, queueName),
@@ -46,8 +45,6 @@ public sealed class SubmitterInstrumentation : ISubmitterInstrumentation, IDispo
     /// <inheritdoc />
     public void RecordSent(string queueName, double durationMs)
     {
-        Activity.Current?.SetTag("outcome", "success");
-
         var tags = new TagList { { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } };
 
         _sent.Add(1, tags);
@@ -56,12 +53,7 @@ public sealed class SubmitterInstrumentation : ISubmitterInstrumentation, IDispo
 
     /// <inheritdoc />
     public void RecordFailed(string queueName)
-    {
-        Activity.Current?.SetStatus(ActivityStatusCode.Error);
-        Activity.Current?.SetTag("outcome", "failed");
-
-        _failed.Add(1, new TagList { { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } });
-    }
+        => _failed.Add(1, new TagList { { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } });
 
     /// <summary>Disposes the underlying OTel <see cref="Meter" />.</summary>
     public void Dispose() => _meter.Dispose();

@@ -1,10 +1,18 @@
-﻿namespace Flowly.Jobs;
+﻿using Flowly.Jobs.Model;
+
+namespace Flowly.Jobs;
 
 /// <summary>
-///     Context passed to the job handler when processing a job message. Provides access to the message, a cancellation
-///     token, and a method to save state related to the job.
+///     Context passed to <see cref="JobHandler{TMessage}.Handle" /> when processing a job message. Provides access to the
+///     message, the identifier of the job instance, the transport-level properties of the delivery, a cancellation token,
+///     and a method to save state related to the job.
 /// </summary>
-/// <typeparam name="T"></typeparam>
+/// <remarks>
+///     <see cref="JobId" /> and <see cref="Properties" /> have default implementations, so an implementation of this
+///     interface that does not declare them, such as a test double, still compiles. The context Flowly passes to a job
+///     handler always provides the real values.
+/// </remarks>
+/// <typeparam name="T">The type of the job message being processed.</typeparam>
 public interface IJobMessageContext<T>
 {
     /// <summary>
@@ -12,6 +20,27 @@ public interface IJobMessageContext<T>
     ///     handler to read any necessary information from it to perform the required processing.
     /// </summary>
     T Message { get; }
+
+    /// <summary>
+    ///     The identifier of the job instance being processed: the same <see cref="Model.JobId" /> that
+    ///     <see cref="IJobMessageSender.QueueJob{TMessage}" /> returned to the sender. It stays the same when the job is
+    ///     retried, so it identifies the job across all of its attempts.
+    /// </summary>
+    /// <exception cref="NotSupportedException">
+    ///     The implementation does not provide a job identifier. Never thrown by the context Flowly passes to a job handler; it
+    ///     comes from the default implementation, used by implementations of this interface that do not declare the property.
+    /// </exception>
+    JobId JobId => throw new NotSupportedException($"'{GetType()}' does not provide a job identifier. Implement the {nameof(JobId)} property of IJobMessageContext<T> to make it available.");
+
+    /// <summary>
+    ///     The transport-level <see cref="MessageProperties" /> of the delivery being processed, such as the retry count and the
+    ///     application-defined <see cref="MessageProperties.CustomProperties" /> the sender attached through the
+    ///     <c>customProperties</c> parameter of <see cref="IJobMessageSender.QueueJob{TMessage}" />. The custom properties are
+    ///     not authenticated and must not be treated as proof of identity. The default implementation, used by implementations
+    ///     of this interface that do not declare the property, returns <see cref="MessageProperties.Empty" />, which has no
+    ///     custom properties.
+    /// </summary>
+    MessageProperties Properties => MessageProperties.Empty;
 
     /// <summary>
     ///     A cancellation token that can be used to signal cancellation of the job processing. This allows the job handler to

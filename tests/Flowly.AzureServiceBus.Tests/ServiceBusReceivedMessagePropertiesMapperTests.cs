@@ -38,6 +38,40 @@ public class ServiceBusReceivedMessagePropertiesMapperTests
             Assert.Equal(4, messageProperties.DeliveryCount);
         }
 
+        [Theory]
+        [InlineData(0, false)]
+        [InlineData(1, false)]
+        [InlineData(2, true)]
+        public void SetsRedeliveredWhenDeliveryCountIsAboveOne(int deliveryCount, bool expected)
+        {
+            var serviceBusReceivedMessage = ServiceBusModelFactory.ServiceBusReceivedMessage(deliveryCount: deliveryCount);
+
+            var messageProperties = ServiceBusReceivedMessagePropertiesMapper.Map(serviceBusReceivedMessage);
+
+            Assert.Equal(expected, messageProperties.Redelivered);
+        }
+
+        [Fact]
+        public void PopulatesStartBeforeFromApplicationProperty()
+        {
+            var startBefore = new DateTimeOffset(2025, 1, 2, 3, 4, 5, TimeSpan.Zero);
+            var serviceBusReceivedMessage = ServiceBusModelFactory.ServiceBusReceivedMessage(
+                properties: new Dictionary<string, object> { [FlowlyMessageProperties.StartBefore] = startBefore.ToUnixTimeMilliseconds() });
+
+            var messageProperties = ServiceBusReceivedMessagePropertiesMapper.Map(serviceBusReceivedMessage);
+
+            Assert.Equal(startBefore, messageProperties.StartBefore);
+            Assert.Empty(messageProperties.CustomProperties);
+        }
+
+        [Fact]
+        public void WithoutStartBeforeProperty_StartBeforeIsNull()
+        {
+            var messageProperties = ServiceBusReceivedMessagePropertiesMapper.Map(ServiceBusModelFactory.ServiceBusReceivedMessage());
+
+            Assert.Null(messageProperties.StartBefore);
+        }
+
         [Fact]
         public void PopulatesTraceparentAndTracestateFromApplicationProperties()
         {

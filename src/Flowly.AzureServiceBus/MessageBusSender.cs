@@ -53,6 +53,9 @@ internal class MessageBusSender(ServiceBusSender serviceBusSender, long? maxMess
         if (messageProperties.RetryCount > 0)
             serviceBusMessage.ApplicationProperties[FlowlyMessageProperties.RetryCount] = messageProperties.RetryCount;
 
+        if (messageProperties.StartBefore is { } startBefore)
+            serviceBusMessage.ApplicationProperties[FlowlyMessageProperties.StartBefore] = startBefore.ToUnixTimeMilliseconds();
+
         if (messageProperties.ScheduledEnqueueTime.HasValue)
             serviceBusMessage.ScheduledEnqueueTime = messageProperties.ScheduledEnqueueTime.Value;
 

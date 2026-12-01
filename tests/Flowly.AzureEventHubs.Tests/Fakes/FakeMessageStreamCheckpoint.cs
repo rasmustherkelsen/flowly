@@ -6,8 +6,18 @@ internal sealed class FakeMessageStreamCheckpoint<TMessage> : MessageStreamCheck
 
     private readonly Dictionary<int, long> _positions = [];
     private readonly Lock _gate = new();
+    private readonly List<(int? Partition, long Position, bool IsBootstrapSeed)> _saves = [];
 
-    public List<(int? Partition, long Position, bool IsBootstrapSeed)> Saves { get; } = [];
+    public IReadOnlyList<(int? Partition, long Position, bool IsBootstrapSeed)> Saves
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return [.. _saves];
+            }
+        }
+    }
 
     public Exception? GetPositionFailure { get; set; }
 
@@ -37,7 +47,7 @@ internal sealed class FakeMessageStreamCheckpoint<TMessage> : MessageStreamCheck
         lock (_gate)
         {
             _positions[context.Partition ?? NonPartitioned] = context.Position;
-            Saves.Add((context.Partition, context.Position, context.IsBootstrapSeed));
+            _saves.Add((context.Partition, context.Position, context.IsBootstrapSeed));
         }
 
         return Task.CompletedTask;

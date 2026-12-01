@@ -17,7 +17,7 @@ namespace Flowly.Jobs.Postgres.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.5")
+                .HasAnnotation("ProductVersion", "10.0.11")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -45,6 +45,10 @@ namespace Flowly.Jobs.Postgres.Migrations
                     b.Property<DateTimeOffset?>("Completed")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("CorrelationId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
                     b.Property<DateTimeOffset>("Created")
                         .HasColumnType("timestamp with time zone");
 
@@ -61,6 +65,9 @@ namespace Flowly.Jobs.Postgres.Migrations
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
+
+                    b.Property<int?>("EndedAttempt")
+                        .HasColumnType("integer");
 
                     b.Property<string>("FaultReason")
                         .HasMaxLength(1024)
@@ -80,12 +87,26 @@ namespace Flowly.Jobs.Postgres.Migrations
                     b.Property<int>("RetryAttempt")
                         .HasColumnType("integer");
 
+                    b.Property<DateTimeOffset?>("StartBefore")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset?>("Started")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SubmittedBy")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset?>("Triggered")
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("JobIdentifier");
 
+                    b.HasIndex("CorrelationId");
+
                     b.HasIndex("JobTypeId");
+
+                    b.HasIndex("SubmittedBy", "Created");
 
                     b.ToTable("Jobs");
                 });

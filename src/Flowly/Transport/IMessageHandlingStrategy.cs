@@ -26,6 +26,38 @@ public interface IMessageHandlingStrategy<TMessage> where TMessage : class
     Task HandleMessage(IReceivedMessage<TMessage> receivedMessage, IServiceProvider serviceProvider, CancellationToken cancellationToken);
 
     /// <summary>
+    ///     Called by the background service after a failed message has been re-published for a retry and the original message
+    ///     has been completed, so a slow implementation cannot cause the original to be delivered again. It is not called when
+    ///     the message succeeds, is rejected or has exhausted its retries, and a process that ends in between never calls it.
+    ///     Implementations can use it to record that the message is waiting (job handlers report the job alive until the
+    ///     scheduled time, so that it is not taken for hung while it waits). An exception from this method, including a
+    ///     cancellation, is logged and otherwise ignored, because the delivery has already been handled. Do not complete or
+    ///     dead-letter the message here. The default implementation does nothing.
+    /// </summary>
+    /// <param name="receivedMessage">The message that failed, has been completed and is going to be retried.</param>
+    /// <param name="scheduledTime">The time at which the retry is scheduled to become available on the queue.</param>
+    /// <param name="serviceProvider">A scoped <see cref="IServiceProvider" /> for this message's processing scope.</param>
+    /// <param name="cancellationToken">A cancellation token that can be used to abort the operation.</param>
+    /// <returns>A <see cref="Task" /> that completes when the strategy has reacted to the scheduled retry.</returns>
+    Task OnRetryScheduled(IReceivedMessage<TMessage> receivedMessage, DateTimeOffset scheduledTime, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+        => Task.CompletedTask;
+
+    /// <summary>
+    ///     Called by the background service when the body of <paramref name="receivedMessage" /> cannot be deserialized,
+    ///     just before it dead-letters the message. The handler is not called and the message is not retried. Implementations
+    ///     can use it to record the failure (job handlers report the job failed at once). Do not read
+    ///     <see cref="IReceivedMessage{TMessage}.Body" />, and do not complete or dead-letter the message here. An exception
+    ///     from this method is logged and the message is dead-lettered anyway. The default implementation does nothing.
+    /// </summary>
+    /// <param name="receivedMessage">The message whose body could not be deserialized; its properties can still be read.</param>
+    /// <param name="exception">The exception thrown while deserializing the body.</param>
+    /// <param name="serviceProvider">A scoped <see cref="IServiceProvider" /> for this message's processing scope.</param>
+    /// <param name="cancellationToken">A cancellation token that can be used to abort the operation.</param>
+    /// <returns>A <see cref="Task" /> that completes when the strategy has reacted to the unreadable message.</returns>
+    Task OnMessageUnreadable(IReceivedMessage<TMessage> receivedMessage, Exception exception, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+        => Task.CompletedTask;
+
+    /// <summary>
     ///     Called by the background service after all retry attempts have been exhausted, or immediately when the failure
     ///     is non-retryable (a <see cref="MessageRejectedException" /> or an exception type registered with
     ///     <see cref="FlowlyOptions.NonRetryable{TException}" />). Implementations should perform

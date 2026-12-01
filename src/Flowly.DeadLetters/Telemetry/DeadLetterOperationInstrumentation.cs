@@ -21,10 +21,9 @@ internal sealed class DeadLetterOperationInstrumentation : IDeadLetterOperationI
     {
         var links = originalContext != default ? new[] { new ActivityLink(originalContext) } : null;
 
-        return FlowlyInstrumentationConstants.ActivitySource.StartActivity(
+        return FlowlyInstrumentationConstants.StartProducerActivity(
             $"flowly.deadletter.requeue {queueName}",
             ActivityKind.Internal,
-            FlowlyInstrumentationConstants.ResolveProducerParentContext(),
             [
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, queueName),
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageId),
@@ -36,10 +35,9 @@ internal sealed class DeadLetterOperationInstrumentation : IDeadLetterOperationI
     {
         var links = originalContext != default ? new[] { new ActivityLink(originalContext) } : null;
 
-        return FlowlyInstrumentationConstants.ActivitySource.StartActivity(
+        return FlowlyInstrumentationConstants.StartProducerActivity(
             $"flowly.deadletter.discard {queueName}",
             ActivityKind.Internal,
-            FlowlyInstrumentationConstants.ResolveProducerParentContext(),
             [
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, queueName),
                 new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageId),
@@ -48,20 +46,14 @@ internal sealed class DeadLetterOperationInstrumentation : IDeadLetterOperationI
     }
 
     public void RecordRequeued(string queueName)
-    {
-        Activity.Current?.SetTag("outcome", "success");
-        _requeued.Add(1, new TagList { { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } });
-    }
+        => _requeued.Add(1, new TagList { { FlowlyInstrumentationConstants.MessagingDestinationName, queueName } });
 
     public void RecordDiscarded(string queueName, DeadLetterDiscardReason reason)
-    {
-        Activity.Current?.SetTag("outcome", "success");
-        _discarded.Add(1, new TagList
+        => _discarded.Add(1, new TagList
         {
             { FlowlyInstrumentationConstants.MessagingDestinationName, queueName },
             { "reason", ReasonToString(reason) },
         });
-    }
 
     public void Dispose() => _meter.Dispose();
 

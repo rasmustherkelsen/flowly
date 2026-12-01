@@ -15,4 +15,12 @@ internal interface IPendingCallRegistry<TReturn> where TReturn : class
     ///     and completed; <see langword="false" /> if the entry has already been removed (e.g. timed out).
     /// </summary>
     bool TryResolve(string correlationId, TReturn response);
+
+    /// <summary>
+    ///     Removes the pending call registered under <paramref name="correlationId" /> without completing its task.
+    ///     The caller calls it whenever the call ends, so that an entry whose call message was never sent does not
+    ///     stay in the registry. Does nothing when no entry is registered under that ID (for example after a reply
+    ///     or a timeout already removed it).
+    /// </summary>
+    void Remove(string correlationId);
 }

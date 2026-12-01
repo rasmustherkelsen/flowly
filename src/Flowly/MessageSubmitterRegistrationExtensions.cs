@@ -25,6 +25,12 @@ public static class MessageSubmitterRegistrationExtensions
     /// <param name="flowlyBuilder">The Flowly builder to register the submitter with.</param>
     /// <typeparam name="TMessage">The type of message to register a submitter for.</typeparam>
     /// <returns>The same <see cref="IFlowlyBuilder" /> instance for further configuration.</returns>
+    /// <exception cref="InvalidOperationException">
+    ///     Thrown when the queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
+    ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
+    ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
+    ///     registrations and the provider.
+    /// </exception>
     public static IFlowlyBuilder AddMessageSubmitter<TMessage>(this IFlowlyBuilder flowlyBuilder)
     {
         if (flowlyBuilder.Services.Any(s => s.ServiceType == typeof(IMessageSubmitter<TMessage>)))
@@ -32,6 +38,9 @@ public static class MessageSubmitterRegistrationExtensions
 
         var queueName = flowlyBuilder.TopologyNameResolver.ResolveQueueName<TMessage>();
         var providerName = ProviderNameResolver.Resolve<IMessageBusClient>(flowlyBuilder.Services, typeof(TMessage));
+
+        QueueAndStreamNameRegistry.GetOrCreate(flowlyBuilder.Services)
+            .AddQueue(providerName, queueName, $"AddMessageSubmitter<{typeof(TMessage).Name}>()");
 
         flowlyBuilder.Services
             .AddSingleton<IMessageSubmitter<TMessage>>(serviceProvider => new MessageSubmitter<TMessage>(

@@ -34,7 +34,10 @@ public static class MessageStreamHandlerRegistrationExtensions
     /// <exception cref="InvalidOperationException">
     ///     Thrown when the provider resolved for TMessage does not support message streaming, when THandler does not
     ///     configure a start position, when THandler is already registered for TMessage, or when a
-    ///     <see cref="MessageStreamCheckpoint{TMessage}" /> is registered against an InMemory-backed stream.
+    ///     <see cref="MessageStreamCheckpoint{TMessage}" /> is registered against an InMemory-backed stream, or when the
+    ///     stream has the name of a queue registered on the same provider in this service (by a message, batch, call or job
+    ///     handler, or a message, call or job submitter, in either order): a stream and a queue cannot share a name on one
+    ///     provider.
     /// </exception>
     public static IFlowlyBuilder AddMessageStreamHandler<TMessage, THandler>(this IFlowlyBuilder flowlyBuilder)
         where THandler : MessageStreamHandler<TMessage>
@@ -57,6 +60,9 @@ public static class MessageStreamHandlerRegistrationExtensions
                 "point at data that no longer exists after a restart.");
 
         var resolved = MessageStreamHandlerOptionsResolver.Resolve<THandler, TMessage>(flowlyBuilder.TopologyNameResolver);
+
+        QueueAndStreamNameRegistry.GetOrCreate(flowlyBuilder.Services)
+            .AddStream(providerName, resolved.QueueName, $"AddMessageStreamHandler<{typeof(TMessage).Name}, {typeof(THandler).Name}>()");
 
         StreamQueueManifest
             .GetOrCreate(flowlyBuilder.Services)

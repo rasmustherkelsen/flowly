@@ -4,6 +4,7 @@ using Flowly.RabbitMQ.Tests.Fakes;
 using Flowly.Transport;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using RabbitMQ.Client.Exceptions;
 
 namespace Flowly.RabbitMQ.Tests;
 
@@ -70,6 +71,39 @@ public class RabbitMqReceivedMessageTests
 
             Assert.Equal("msg-1", message.Properties.MessageId);
             Assert.Equal("corr-1", message.Properties.CorrelationId);
+        }
+
+        [Fact]
+        public void WithStartBeforeHeader_ExtractsStartBefore()
+        {
+            var startBefore = new DateTimeOffset(2025, 1, 2, 3, 4, 5, TimeSpan.Zero);
+            var props = new BasicProperties
+            {
+                Headers = new Dictionary<string, object?> { [FlowlyMessageProperties.StartBefore] = startBefore.ToUnixTimeMilliseconds() }
+            };
+            var message = new RabbitMqReceivedMessage<TestMessage>(new ChannelStub(), BuildArgs(new TestMessage("x"), props));
+
+            Assert.Equal(startBefore, message.Properties.StartBefore);
+            Assert.Empty(message.Properties.CustomProperties);
+        }
+
+        [Fact]
+        public void WithNoHeaders_StartBeforeIsNull()
+        {
+            var message = new RabbitMqReceivedMessage<TestMessage>(new ChannelStub(), BuildArgs(new TestMessage("x"), new BasicProperties()));
+
+            Assert.Null(message.Properties.StartBefore);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void ExposesTheRedeliveredFlag(bool redelivered)
+        {
+            var args = new BasicDeliverEventArgs("consumer", 1, redelivered, "", "queue", new BasicProperties(), JsonSerializer.SerializeToUtf8Bytes(new TestMessage("x")));
+            var message = new RabbitMqReceivedMessage<TestMessage>(new ChannelStub(), args);
+
+            Assert.Equal(redelivered, message.Properties.Redelivered);
         }
 
         [Fact]
@@ -245,6 +279,36 @@ public class RabbitMqReceivedMessageTests
 
             Assert.Null(channel.AckedDeliveryTag);
         }
+
+        [Fact]
+        public async Task StreamDeliveryOfAClosedChannel_DoesNotAckChannel()
+        {
+            var channel = new TrackingChannelStub();
+            var message = new RabbitMqReceivedMessage<TestMessage>(channel, BuildArgs(new TestMessage("x"), new BasicProperties(), 42), false, true);
+            await channel.RaiseChannelShutdown(new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED"));
+
+            await message.Complete();
+
+            Assert.Null(channel.AckedDeliveryTag);
+        }
+
+        [Fact]
+        public async Task StreamDeliveryWhoseChannelClosesDuringTheAck_Completes()
+        {
+            var channel = new TrackingChannelStub { AckException = new AlreadyClosedException(new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED")) };
+            var message = new RabbitMqReceivedMessage<TestMessage>(channel, BuildArgs(new TestMessage("x"), new BasicProperties(), 42), false, true);
+
+            await message.Complete();
+        }
+
+        [Fact]
+        public async Task QueueDeliveryWhoseChannelIsClosed_Throws()
+        {
+            var channel = new TrackingChannelStub { AckException = new AlreadyClosedException(new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED")) };
+            var message = new RabbitMqReceivedMessage<TestMessage>(channel, BuildArgs(new TestMessage("x"), new BasicProperties(), 42), false);
+
+            await Assert.ThrowsAsync<AlreadyClosedException>(() => message.Complete());
+        }
     }
 
     public class DeadLetter
@@ -279,8 +343,12 @@ public class RabbitMqReceivedMessageTests
         public ulong? AckedDeliveryTag { get; private set; }
         public ulong? NackedDeliveryTag { get; private set; }
 
+        public Exception? AckException { get; init; }
+
         public override ValueTask BasicAckAsync(ulong deliveryTag, bool multiple, CancellationToken cancellationToken = default)
         {
+            if (AckException is not null) return ValueTask.FromException(AckException);
+
             AckedDeliveryTag = deliveryTag;
 
             return ValueTask.CompletedTask;

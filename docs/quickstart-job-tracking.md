@@ -331,7 +331,7 @@ internal class ProcessJobHandler(ILogger<ProcessJobHandler> logger) : JobHandler
 }
 ```
 
-`SaveState` persists arbitrary JSON alongside the job record so progress (or any intermediate result) survives restarts and is visible to external observers.
+`SaveState` persists arbitrary JSON alongside the job record so progress (or any intermediate result) survives restarts and is visible to external observers. The context also exposes `messageContext.JobId`, the id that `QueueJob` returned to the sender, and `messageContext.Properties`, the transport-level message properties including any `customProperties` passed to `QueueJob`.
 
 Update `Receiver/FlowlyConfiguration.cs` to register the job handler alongside the existing message handler:
 
@@ -725,9 +725,15 @@ The single process handles regular messages, runs job handlers, and writes job s
 
 **Automatic migrations** — `enableMigrations: true` (the default) runs EF Core migrations on startup. No manual migration commands are needed in development.
 
-**Job state lifecycle** — `Created → Started → Completed / Failed`. Each transition is published as an internal Flowly message, consumed by `JobTracker`, and persisted.
+**Job state lifecycle** — `Created → Started → Completed / Failed`. Each transition is published as an internal Flowly message, consumed by `JobTracker`, and persisted. The messages can arrive in any order; `JobTracker` applies them by attempt number, so a job that fails or completes within milliseconds still ends in its true state. See [Job lifecycle](../README.md#job-lifecycle).
+
+**Hung jobs** — while the handler runs, an alive signal is sent every 30 seconds. `JobTracker` marks a `Started` job `Failed` (fault reason `Hung job`) when it has shown no sign of life for 30 minutes, not because it runs for a long time. The broker's own limit for a long delivery still applies. See [Job lifecycle](../README.md#job-lifecycle).
 
 **Custom state** — `SaveState` snapshots arbitrary JSON into the job record at any point during handler execution. The data survives restarts and is queryable via `IJobTrackingService`.
+
+**Start deadline** — a job that has not started 1 day after it was queued is marked `Failed` and its message is not run; set a longer limit with `[JobStartTimeout("7.00:00:00")]` on the job message contract. See [Job lifecycle](../README.md#job-lifecycle).
+
+**Database outages** — a database that becomes unavailable while `JobTracker` runs does not stop it: the recurring job scheduler and the maintenance of old and hung jobs log the failure and continue when the database is back. State transitions that arrive in the meantime are dead-lettered. See [Database and broker outages](../README.md#database-and-broker-outages).
 
 ---
 

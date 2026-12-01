@@ -84,6 +84,28 @@ public class ProviderQueueManifestTests
         }
 
         [Fact]
+        public void DuplicateReplyQueue_KeepsReplyQueueFlag()
+        {
+            var manifest = new ProviderQueueManifest("primary", isPrimary: true, "RabbitMQ");
+            manifest.Add(new DeferredQueueRegistration("ask-reply-caller", IsReplyQueue: true));
+            manifest.Add(new DeferredQueueRegistration("ask-reply-caller", IsReplyQueue: true));
+
+            Assert.True(Assert.Single(manifest.Queues).IsReplyQueue);
+        }
+
+        [Fact]
+        public void ReplyQueueAndHandlerQueueWithSameName_ThrowsNamingQueueAndProvider()
+        {
+            var manifest = new ProviderQueueManifest("primary", isPrimary: true, "RabbitMQ");
+            manifest.Add(new DeferredQueueRegistration("ask-reply-caller", IsReplyQueue: true));
+
+            var exception = Assert.Throws<InvalidOperationException>(() => manifest.Add(new DeferredQueueRegistration("ask-reply-caller")));
+
+            Assert.Contains("ask-reply-caller", exception.Message);
+            Assert.Contains("primary", exception.Message);
+        }
+
+        [Fact]
         public void QueueNameLookup_IsCaseInsensitive()
         {
             var manifest = new ProviderQueueManifest("primary", isPrimary: true, "AzureServiceBus");

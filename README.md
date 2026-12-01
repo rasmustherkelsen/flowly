@@ -8,7 +8,7 @@ Flowly is a queue-based messaging abstraction for .NET. It sits between your app
 
 ## Dashboard
 
-Flowly ships an embedded management dashboard at `/flowly` — inspect job history, browse dead letters, trigger recurring jobs, and submit messages directly from the browser. OAuth2/OIDC authentication (Azure Entra ID, Google, or any OpenID Connect provider) is opt-in via `AddFlowlyDashboard(options => options.Authentication = new OAuthAuthenticationOptions(...))`, with optional role and policy restrictions to separate read-only viewers from users who can submit messages. See the [Dashboard Authentication guide](docs/dashboard-authentication.md) for step-by-step Azure Entra ID and Google setup.
+Flowly ships an embedded management dashboard at `/flowly` — inspect job history, browse dead letters, trigger recurring jobs, and submit messages, events, calls and jobs directly from the browser (message stream submitters registered with `AddMessageRecorder<T>()` are not offered on the submit page). OAuth2/OIDC authentication (Azure Entra ID, Google, or any OpenID Connect provider) is opt-in via `AddFlowlyDashboard(options => options.Authentication = new OAuthAuthenticationOptions(...))`, with optional role and policy restrictions to separate read-only viewers from users who can submit messages. See the [Dashboard Authentication guide](docs/dashboard-authentication.md) for step-by-step Azure Entra ID and Google setup.
 
 The dead letters page requeues or discards a message, and the requeue dialog shows the stored body in an editable text area: change it to republish a corrected body instead (it is sent only when changed, must be valid JSON when the stored body is JSON, and the original stays in the record), or leave it as it is to requeue the stored message. The detail view shows the replacement next to the original. Requeue and discard use the same role or policy as message submission. See [Fix and requeue a dead letter](#fix-and-requeue-a-dead-letter).
 
@@ -371,7 +371,7 @@ await sender.Send(
     customProperties: new Dictionary<string, string> { ["tenant"] = "contoso" });
 ```
 
-The receiver reads them from `MessageProperties.CustomProperties`, which is never `null` (empty when the message carries none). `IMessageContext<T>` (message, call and job handlers), `IEventContext<T>` and a handler step's context expose a `Properties` value; `IBatchMessageContext<T>` and `IMessageStreamContext<T>` expose `Properties` as a list with one entry per message, in the order of `Messages`:
+The receiver reads them from `MessageProperties.CustomProperties`, which is never `null` (empty when the message carries none). `IMessageContext<T>` (message and call handlers), `IJobMessageContext<T>` (job handlers), `IEventContext<T>` and a handler step's context expose a `Properties` value; `IBatchMessageContext<T>` and `IMessageStreamContext<T>` expose `Properties` as a list with one entry per message, in the order of `Messages`:
 
 ```csharp
 public class OrderCreatedHandler : MessageHandler<OrderCreated>
@@ -431,7 +431,7 @@ Set `InstanceName` in options and register a call submitter:
 ```csharp
 builder.AddFlowly<FlowlyConfiguration>(options =>
 {
-    options.InstanceName = "my-service";  // required — used for the reply queue name
+    options.InstanceName = "my-service";  // required — used for the reply queue names
 });
 
 // In FlowlyConfiguration.Configure:
@@ -457,7 +457,9 @@ public class MyService(IMessageCaller caller, ILogger<MyService> logger)
 
 ### Infrastructure
 
-Each sender gets a dedicated reply queue named `{callQueue}.reply.{instanceName}` (e.g. `call-message.reply.my-service`). Flowly creates this queue at startup, routes responses to it via `CorrelationId`, and resolves the waiting `Call` task. The sender also declares the call queue itself at its own startup, so on RabbitMQ a call made before the `CallHandler` process has ever started is queued for delivery rather than silently dropped — the queue exists regardless of which process starts first.
+Each sender gets a dedicated reply queue per call queue it submits to (on each provider), also when several call messages share a return type; only call messages with the same `[QueueName]` on one provider share a reply queue. The name comes from the [topology name resolver](#topology-name-resolution): `{callQueue}-reply-{instanceName}` with the default kebab-case resolver (e.g. `call-reply-my-service` for `CallMessage` and the instance name `my-service`), `call.reply.my.service` with `DotCaseTopologyNameResolver`. The instance name is lowercased and characters other than letters, digits and the separator are replaced by the separator. Flowly creates these queues at startup, routes responses to them via `CorrelationId`, and resolves the waiting `Call` task. The sender also declares the call queue itself at its own startup, so on RabbitMQ a call made before the `CallHandler` process has ever started is queued for delivery rather than silently dropped — the queue exists regardless of which process starts first.
+
+A reply queue is a plain durable queue: on RabbitMQ it has no queue arguments and no `.retry` queue, `.dlx` exchange or `.dead-letter` queue, on Azure Service Bus, when Flowly creates it at startup, it gets the broker defaults, because responses are consumed in receive-and-delete mode and never retried or dead-lettered (queues provisioned through `sbconfig.json`, Bicep or the Aspire AppHost integration get the settings those generate). Flowly creates a reply queue only when it is missing and leaves an existing one as it is. A reply queue cannot share its name with another queue on the same provider: registering both throws `InvalidOperationException` naming the queue and the provider. Reply queues created on RabbitMQ by Flowly 1.5.0 or earlier carry dead letter and time to live arguments and come with `{replyQueue}.retry`, `{replyQueue}.dlx` and `{replyQueue}.dead-letter`; they keep working unchanged, and once no caller uses them the old reply queue can be deleted to have it recreated without arguments, and the three companions can be deleted at any time. With `createTopology: false`, the RabbitMQ retry queue check does not apply to reply queues.
 
 > **Note:** Attributes on the return message type (`[QueueName]`, `[RetryPolicy]`, `[ProviderAffinity]`, etc.) are **silently ignored** on the reply path. The response is delivered via the infrastructure reply queue and these attributes only apply if `ReturnMessage` is also independently registered as a normal handler or submitter elsewhere.
 
@@ -483,6 +485,16 @@ public class SensorService(IMessageRecorder messageRecorder)
     public Task Record(TelemetryReading reading, CancellationToken ct) => messageRecorder.Record(reading, ct);
 }
 ```
+
+#### A stream and a queue cannot share a name on one provider
+
+A stream is named like a queue: from the contract, or from `[QueueName]`. On RabbitMQ and InMemory a name that is a stream is a stream for every send, so a job, call or message sent to a queue of the same name would be appended to the stream and never reach its handler. Registration therefore throws `InvalidOperationException` when one service registers a stream (`AddMessageRecorder`, `AddMessageStreamHandler`, partitioned or not) and a queue (`AddMessageHandler`, `AddBatchMessageHandler`, `AddCallHandler`, `AddCallSubmitter` including its reply queue, `AddMessageSubmitter`, `AddJobHandler`, `AddJobSubmitter`, the `AddRecurringJob` execution lane) with the same name on the same provider, in either order. The message names both registrations and the provider:
+
+```text
+The name 'import' on provider 'in-memory' is registered as a message stream by AddMessageRecorder<Import>() and as a queue by AddJobSubmitter<Import>(). ...
+```
+
+Use separate contracts for the stream and the queue, with different names. `AddMessageRecorder<T>()` and `AddMessageSubmitter<T>()` for the same `T` share one submitter: whichever is registered first wins and the second call is ignored without an error, so do not register both for one type.
 
 ### Consuming a stream
 
@@ -510,7 +522,7 @@ Register:
 builder.AddMessageStreamHandler<TelemetryReading, TelemetryStreamHandler>();
 ```
 
-> **Prefetch matches `MaxMessagesBeforeProcessing` automatically (RabbitMQ).** Messages accumulated into a batch aren't acknowledged until the whole batch is handled, so the RabbitMQ consumer's prefetch count is always sized to `MaxMessagesBeforeProcessing` — otherwise the broker would withhold messages beyond the prefetch limit until the in-flight (unacked) ones are acked, starving the accumulator down to one message per `MaxWaitTime` window regardless of publish rate. This isn't configurable — there is no `[MaxConcurrentCalls]` for stream handlers, since the batch loop only ever handles one batch at a time. InMemory has no broker prefetch concept, so this concern doesn't apply there — its in-process log simply retains everything not yet trimmed by retention. Azure Event Hubs reads through the SDK's own prefetch, which Flowly does not expose: the events it hands over are buffered per partition until the handler loop takes them.
+> **Prefetch matches `MaxMessagesBeforeProcessing` automatically (RabbitMQ).** Messages accumulated into a batch aren't acknowledged until the whole batch is handled, so the RabbitMQ consumer's prefetch count is always sized to `MaxMessagesBeforeProcessing` — otherwise the broker would withhold messages beyond the prefetch limit until the in-flight (unacked) ones are acked, starving the accumulator down to one message per `MaxWaitTime` window regardless of publish rate. This isn't configurable — there is no `[MaxConcurrentCalls]` for stream handlers, since the batch loop only ever handles one batch at a time. Deliveries are still handed to the batch one at a time, so within a consumer channel, and across a channel the broker closes and Flowly reopens, a batch holds messages in stream offset order. InMemory has no broker prefetch concept, so this concern doesn't apply there — its in-process log simply retains everything not yet trimmed by retention. Azure Event Hubs reads through the SDK's own prefetch, which Flowly does not expose: the events it hands over are buffered per partition until the handler loop takes them.
 
 ### Start position
 
@@ -1327,6 +1339,18 @@ public class ProcessReportJobHandler : JobHandler<ProcessReportJob>
 }
 ```
 
+`IJobMessageContext<T>` gives the handler:
+
+| Member | Description |
+|---|---|
+| `Message` | The job message |
+| `JobId` | The identifier of the job instance (`Flowly.Jobs.Model.JobId`), equal to the one `QueueJob` returned to the sender and unchanged across retries |
+| `Properties` | The transport-level `MessageProperties` of the delivery, including `RetryCount` and the `CustomProperties` passed to `QueueJob` (see [Custom message properties](#custom-message-properties)) |
+| `CancellationToken` | Signals that processing should stop |
+| `SaveState(state)` | Persists custom JSON state with the job record |
+
+`JobId` and `Properties` are default interface members, so your own implementation of `IJobMessageContext<T>` (for example a test double) compiles without them. `Properties` is then `MessageProperties.Empty`, and reading `JobId` throws `NotSupportedException` until you implement it.
+
 Register:
 
 ```csharp
@@ -1357,7 +1381,50 @@ Created → Started → Completed
                  → Failed
 ```
 
-During retries the job remains in `Started`. The `RetryAttempt` field on the job record increments with each attempt. A heartbeat signal is sent every 30 seconds while the handler runs; jobs with no heartbeat for >30 minutes are automatically marked `Failed`.
+During retries the job remains in `Started`. The `RetryAttempt` field on the job record increments with each attempt.
+
+**Order of state updates.** The job state tracking service records the states from internal messages that can arrive in any order, in particular when a job fails or completes within milliseconds or several tracking instances run. Every start, completion and failure carries the number of its attempt, and the tracker keeps the state of the latest attempt, so the final state does not depend on the order:
+
+| Update | Effect |
+|---|---|
+| Start of a later attempt than the recorded one | the job is `Started` again; `Hung job` and a fault reason reported for an earlier attempt are cleared |
+| Start of an attempt whose completion or failure is already recorded (late or redelivered) | the state, completion time and fault reason stay; the start time and `RetryAttempt` are recorded when no start was recorded yet or the attempt is later than the recorded one |
+| Start of the same attempt without a recorded end (redelivery after a crash or after the job was marked as hung) | the job is `Started` again |
+| Completion or failure of an earlier attempt than the recorded start (the attempt was delivered twice) | ignored |
+| Completion and failure of the same attempt (a redelivered attempt ran twice) | `Completed` wins, whatever the order |
+
+Recurring jobs are not affected. Job services of older Flowly versions send no attempt with completions and failures; those updates are applied in the order they arrive, as before. The fault reason of such a failure stays on a job that starts again only as long as no end with an attempt was recorded for the job; once a job service of the new version has reported an end, a later start clears whatever reason is recorded. The tracking database gets a new migration (applied at startup unless `enableMigrations: false`); job services and tracking services can be upgraded in any order, and the ordering takes effect once both run the new version. State messages already queued at the time of the upgrade carry no attempt, and jobs recorded before it have no recorded end attempt, so these are applied in arrival order like before; only jobs handled after the upgrade are ordered by the new rules. A failure reason longer than 1024 characters is stored cut to that length.
+
+**Hung jobs.** While a handler runs, Flowly sends an alive signal every 30 seconds. Once a minute the service with job state tracking looks for `Started` jobs that have shown no sign of life for 30 minutes and marks them `Failed` with the fault reason `Hung job`:
+
+- A sign of life is the start of the current attempt or an alive signal, whichever is later. Flowly does not fail a job for its run time: as long as its alive signals arrive, it stays `Started`. The broker's limit for an unacknowledged delivery still applies (RabbitMQ `consumer_timeout`, 30 minutes by default). What happens to the running job depends on how the broker ends the delivery, and that was observed to differ by broker version and queue type (see [Consumer acknowledgement timeout](#consumer-acknowledgement-timeout)):
+  - RabbitMQ 3.13.7, classic queue: the broker closed the consumer's channel at the timeout. The delivery's cancellation token was cancelled and the handler kept running. The alive signal of that attempt ends with the token, and its completion is not recorded, even when the handler finishes successfully. Flowly resumes consuming the queue on a new channel, and the message the closed channel had not acknowledged can be delivered again, so the job can run a second time.
+  - RabbitMQ 4.4.1, classic queue: the timeout was not enforced in the 164 seconds observed. The consumer stayed registered and the message stayed unacknowledged, so the attempt went on as before.
+  - RabbitMQ 4.4.1, quorum queue: between 62 and 82 seconds the broker cancelled the consumer and the message returned to ready. The channel stayed open and the delivery's cancellation token was not observed to be cancelled, so the attempt keeps running and sending alive signals and its completion can still be recorded, while the returned message can start a second run. With more than one handler at a time, deliveries that the cancellation did not return stay on the channel; when one of them exceeded the timeout in turn the broker closed the channel as on 3.13.7 and the tokens were cancelled.
+  - Other broker versions and queue types, and a classic queue on RabbitMQ 4.4 beyond 164 seconds, were not observed.
+
+  Job handlers must therefore be idempotent. After a closed channel or a cancelled consumer this process resumes consuming only after every handler running on the replaced channel has returned, so a second run that starts while the first one still goes on runs on another consumer of the queue, such as another instance. After a lost connection the client's automatic recovery restores the consumer and the broker redelivers the message while the first run may still go on (its token is cancelled, a handler that ignores it keeps running); the redelivery waits until a handler of the processor is free, so this process never runs more handlers of a processor at the same time than its `MaxConcurrentCalls`, and with one handler at a time the second run starts only after the first has returned. The same limit makes the next trigger of a recurring job's execution lane wait for a run that is still going after a lost connection, so one process never runs a recurring job twice in parallel. The start of the second run is a sign of life; only when it has not started 30 minutes after the last alive signal is the job marked `Failed` with `Hung job`, until it starts. Raise the timeout, or split the work, for jobs that run longer. On Azure Service Bus Flowly renews the message lock for at most 6 hours; after that the message can be delivered again while the handler is still running.
+- A failed attempt that waits for a delayed retry is reported alive until the time the retry is scheduled for, so a `[RetryPolicy]` delay may be longer than 30 minutes. The 30 minutes count from the scheduled time, and the retry must be picked up within them.
+- `Created` jobs and recurring jobs are not checked.
+
+Marking a job as hung only changes its record. It does not stop a handler that is still running, and the record corrects itself: an alive signal stamped later than the moment it was marked returns the job to `Started` and clears the failure time and fault reason (older signals from a backlog, and failures or completions the handler reported, never do), and a start or completion also clears the fault reason `Hung job` (see "Order of state updates" for the reason of a reported failure), unless a short `DeleteFailedJobsAfter` has already removed it. Until then a working job can be shown as `Failed` when no sign of life reached the database for 30 minutes: the broker ended the delivery (see above) or the job service could not reach it, the retry or the alive signals waited longer than that in a backlog, the database was unavailable, or the job state tracking service was down and checks for hung jobs before it has worked through the waiting messages. API consumers can briefly see `Failed` and then `Started`. The timestamps come from the machines that run the handlers and are compared with the clock of the tracking service, so keep the clocks synchronized.
+
+**Start deadline.** A queued job must start within a time limit, so that a job whose message is lost does not stay `Created` forever. The limit is 1 day, the same as the default queue time to live; set another one with `[JobStartTimeout("7.00:00:00")]` on the job message contract (greater than zero and at most 3650 days; it cannot be turned off). `QueueJob` stores the deadline (time of queueing plus the limit) with the job and on the job message:
+
+- A job receiver that gets the message on its first delivery after the deadline does not run the handler or the handler steps, marks the job `Failed` with the fault reason `The job did not start before its start deadline` and completes the message. Retries and messages the broker reports as redelivered (the RabbitMQ `redelivered` flag, an Azure Service Bus delivery count above 1) still run, so a job that already started is never refused; a redelivered message that never started may therefore still run late, and its start then returns the job to `Started`.
+- The job state tracking service fails a job that is still `Created` 5 minutes after its deadline, with the same fault reason. This covers job messages that never reach a receiver, for example because the broker expired them.
+- When `QueueJob` cannot send the job message, it also tries to mark the job `Failed` (fault reason `The job message could not be sent: ...`) before it throws; if that fails as well, the tracking service fails the job after its deadline.
+- A job message whose body cannot be read is dead-lettered as before and its job is marked `Failed` at once (fault reason `Deserialization failed: ...`).
+
+The missed-deadline and could-not-send failures only apply to a job that is still `Created`, and a later start clears them. During an upgrade, upgrade the job state tracking services before the services that queue jobs: an older tracker ignores the "only while `Created`" condition, so a could-not-send report for a job message that was in fact delivered could overwrite the job's state there. A job receiver logs a warning at startup when the queue time to live of the job handler (`[DefaultMessageTimeToLive]`, 1 day by default) is shorter than the start timeout, because the broker then expires a waiting message before its deadline (Azure Service Bus; RabbitMQ only applies the time to live when `DeadLetterOnMessageExpiration` is on; InMemory has none). Give a contract whose handler has a longer `[DefaultMessageTimeToLive]` a matching `[JobStartTimeout]`. The Azure Service Bus emulator caps the queue time to live at 1 hour, so there a message can expire while its job shows `Created` until the deadline. Jobs queued by an older Flowly version, and jobs recorded before the upgrade, have no deadline.
+
+```csharp
+[JobStartTimeout("7.00:00:00")]
+public record ImportOrdersJob(string Description) : IJobMessage
+{
+    public string JobTypeName => "ImportOrders";
+}
+```
 
 ### Enable job state persistence
 
@@ -1370,6 +1437,10 @@ builder.AddSQLiteJobStateTracking("Data Source=jobs.db");
 ```
 
 All three run EF Core migrations at startup by default (`enableMigrations: true`).
+
+The job state tracker receives the job lifecycle through Flowly's internal job state queues. The queues that carry job state (create, update, custom state and failure of a job, and the creation of a recurring job) keep a waiting message for 14 days instead of the default 1 day, so a tracker that is down for more than a day does not lose the job state messages that wait for it. A large backlog is still worked through by retries: an update that arrives before its job is created is retried for about 10 minutes, and jobs can briefly show as hung or past their start deadline until the backlog is processed. The alive signal and recurring job trigger queues keep the default. Flowly's emulator configuration (`flowly azure-service-bus emulator-config`) and the Aspire `AddFlowly` integration on an emulator resource (`RunAsEmulator`) cap the time to live at 1 hour, while `AddFlowly` against a real namespace keeps the configured value; with `createTopology: false` the queues keep whatever was provisioned, so regenerate `flowly azure-service-bus bicep` output to get 14 days.
+
+**Upgrading on RabbitMQ:** RabbitMQ refuses to redeclare an existing queue with a different `x-message-ttl` (`PRECONDITION_FAILED`), so a host that calls `Add*JobStateTracking` fails at startup, with all of its handlers, against job state queues declared by an older version. To upgrade, stop the services that queue or run jobs (state messages they send while the queues are deleted are dropped), wait until the job state queues and their `.retry` queues are empty, stop every job state tracker, delete the job state queues (the `.retry` and `.dead-letter` queues can stay) and start the upgraded trackers, all of them, before the other services; the services that queue or run jobs only send to these queues and do not declare them. On Azure Service Bus an existing queue keeps its old time to live, because Flowly creates queues only when they are missing; change `DefaultMessageTimeToLive` of the job state queues in Azure to get the longer value.
 
 ---
 
@@ -1406,7 +1477,17 @@ Flowly uses the [Cronos](https://github.com/HangfireIO/Cronos) library. Both 5-f
 
 ### Execution guarantees
 
-The scheduler polls every 5 seconds and submits a trigger message when a job is due. Execution uses session-based queues so only one instance of each recurring job runs at a time, even across multiple service replicas.
+The scheduler polls every 5 seconds and submits a trigger message when a job is due. Before sending, it records the submission time on the recurring job row with a conditional update, so one trigger is sent per due run, also when several hosts with job state tracking each run a scheduler (the host whose update wins sends the trigger). The record is cleared when the run's start is stored. A job with a recorded submission is not triggered again for 5 minutes; if the start has still not been stored by then (the trigger was lost, or the service with the handler is down) the run is triggered again, so a lost trigger delays a run by up to 5 minutes. Execution uses session-based queues so only one instance of each recurring job runs at a time, even across multiple service replicas. A trigger that is only slow (a start update waiting for more than 5 minutes) can still lead to a second run, so make recurring jobs idempotent. Upgrading adds a database migration (a nullable `Triggered` column on `Jobs`), applied at startup unless `enableMigrations: false`.
+
+### Database and broker outages
+
+A database or broker that becomes unavailable while the host runs does not stop the scheduler or job maintenance, and neither of them stops the host. The scheduler and the job maintenance service (which looks for hung jobs and deletes old jobs once a minute) log the failure and try again on their next run; a failing maintenance step does not keep the other steps from running. The first failure is logged as an error with its exception, then at most one warning every five minutes while it lasts, and the recovery once. A host that cannot apply its migrations at startup still stops.
+
+- **Runs that became due during a database outage** are submitted at the first check after it, one run per job however many CRON ticks were missed.
+- **A submission that failed** is tried again after the 5 minutes of the recorded submission, not after five seconds, because the trigger may have reached the broker all the same; the same applies to a job that was submitted just before the database became unavailable. It ends as soon as the job's record shows that the run started, and afterwards the run is submitted again. A run can therefore be executed twice around an outage, so make recurring jobs idempotent. A submission is recorded before the trigger is sent: when the record cannot be written nothing is sent and the next check tries again.
+- **A job that cannot be submitted**, for example because its stored CRON expression is invalid, does not keep the other jobs from being submitted.
+
+Job state changes that the tracking service receives while the database is unavailable are retried: the internal state handlers (create, start, completion, failure, custom state and alive signals) retry a failed message every 10 seconds, up to 60 times (about 10 minutes), before it ends up in the dead letter queue of Flowly's internal queues. Retried messages can arrive after later ones; the tracking applies them in the right order, also for recurring jobs, where a delayed start or completion of an earlier run does not overwrite a later run. A database outage longer than about 10 minutes still dead-letters the messages received during it, and the affected records stay as they were.
 
 ### Job state integration
 
@@ -1453,12 +1534,12 @@ backendFinanceProcessor
 
 `IFlowlyAspireTopologyBuilder` supports `.AddQueue(name)` and `.AddEventSubscription<TEvent>(subscriptionName)`. The topic name for `AddEventSubscription` is derived from the event type the same way as at runtime.
 
-**RPC call handlers:** When a sender uses `AddCallSubmitter<TMessage>()` it owns a reply queue named `{callQueue}.reply.{InstanceName}`. The emulator must have this queue pre-created, so call `AddFlowly` for the sender project as well and pass the `instanceName` that matches `FlowlyOptions.InstanceName` in the sender's `Program.cs`:
+**RPC call handlers:** When a sender uses `AddCallSubmitter<TMessage>()` it owns a reply queue per call queue, named `{callQueue}-reply-{InstanceName}` with the default kebab-case resolver. The emulator must have these queues pre-created, so call `AddFlowly` for the sender project as well and pass the `instanceName` that matches `FlowlyOptions.InstanceName` in the sender's `Program.cs`:
 
 ```csharp
 // AppHost Program.cs
 azureServiceBus.AddFlowly(receiver);                         // registers the main queue
-azureServiceBus.AddFlowly(sender, instanceName: "sender");   // registers the reply queue
+azureServiceBus.AddFlowly(sender, instanceName: "sender");   // registers the reply queues
 ```
 
 Reference `Flowly.AzureServiceBus.Aspire` in the AppHost `.csproj` with `IsAspireProjectResource="false"`:
@@ -1624,7 +1705,7 @@ Optional features:
 | `--deadlettertracking` | `--deadletter` | Dead-letter tracking — adds `DeadLetterSampleMessage`, `DeadLetterSampleMessageHandler` with `[RetryPolicy]`, and `FailingMessageSenderService`. Requires a DB flag. Rejected with `--transport eventhubs`. |
 | `--opentelemetry` | `--otel` | Add Flowly.OpenTelemetry instrumentation. No exporter — signals are collected but not emitted unless `--otel-export` is also specified. Each instrumented project passes a default service name to `AddFlowlyOpenTelemetry(serviceName)` — `<Solution>.Sender`, `<Solution>.Receiver`, `<Solution>.Dashboard`, `<Solution>.DeadLetterTracker`, or just `<Solution>` for the InMemory `App` (the `JobTracker` project has no OpenTelemetry wiring) — so Jaeger/Zipkin show real application names; `OTEL_SERVICE_NAME` or a `service.name` entry in `OTEL_RESOURCE_ATTRIBUTES` overrides it. HTTP-hosting projects (Sender, Dashboard, InMemory `App` with `--dashboard`) also register `AddAspNetCoreInstrumentation()` so each request is a span. |
 | `--otel-export <value>` | `--oe` | Add Flowly.OpenTelemetry instrumentation **and** wire an exporter. Values: `default` (OTLP, gated on `OTEL_EXPORTER_OTLP_ENDPOINT`), `jaeger` (OTLP unconditional + Jaeger in docker-compose), `zipkin` (Zipkin + Zipkin in docker-compose). Implies `--otel`. |
-| `--dashboard` | | Scaffold a standalone `Dashboard/` project hosting the Flowly management UI at `/`. Its port is randomly assigned per instantiation (HTTP 5000–5300, HTTPS 7000–7300 for `flowlyapp`; HTTP 5400–5499, HTTPS 7400–7499 for `flowlyaspireapp`) — see `Dashboard/Properties/launchSettings.json`. For InMemory transport the dashboard is embedded in `App/` instead. |
+| `--dashboard` | | Scaffold a standalone `Dashboard/` project hosting the Flowly management UI at `/`. Its port is randomly assigned per instantiation (HTTP 5000–5300, HTTPS 7000–7300 for `flowlyapp`; HTTP 5400–5499, HTTPS 7400–7499 for `flowlyaspireapp`) — see `Dashboard/Properties/launchSettings.json`. For InMemory transport the dashboard is embedded in `App/` instead. With `--stream` the dashboard, standalone or embedded, does not offer the stream message on its submit page, and without `--jobs` or `--deadletter` it has no submit page at all: with no submitters and no job or dead letter store it shows no data and opens on an empty Jobs page. |
 
 Database backend (required when `--jobs` or `--deadletter` is used): `--db sqlserver|postgres|sqlite`.
 
@@ -1848,7 +1929,7 @@ A message type without an attribute is routed per capability (queue message, eve
 public record AnalyticsEvent(Guid UserId, string EventName);
 ```
 
-The string in `[ProviderAffinity]` must match the `name` given at registration (`"Rabbit"` above).
+The string in `[ProviderAffinity]` must match the `name` given at registration (`"Rabbit"` above). Provider names are case-insensitive everywhere, so `[ProviderAffinity("rabbit")]` reaches the same provider; for the same reason two providers whose names differ only in case (`"Rabbit"` and `"rabbit"`) are one name, and registering the second throws `InvalidOperationException`.
 
 At startup, Flowly validates cross-provider topology consistency:
 
@@ -1906,7 +1987,7 @@ Flowly's retry mechanism for RabbitMQ works by publishing the retried message to
 
 By default (`createTopology: true`), Flowly creates the full queue topology — including the `.retry` queue, `.dlx` exchange, and `.dead-letter` queue — at startup. No manual configuration is required.
 
-When `createTopology: false`, you are responsible for provisioning this topology before starting the application. **Flowly validates the retry queues at startup** and throws `InvalidOperationException` if any `{queue}.retry` queue is missing:
+When `createTopology: false`, you are responsible for provisioning this topology before starting the application. **Flowly validates the retry queues at startup** (except for call reply queues and streams, which have none) and throws `InvalidOperationException` if any `{queue}.retry` queue is missing:
 
 ```
 RabbitMQ retry queue 'order-created.retry' does not exist.
@@ -1916,6 +1997,22 @@ Either set createTopology: true or ensure the queue topology is provisioned befo
 ```
 
 > **Important:** The startup check confirms that the retry queue *exists*, but cannot verify that the DLX arguments are set correctly. If the queue was declared without the correct `x-dead-letter-exchange` and `x-dead-letter-routing-key` arguments, retried messages will expire silently without being re-routed. Always use the exact arguments listed above.
+
+### Consumer acknowledgement timeout
+
+RabbitMQ limits how long a delivery may stay unacknowledged (`consumer_timeout`, 30 minutes by default, configurable per broker and per queue with the `consumer-timeout` policy key). How the broker enforces it was observed to depend on the broker version and the queue type (Flowly declares its queues without a queue type, so they are classic unless the virtual host's default queue type says otherwise):
+
+| Broker and queue | Observed when a handler held the delivery past the timeout |
+|---|---|
+| RabbitMQ 3.13.7, classic queue (`x-consumer-timeout` queue argument) | The broker closed the consumer's channel at the timeout. The delivery's cancellation token was cancelled, and the handler kept running. |
+| RabbitMQ 4.4.1, classic queue (`consumer-timeout` policy) | Nothing happened in the 164 seconds observed: the consumer stayed registered and the message stayed unacknowledged. The timeout was not enforced in that window. |
+| RabbitMQ 4.4.1, quorum queue (`consumer-timeout` policy) | Between 62 and 82 seconds the broker cancelled the consumer: the queue's consumer count went to zero and the message returned to ready. The channel stayed open, and the delivery's cancellation token was not observed to be cancelled. With a prefetch above one only the delivery past the timeout was returned; the others stayed on the channel and could still be acknowledged, and when they exceeded the timeout in turn the broker closed the channel, as on RabbitMQ 3.13.7. |
+
+Other broker versions and queue types (for example a quorum queue on RabbitMQ 3.13), and a classic queue on RabbitMQ 4.4 beyond 164 seconds, were not observed. Flowly does not change this limit and has no per-queue setting for it; raise `consumer_timeout` on the broker or split the work for handlers that run that long.
+
+Flowly detects a channel that the broker closed, logs the broker's reply code and text as an error, and resumes consuming the queue on a new channel (retried until it succeeds, and again when the new channel is closed too). The delay between failed attempts starts at 5 seconds and doubles after each one up to 5 minutes, so a queue that stays gone (deleted) is retried, and logged, at most once every 5 minutes instead of every 5 seconds; the processor keeps retrying until the queue is back or it is stopped. When consuming is lost again within 60 seconds of a successful resume, for example because the broker closes every new channel as soon as it consumes, the next attempt waits the current delay (5 seconds at first, growing the same way) and logs a warning, so the processor does not open and close channels in a tight loop; the first recovery after a longer healthy period starts at once, and the delay starts again at 5 seconds. A channel the broker closes, or a consumer it cancels, while consuming is being resumed (for example because the queue was deleted) is logged as an error with the broker's reply code and text, or the consumer tag, without naming the acknowledgement timeout, and each failed attempt is logged as a warning that says it is retried. The RabbitMQ client cancels the cancellation token of the deliveries that were in flight on the closed channel. Resuming waits for every handler that is running on the channel being replaced: releasing the closed channel waits until they have returned (observed with one and with four handlers at a time; with four, consuming resumed when the last of them returned), so a handler that ignores its token holds up the recovery: the process resumes consuming the queue only after that handler returns. Stopping the processor does not wait for those handlers: the stop ends the recovery, logs a warning and leaves the closed channel to be closed and disposed in the background once the handlers have returned. A stop whose cancellation token fires, for example when the host's shutdown timeout runs out, logs a warning and returns instead of waiting; the consumer is then cancelled and its channel closed when the processor is disposed. Meanwhile the message the closed channel had not acknowledged can be delivered again to any other consumer of the queue, for example another instance, so the same message can be handled twice at the same time: handlers must be idempotent. The acknowledgement of the first execution fails because its channel is gone. Flowly releases the closed channel before it opens the new one because the RabbitMQ client's automatic connection recovery restores a channel the broker closed, together with its consumer, when the application has not closed it; after a lost connection that consumer would run next to the new one. When the consumer connection is down while the channel is being replaced, Flowly logs one warning for the outage and keeps retrying every 5 seconds (this wait does not grow) until the connection is open again and consuming has resumed, or the processor is stopped. When the whole connection is lost, the closed channel is logged as a warning, the RabbitMQ client's automatic recovery restores the consumer and Flowly does not create a second one. The broker then delivers the unacknowledged messages again while their first executions, whose cancellation token is cancelled, may still run; a redelivered message waits until a handler of the processor is free, so a queue, event subscription or execution lane never runs more handlers at the same time than its `MaxConcurrentCalls`, also across a connection recovery, and a delivery whose token is cancelled while it waits is left to the broker to deliver again. The broker then redelivers the messages that were in flight, and the restored consumer handled them while the first execution, which ignored its cancelled token, was still running, even with one handler at a time. When the broker cancels the consumer and leaves its channel open, as it did for the quorum queue, Flowly logs the cancelled consumer's tag as an error, replaces the channel (it closes and disposes the old one and opens a new one on the consumer connection) and restores the consumer on the new channel, retried with the same growing delay as a channel replacement. Flowly does not consume on the old channel again because the RabbitMQ client keeps the cancelled consumer recorded on it, and its automatic connection recovery would restore that consumer next to the new one after a lost connection. The broker's cancellation carries no reason: a handler that exceeded the acknowledgement timeout is one possible cause, a deleted queue another. A cancellation while Flowly stops or disposes the processor resumes nothing, and a cancellation while consuming is being resumed is handled by that same recovery. The cancellation does not close the channel, and in the quorum queue observation the token of the running delivery was not observed to be cancelled, so expect its handler to go on. Here too resuming waits for the handler that is running on the channel being replaced: the client passes the cancellation to the consumer through the same dispatcher as the deliveries, so with one handler at a time, or when every concurrent handler is busy, the replacement starts only after one of them has returned, and until then the queue has no consumer in this process (about 40 seconds in a test). The replacement then waits for every handler still running on the old channel. The message returned to ready, so the broker can deliver it again, to any other consumer of the queue (possibly while the first run still goes on) or to the restored consumer once consuming has resumed, and the message runs a second time: handlers must be idempotent. The acknowledgement of the first run after the cancellation did not close the channel and did not settle the returned message, so the message still runs a second time. Closing the old channel returns every message it has not acknowledged by then to the queue, and the broker delivers those messages again. The quorum queue cancellation and the channel replacement that follows it were observed against RabbitMQ 4.4.1, also with the connection lost before and after the replacement (one consumer afterwards). A cancellation that the broker sent while the connection was down never reached the client: its connection recovery restored the consumer, and consuming went on without a replacement.
+
+This covers the queue, event and execution lane consumers. The consumer of a stream without `[StreamPartitions]` (`MessageStreamHandler<T>`) is recovered the same way and continues on the new channel right after the last message it had handed to the handler's batch buffer, so nothing is skipped; a message whose hand-over was interrupted by the close is delivered again, together with the messages after it. When the channel closed before any message arrived, it attaches again with the configured start position (or the stored checkpoint position), so with `StartPosition.Last()` messages published while consuming was down are not delivered. Acknowledging a buffered stream message of the closed channel is skipped instead of failing, because on a stream an acknowledgement only returns consumer credit, so the batch does not halt. The consumer of batch handlers (`BatchMessageHandler<T>`) is recovered the same way: when the broker closes its channel or cancels its consumer, it consumes the queue again on a new channel with the same prefetch, retried every 5 seconds. Messages received on the closed channel are never acknowledged on the new one, so the broker delivers them again: messages still buffered for the next batch are dropped, and the acknowledgement of a batch already handed to the handler is skipped instead of failing, each logged as a warning with the number of messages. A batch whose handler had already run is therefore handled a second time, so batch handlers must be idempotent. This also applies when the close falls between the acknowledgement and the handler in at-most-once mode (no `[RetryPolicy]`, the batch is acknowledged before the handler runs), and to a failed batch that was republished for a retry, whose originals the broker then delivers as well. Resuming does not wait for the batch handler, because the batch consumer only buffers deliveries (observed against RabbitMQ 3.13.7: consuming resumed at the channel close while the handler still held its batch). When the consumer connection is lost instead, the RabbitMQ client's automatic connection recovery restores the consumer on the same channel and the broker delivers the unacknowledged messages again, so the messages still buffered for the next batch are dropped the same way and logged as a warning; the handler sees each of them once, apart from the batch it already held. Partitioned streams use the RabbitMQ Stream protocol client and its own reconnection.
 
 ---
 
@@ -2044,7 +2141,7 @@ All metrics use the meter name `"Flowly"` and follow the `messaging.*` semantic 
 | `flowly.message.handler.failed` | Counter | Messages that failed processing |
 | `flowly.message.handler.retried` | Counter | Messages scheduled for retry |
 | `flowly.message.handler.duration` | Histogram (ms) | Processing time per message |
-| `flowly.message.submitter.sent` | Counter | Messages sent by submitters |
+| `flowly.message.submitter.sent` | Counter | Messages sent by submitters, including job messages queued with `QueueJob` |
 | `flowly.message.submitter.failed` | Counter | Send failures |
 | `flowly.message.submitter.duration` | Histogram (ms) | Send duration |
 | `flowly.message.handler.halted` | Counter | Stream handlers that halted after exhausting their in-process retries |
@@ -2074,6 +2171,8 @@ All metrics use the meter name `"Flowly"` and follow the `messaging.*` semantic 
 
 ### Traces
 
+Each message sent with `IMessageSender`, `IMessageRecorder` or `IJobMessageSender.QueueJob` creates a span named `flowly.send {queueName}` with kind `Producer` and the attributes `messaging.system`, `messaging.destination.name`, `messaging.operation.type` and `messaging.message.id`. Raising an event creates `flowly.event.raise {topicName}` and a call creates `flowly.call {queueName}`. The trace context travels with the message, so for the first delivery the receiver's span is a child of the sender's span; on RabbitMQ and Azure Service Bus the span of a retry is a child of the previous attempt's handling span. The span of a batch or stream handler links to the senders' spans instead. For a job, `messaging.message.id` is the `JobId`, and the span covers the whole submission: the internal message that creates the job record is sent inside it and its own `flowly.send` span is a child of the job's span and follows its sampling decision, so a job is one trace. If that message cannot be sent, the job's span is marked as failed and the failure is counted in `flowly.message.submitter.failed` for the job queue as well; `flowly.message.submitter.duration` measures only the send of the job message itself.
+
 Each message or event handled creates a span named `flowly.handle {queueName}` with kind `Consumer`. The span includes `handler`, `messaging.system`, `messaging.destination.name`, `messaging.message.id`, and `messaging.message.conversation_id` attributes.
 
 ### Custom tags on spans
@@ -2091,7 +2190,7 @@ public record SubmitOrderMessage(string OrderId, string CustomerId) : IOpenTelem
 }
 ```
 
-Flowly applies these tags to both the producer span (`flowly.send`) and the consumer span (`flowly.handle`) for that message type. Tags appear in Jaeger and any other OTel backend — they can be used as search filters to correlate traces by business values.
+Flowly applies these tags to both the producer span (`flowly.send`, `flowly.event.raise`, `flowly.call`) and the consumer span (`flowly.handle`, `flowly.event.handle`) for that message type. This includes jobs: the tags of a job message are set on the span `QueueJob` starts and on the span of the job handler, but not on the spans of Flowly's internal job state messages. Batch and stream handlers get no custom tags on the consumer span. Tags appear in Jaeger and any other OTel backend — they can be used as search filters to correlate traces by business values.
 
 ---
 

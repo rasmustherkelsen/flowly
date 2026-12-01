@@ -1,6 +1,7 @@
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Flowly.InMemory;
 
@@ -48,7 +49,7 @@ public static class InMemoryRegistration
 
         clientRegistry.Register(effectiveName, messageBusClient, false);
 
-        services.AddHostedService(_ => new InMemoryScheduler(broker));
+        services.AddSingleton<IHostedService>(_ => new InMemoryScheduler(broker));
 
         TransportRegistrationHelper.RegisterTopologyCreators(services, effectiveName, topologyCreator, topologyCreator);
         TransportRegistrationHelper.RegisterProviderManifest(services, clientRegistry, effectiveName, TransportType);

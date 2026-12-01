@@ -113,6 +113,7 @@ Rules:
 - Must implement `IJobMessage` (from `Flowly.Jobs`).
 - `JobTypeName` is a stable string identifier for this job type — use kebab-case derived from the class name, e.g. `ProcessOrderMessage` → `"process-order"`.
 - Do **not** add `[QueueName]` unless the auto-generated queue name (PascalCase → kebab-case, trailing `Message` stripped) is wrong or needs to be stable.
+- A queued job must start within 1 day; otherwise it is marked `Failed` and its message is not run (retries and broker redeliveries still run). Add `[JobStartTimeout("7.00:00:00")]` (from `Flowly.Jobs`) to the contract when jobs may wait longer, for example behind a long backlog or a receiver that is down for days, and keep it at least as long as the handler's `[DefaultMessageTimeToLive]` (the receiver logs a warning at startup otherwise). It cannot be turned off.
 
 Auto-generated queue name examples:
 - `ProcessOrderMessage` → `process-order`
@@ -145,9 +146,18 @@ Rules:
 - Use primary constructor when injecting dependencies.
 - `IJobMessageContext<T>` provides:
   - `messageContext.Message` — the job message payload
+  - `messageContext.JobId` — the `JobId` (`Flowly.Jobs.Model`) that `QueueJob` returned to the sender, unchanged across retries
+  - `messageContext.Properties` — the transport-level `MessageProperties`, e.g. `messageContext.Properties.RetryCount` and the (unauthenticated) `messageContext.Properties.CustomProperties` passed to `QueueJob`
   - `messageContext.SaveState(object state)` — persist arbitrary JSON state visible in the Dashboard
   - `messageContext.CancellationToken`
-- Apply `[RetryPolicy(maxRetries: 3, delaySeconds: 60)]` on the class to retry on failure.
+- Apply `[RetryPolicy(maxRetries: 3, delaySeconds: 60)]` on the class to retry on failure. The delay may be long: a job waiting for its retry is not considered hung.
+- Flowly does not fail a job for its run time: it sends an alive signal every 30 seconds while the handler runs, and only a started job with no sign of life for 30 minutes is marked `Failed` (fault reason `Hung job`). The broker's limit for an unacknowledged message still applies: the RabbitMQ `consumer_timeout` (30 minutes by default; raise it for longer jobs) and 6 hours of lock renewal on Azure Service Bus. How RabbitMQ ends a delivery that exceeds its acknowledgement timeout was observed to depend on the broker version and the queue type:
+  - RabbitMQ 3.13.7, classic queue: the broker closed the consumer's channel at the timeout. `messageContext.CancellationToken` was cancelled and the handler kept running. The alive signal ends with the token, and the job's completion is not recorded even if the handler finishes.
+  - RabbitMQ 4.4.1, classic queue: the timeout was not enforced in the 164 seconds observed. The consumer stayed registered and the message stayed unacknowledged, so the job kept running as one attempt.
+  - RabbitMQ 4.4.1, quorum queue: between 62 and 82 seconds the broker cancelled the consumer and the message returned to ready. The channel stayed open and the token was not observed to be cancelled, so the handler keeps running, its alive signals continue and its completion can still be recorded. With more than one handler at a time, deliveries the cancellation did not return stay on the channel; when one of them exceeded the timeout in turn the broker closed the channel as on 3.13.7 and the tokens were cancelled.
+  - Other broker versions and queue types, and a classic queue on RabbitMQ 4.4 beyond 164 seconds, were not observed.
+
+  After a closed channel or a cancelled consumer Flowly logs an error and resumes consuming the queue on a new channel, and the message can be delivered again, so the job runs a second time: keep the handler idempotent. Resuming waits for the handlers running on the channel being replaced, so this process starts the second run only after every handler running on that channel has returned. Another consumer of the queue, such as another instance, can start the second run while the first is still going. After a lost connection the RabbitMQ client's automatic recovery restores the consumer and the message is delivered again while the first run may still be going; that delivery waits until a handler of the queue is free, so this process never runs more handlers of the queue at the same time than its `MaxConcurrentCalls`, and with one handler at a time the second run starts only after the first has returned. After a cancelled consumer the first run can record `Completed` and the redelivered message still starts a second run. The job is shown as `Failed` (`Hung job`) only when no run has shown a sign of life within 30 minutes, and only until one starts. Pass `messageContext.CancellationToken` on, so that the handler stops when the broker closes the channel.
 - Apply `[MaxConcurrentCalls(n)]` to allow parallel processing.
 - **Job handlers do NOT support dead letter tracking** — the job DB record is the failure artifact. Do not chain `.WithDeadLetterTracking()` on the registration.
 

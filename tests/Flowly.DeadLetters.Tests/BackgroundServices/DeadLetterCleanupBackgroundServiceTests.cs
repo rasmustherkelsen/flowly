@@ -5,11 +5,14 @@ using Flowly.DeadLetters.Tests.Fakes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Flowly.Tests.Fakes;
+using Flowly.DeadLetters.Tests.Telemetry;
 
 namespace Flowly.DeadLetters.Tests.BackgroundServices;
 
 public class DeadLetterCleanupBackgroundServiceTests
 {
+    [Collection(TelemetryTestCollection.Name)]
     public class RunCleanup
     {
         [Fact]
@@ -177,12 +180,32 @@ public class DeadLetterCleanupBackgroundServiceTests
             Assert.Contains(operationInstrumentation.DiscardStarted, started => started is ("orders", "msg-3"));
             Assert.DoesNotContain(operationInstrumentation.DiscardStarted, started => started is ("orders", "msg-2"));
         }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task ForAnExpiredDeadLetter_SetsSuccessOnlyOnTheSpanStartedForTheDiscard(SpanAvailability spanAvailability)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var deadLetterOperationInstrumentation = new DeadLetterOperationInstrumentation();
+            var deadLetterCleanupBackgroundService = BuildService(
+                new DeadLetterTrackingOptions { DeleteDeadLetteredMessagesAfter = TimeSpan.FromDays(30) },
+                new FakeDeadLetterCleanupInstrumentation(),
+                deadLetterOperationInstrumentation);
+
+            await deadLetterCleanupBackgroundService.RunCleanup(
+                new FakeDeadLetterRepository { PendingOlderThanToReturn = [BuildDeadLetter("msg-1")] },
+                CancellationToken.None);
+
+            spanScenario.AssertOutcome("flowly.deadletter.discard test-queue", "success");
+        }
     }
 
     private static DeadLetterCleanupBackgroundService BuildService(
         DeadLetterTrackingOptions opts,
         FakeDeadLetterCleanupInstrumentation cleanupInstrumentation,
-        FakeDeadLetterOperationInstrumentation operationInstrumentation)
+        IDeadLetterOperationInstrumentation operationInstrumentation)
     {
         return new DeadLetterCleanupBackgroundService(
             new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),

@@ -107,6 +107,40 @@ public class RabbitMqMessageBusClientTests
         }
 
         [Fact]
+        public async Task WithSeveralMessagesBeforeProcessing_DispatchesDeliveriesOneAtATime()
+        {
+            var (_, client, pool) = BuildWithCapturingChannel();
+
+            await client.CreateStreamProcessor<TestMessage>("test-stream", StartPosition.First(), new MessageBusProcessorOptions(10, MessageBusReceiveMode.PeekLock));
+
+            Assert.Equal((ushort)1, pool.ConsumerConnection.LastCreateChannelOptions?.ConsumerDispatchConcurrency);
+        }
+
+        [Fact]
+        public async Task WithSeveralMessagesBeforeProcessing_KeepsPrefetchAtTheBatchSize()
+        {
+            var (channel, client, _) = BuildWithCapturingChannel();
+
+            var processor = await client.CreateStreamProcessor<TestMessage>("test-stream", StartPosition.First(), new MessageBusProcessorOptions(10, MessageBusReceiveMode.PeekLock));
+            await processor.StartProcessingMessages();
+
+            Assert.Equal((ushort)10, channel.ReceivedPrefetchCount);
+        }
+
+        [Fact]
+        public async Task WhenTheBrokerClosesTheChannel_DispatchesDeliveriesOneAtATimeOnTheNewChannel()
+        {
+            var (channel, client, pool) = BuildWithCapturingChannel();
+            await using var processor = await client.CreateStreamProcessor<TestMessage>("test-stream", StartPosition.First(), new MessageBusProcessorOptions(10, MessageBusReceiveMode.PeekLock));
+            await processor.StartProcessingMessages();
+
+            await channel.RaiseChannelShutdown(new ShutdownEventArgs(ShutdownInitiator.Peer, 406, "PRECONDITION_FAILED"));
+            var reopenedChannelOptions = await pool.ConsumerConnection.ChannelCreated(2).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.Equal((ushort)1, reopenedChannelOptions?.ConsumerDispatchConcurrency);
+        }
+
+        [Fact]
         public async Task WithFirst_ConsumesWithFirstOffset()
         {
             var (channel, client, _) = BuildWithCapturingChannel();
@@ -296,8 +330,13 @@ public class RabbitMqMessageBusClientTests
     private sealed class ConsumeCapturingChannel : ChannelStub
     {
         public IDictionary<string, object?>? ReceivedArguments { get; private set; }
+        public ushort ReceivedPrefetchCount { get; private set; }
 
-        public override Task BasicQosAsync(uint prefetchSize, ushort prefetchCount, bool global, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public override Task BasicQosAsync(uint prefetchSize, ushort prefetchCount, bool global, CancellationToken cancellationToken = default)
+        {
+            ReceivedPrefetchCount = prefetchCount;
+            return Task.CompletedTask;
+        }
 
         public override Task<string> BasicConsumeAsync(
             string queue,

@@ -97,6 +97,33 @@ public class JobHandlerRegistrationExtensionsTests
             Assert.Equal("some-job", manifest.Queues[0].QueueName);
         }
 
+        [Theory]
+        [InlineData("Secondary")]
+        [InlineData("secondary")]
+        public void WithProviderAffinity_MatchesTheRegisteredProviderNameIgnoringCase(string registeredProviderName)
+        {
+            var (builder, manifest) = BuildBuilderWithManifest(registeredProviderName);
+
+            builder.AddJobHandler<SecondaryJobMessage, SecondaryJobHandler>();
+
+            var settings = builder.Services.Select(s => s.ImplementationInstance).OfType<IHandlerSettings<SecondaryJobMessage>>().Single();
+            Assert.Equal(registeredProviderName, settings.ProviderName);
+            Assert.Equal("secondary-job", Assert.Single(manifest.Queues).QueueName);
+        }
+
+        [Fact]
+        public void AfterMessageStreamHandlerForTheSameType_ThrowsNamingBothRegistrationsAndTheProvider()
+        {
+            var builder = FakeQueueAndStreamFlowlyBuilder.WithProvider("in-memory");
+            builder.AddMessageStreamHandler<SomeJobMessage, SomeJobStreamHandler>();
+
+            var exception = Assert.Throws<InvalidOperationException>(() => builder.AddJobHandler<SomeJobMessage, SomeJobHandler>());
+
+            Assert.Contains("'some-job' on provider 'in-memory'", exception.Message);
+            Assert.Contains("as a message stream by AddMessageStreamHandler<SomeJobMessage, SomeJobStreamHandler>()", exception.Message);
+            Assert.Contains("as a queue by handler SomeJobHandler for SomeJobMessage", exception.Message);
+        }
+
         [Fact]
         public void ReturnsSameBuilderInstance()
         {
@@ -127,5 +154,24 @@ public class JobHandlerRegistrationExtensionsTests
         {
             return Task.CompletedTask;
         }
+    }
+
+    private class SomeJobStreamHandler : MessageStreamHandler<SomeJobMessage>
+    {
+        public override void Configure(MessageStreamHandlerOptions options) => options.StartPosition = StartPosition.First();
+
+        public override Task Handle(IMessageStreamContext<SomeJobMessage> messageContext) => Task.CompletedTask;
+    }
+
+    [ProviderAffinity("Secondary")]
+    private record SecondaryJobMessage : IJobMessage
+    {
+        public string Description => "secondary description";
+        public string JobTypeName => "SecondaryJob";
+    }
+
+    private class SecondaryJobHandler : JobHandler<SecondaryJobMessage>
+    {
+        public override Task Handle(IJobMessageContext<SecondaryJobMessage> messageContext) => Task.CompletedTask;
     }
 }

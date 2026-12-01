@@ -3,4 +3,4 @@ using Flowly.Jobs.Model;
 
 namespace Flowly.Jobs.Messages;
 
-internal record FlowlysysJobFailedMessage(JobId JobId, string FaultReason, DateTime TimeStamp) : IFlowlySystemMessage;
+internal record FlowlysysJobFailedMessage(JobId JobId, string FaultReason, DateTime TimeStamp, int? EndedAttempt = null, bool OnlyIfCreated = false) : IFlowlySystemMessage;

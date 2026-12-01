@@ -8,18 +8,23 @@ using Flowly.DeadLetters.Tests.Helpers;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.Transport;
 using Microsoft.EntityFrameworkCore;
+using Flowly.Tests.Fakes;
+using Flowly.DeadLetters.Tests.Telemetry;
 
 namespace Flowly.DeadLetters.Tests.Services;
 
 public class DeadLetterServiceTests
 {
     private static DeadLetterService BuildService(IDeadLetterRepository repository, FakeMessageBusClient client)
+        => BuildService(repository, client, new NullDeadLetterOperationInstrumentation());
+
+    private static DeadLetterService BuildService(IDeadLetterRepository repository, FakeMessageBusClient client, IDeadLetterOperationInstrumentation deadLetterOperationInstrumentation)
         => new(
             repository,
             new FakeMessageBusClientRegistry(client),
             [new DeadLetterIngestionSettings("test-queue", "azure-service-bus")],
             [],
-            new NullDeadLetterOperationInstrumentation());
+            deadLetterOperationInstrumentation);
 
     private static DeadLetterService BuildServiceWithEventSubscription(
         IDeadLetterRepository repository,
@@ -57,6 +62,7 @@ public class DeadLetterServiceTests
         };
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class Requeue
     {
         [Fact]
@@ -218,8 +224,84 @@ public class DeadLetterServiceTests
 
             Assert.Single(messageBusClient.GetSender("test-queue").SentRawMessages);
         }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task SetsSuccessOnlyOnTheSpanStartedForTheRequeue(SpanAvailability spanAvailability)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var deadLetterOperationInstrumentation = new DeadLetterOperationInstrumentation();
+            var repository = new FakeDeadLetterRepository();
+            repository.Add(BuildDeadLetter("msg-1"));
+            var deadLetterService = BuildService(repository, new FakeMessageBusClient(), deadLetterOperationInstrumentation);
+
+            await deadLetterService.Requeue("msg-1");
+
+            spanScenario.AssertOutcome("flowly.deadletter.requeue test-queue", "success");
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task WhenTheClaimIsLost_SetsFailedOnlyOnTheSpanStartedForTheRequeue(SpanAvailability spanAvailability)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var deadLetterOperationInstrumentation = new DeadLetterOperationInstrumentation();
+            var repository = new FakeDeadLetterRepository { MarkAsRequeuedResult = false };
+            repository.Add(BuildDeadLetter("msg-1"));
+            var deadLetterService = BuildService(repository, new FakeMessageBusClient(), deadLetterOperationInstrumentation);
+
+            await Assert.ThrowsAsync<DeadLetterStatusConflictException>(() => deadLetterService.Requeue("msg-1"));
+
+            spanScenario.AssertOutcome("flowly.deadletter.requeue test-queue", "failed");
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task WhenTheClaimThrows_SetsFailedOnlyOnTheSpanStartedForTheRequeueAndRethrows(SpanAvailability spanAvailability)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var deadLetterOperationInstrumentation = new DeadLetterOperationInstrumentation();
+            var failure = new InvalidOperationException("database down");
+            var repository = new FakeDeadLetterRepository { FailureToThrowOnMarkAsRequeued = failure };
+            repository.Add(BuildDeadLetter("msg-1"));
+            var messageBusClient = new FakeMessageBusClient();
+            var deadLetterService = BuildService(repository, messageBusClient, deadLetterOperationInstrumentation);
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => deadLetterService.Requeue("msg-1"));
+
+            Assert.Same(failure, exception);
+            Assert.Empty(messageBusClient.CreatedSenders);
+            spanScenario.AssertOutcome("flowly.deadletter.requeue test-queue", "failed");
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task WhenThePublishFails_SetsFailedOnlyOnTheSpanStartedForTheRequeue(SpanAvailability spanAvailability)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var deadLetterOperationInstrumentation = new DeadLetterOperationInstrumentation();
+            var repository = new FakeDeadLetterRepository();
+            repository.Add(BuildDeadLetter("msg-1"));
+            var deadLetterService = BuildService(
+                repository,
+                new FakeMessageBusClient { FailureToThrowOnSendRawMessage = new InvalidOperationException("broker down") },
+                deadLetterOperationInstrumentation);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => deadLetterService.Requeue("msg-1"));
+
+            spanScenario.AssertOutcome("flowly.deadletter.requeue test-queue", "failed");
+        }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class Discard
     {
         [Fact]
@@ -284,6 +366,40 @@ public class DeadLetterServiceTests
             var deadLetterService = BuildService(repository, new FakeMessageBusClient());
 
             await Assert.ThrowsAsync<InvalidOperationException>(() => deadLetterService.Discard("msg-1"));
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task SetsSuccessOnlyOnTheSpanStartedForTheDiscard(SpanAvailability spanAvailability)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var deadLetterOperationInstrumentation = new DeadLetterOperationInstrumentation();
+            var repository = new FakeDeadLetterRepository();
+            repository.Add(BuildDeadLetter("msg-1"));
+            var deadLetterService = BuildService(repository, new FakeMessageBusClient(), deadLetterOperationInstrumentation);
+
+            await deadLetterService.Discard("msg-1");
+
+            spanScenario.AssertOutcome("flowly.deadletter.discard test-queue", "success");
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task WhenTheRecordIsNoLongerPending_SetsFailedOnlyOnTheSpanStartedForTheDiscard(SpanAvailability spanAvailability)
+        {
+            using var spanScenario = new SpanScenario(spanAvailability);
+            using var deadLetterOperationInstrumentation = new DeadLetterOperationInstrumentation();
+            var repository = new FakeDeadLetterRepository { DeletePendingResult = false };
+            repository.Add(BuildDeadLetter("msg-1"));
+            var deadLetterService = BuildService(repository, new FakeMessageBusClient(), deadLetterOperationInstrumentation);
+
+            await Assert.ThrowsAsync<DeadLetterStatusConflictException>(() => deadLetterService.Discard("msg-1"));
+
+            spanScenario.AssertOutcome("flowly.deadletter.discard test-queue", "failed");
         }
     }
 

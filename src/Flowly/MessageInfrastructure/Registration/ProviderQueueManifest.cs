@@ -81,12 +81,18 @@ public sealed class ProviderQueueManifest
 
     private static DeferredQueueRegistration Merge(DeferredQueueRegistration a, DeferredQueueRegistration b, string providerName)
     {
+        if (a.IsReplyQueue != b.IsReplyQueue)
+            throw new InvalidOperationException(
+                $"Queue '{a.QueueName}' on provider '{providerName}' is registered both as a call reply queue and as a handler or submitter queue. " +
+                "A call reply queue cannot share its name with another queue.");
+
         return new DeferredQueueRegistration(
             a.QueueName,
             a.RequiresSession || b.RequiresSession,
             MergeSetting(a.DefaultMessageTimeToLive, b.DefaultMessageTimeToLive, a.QueueName, nameof(DeferredQueueRegistration.DefaultMessageTimeToLive), providerName),
             MergeSetting(a.DeadLetterOnMessageExpiration, b.DeadLetterOnMessageExpiration, a.QueueName, nameof(DeferredQueueRegistration.DeadLetterOnMessageExpiration), providerName),
-            MergeSetting(a.LockDuration, b.LockDuration, a.QueueName, nameof(DeferredQueueRegistration.LockDuration), providerName));
+            MergeSetting(a.LockDuration, b.LockDuration, a.QueueName, nameof(DeferredQueueRegistration.LockDuration), providerName),
+            a.IsReplyQueue);
     }
 
     private static T? MergeSetting<T>(T? a, T? b, string queueName, string settingName, string providerName) where T : struct

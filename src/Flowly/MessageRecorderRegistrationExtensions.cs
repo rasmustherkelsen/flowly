@@ -30,7 +30,11 @@ public static class MessageRecorderRegistrationExtensions
     /// <typeparam name="TMessage">The message contract type to record onto its stream.</typeparam>
     /// <returns>The <see cref="IFlowlyBuilder" /> for further configuration.</returns>
     /// <exception cref="InvalidOperationException">
-    ///     Thrown when the provider resolved for TMessage does not support message streaming.
+    ///     Thrown when the provider resolved for TMessage does not support message streaming, or when the stream has the
+    ///     name of a queue registered on the same provider in this service (by a message, batch, call or job handler, or a
+    ///     message, call or job submitter, in either order, including through <see cref="QueueNameAttribute" />): a stream and
+    ///     a queue cannot share a name on one provider. When a message submitter for TMessage is already registered this
+    ///     call is ignored, as before, and nothing is checked.
     /// </exception>
     public static IFlowlyBuilder AddMessageRecorder<TMessage>(this IFlowlyBuilder flowlyBuilder)
     {
@@ -43,6 +47,9 @@ public static class MessageRecorderRegistrationExtensions
         var partitionsAttribute = typeof(TMessage).GetCustomAttribute<StreamPartitionsAttribute>();
         if (partitionsAttribute != null)
             ThrowIfNotPartitionedStreamCapable(flowlyBuilder.Services, providerName, typeof(TMessage));
+
+        QueueAndStreamNameRegistry.GetOrCreate(flowlyBuilder.Services)
+            .AddStream(providerName, queueName, $"AddMessageRecorder<{typeof(TMessage).Name}>()");
 
         flowlyBuilder.Services
             .AddSingleton<IMessageSubmitter<TMessage>>(serviceProvider => new MessageSubmitter<TMessage>(

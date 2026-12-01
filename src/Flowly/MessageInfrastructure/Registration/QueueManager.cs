@@ -48,6 +48,9 @@ internal class QueueManager : IQueueManager
     {
         if (!string.Equals(existingRegistration.QueueName, newRegistration.QueueName, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Cannot merge queue registrations with different names.");
 
+        if (existingRegistration.IsReplyQueue != newRegistration.IsReplyQueue)
+            throw new InvalidOperationException($"Queue '{existingRegistration.QueueName}' is registered both as a call reply queue and as a handler or submitter queue.");
+
         var defaultMessageTimeToLive = MergeSetting(
             existingRegistration.DefaultMessageTimeToLive,
             newRegistration.DefaultMessageTimeToLive,
@@ -71,7 +74,8 @@ internal class QueueManager : IQueueManager
             existingRegistration.RequiresSession || newRegistration.RequiresSession,
             defaultMessageTimeToLive,
             deadLetterOnMessageExpiration,
-            lockDuration);
+            lockDuration,
+            existingRegistration.IsReplyQueue);
     }
 
     private static T? MergeSetting<T>(T? existingValue, T? newValue, string queueName, string settingName) where T : struct

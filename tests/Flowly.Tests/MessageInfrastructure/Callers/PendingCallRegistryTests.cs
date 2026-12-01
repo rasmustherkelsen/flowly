@@ -96,4 +96,40 @@ public class PendingCallRegistryTests
             Assert.False(resolved);
         }
     }
+
+    public class Remove
+    {
+        [Fact]
+        public void RemovedPendingCallCannotBeResolved()
+        {
+            var registry = new PendingCallRegistry<string>();
+            registry.Register("corr-1", CancellationToken.None);
+
+            registry.Remove("corr-1");
+
+            Assert.False(registry.TryResolve("corr-1", "late response"));
+        }
+
+        [Fact]
+        public void LeavesOtherPendingCallsRegistered()
+        {
+            var registry = new PendingCallRegistry<string>();
+            registry.Register("corr-1", CancellationToken.None);
+            registry.Register("corr-2", CancellationToken.None);
+
+            registry.Remove("corr-1");
+
+            Assert.True(registry.TryResolve("corr-2", "result"));
+        }
+
+        [Fact]
+        public void WithUnknownCorrelationId_DoesNothing()
+        {
+            var registry = new PendingCallRegistry<string>();
+
+            registry.Remove("nonexistent");
+
+            Assert.False(registry.TryResolve("nonexistent", "result"));
+        }
+    }
 }

@@ -28,24 +28,28 @@ backendProcessor
     .WaitFor(azureServiceBus);
 ```
 
+## Message Time to Live
+
+Queues and topics get the time to live configured in Flowly (`[DefaultMessageTimeToLive]`, 1 day by default; Flowly's internal job state queues ask for 14 days). When the Service Bus resource runs as the emulator (`RunAsEmulator`), a longer time to live is capped at 1 hour, the emulator's maximum; this happens when the AppHost starts, so `RunAsEmulator` may be called before or after `AddFlowly`. A real Azure Service Bus namespace keeps the configured value.
+
 ## RPC Call Handlers (AddCallSubmitter)
 
-When a service registers an RPC call submitter with `AddCallSubmitter<TMessage>()`, it creates a reply queue named `{callQueue}.reply.{InstanceName}`. The emulator must have this queue pre-created, so call `AddFlowly` for the **sender** project too — and pass the `instanceName` that matches `FlowlyOptions.InstanceName` set in the sender's `Program.cs`:
+When a service registers an RPC call submitter with `AddCallSubmitter<TMessage>()`, it owns a reply queue per call queue, named `{callQueue}-reply-{InstanceName}` with the default kebab-case resolver (e.g. `call-reply-sender` for `CallMessage` and the instance name `sender`). The emulator must have these queues pre-created, so call `AddFlowly` for the **sender** project too — and pass the `instanceName` that matches `FlowlyOptions.InstanceName` set in the sender's `Program.cs`:
 
 ```csharp
 // Sender's Program.cs (runtime)
 builder.AddFlowly<FlowlyConfiguration>(options =>
 {
     options.CreateTopology = false;
-    options.InstanceName = "sender";   // determines the reply queue name
+    options.InstanceName = "sender";   // determines the reply queue names
 });
 
 // AppHost Program.cs
 azureServiceBus.AddFlowly(receiver);                         // registers the main queue
-azureServiceBus.AddFlowly(sender, instanceName: "sender");   // registers the reply queue
+azureServiceBus.AddFlowly(sender, instanceName: "sender");   // registers the reply queues
 ```
 
-Without `instanceName`, `AddFlowly` cannot form the correct reply queue name at design time and the call will fail at runtime because the queue does not exist in the emulator.
+Without `instanceName`, `AddFlowly` cannot form the correct reply queue names at design time and the call will fail at runtime because the queues do not exist in the emulator.
 
 ## Explicit Topology
 

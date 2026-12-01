@@ -22,8 +22,10 @@ public interface IStreamCapableMessageBusClient : ITransportClient
     /// <param name="queueName">The name of the stream queue to consume.</param>
     /// <param name="startPosition">The position in the stream from which consumption begins.</param>
     /// <param name="options">
-    ///     Processor options such as the maximum number of concurrent deliveries and the <see cref="MessageBusProcessorOptions.ConsumerName" />
-    ///     of the reader, which a transport may use to identify the reader on the broker (for example as a consumer group).
+    ///     Processor options. For a stream <see cref="MessageBusProcessorOptions.MaxConcurrentCalls" /> carries the handler's
+    ///     <see cref="MessageStreamHandlerOptions.MaxMessagesBeforeProcessing" /> (the batch size), which a transport may use to size its
+    ///     prefetch, never to hand deliveries over concurrently; <see cref="MessageBusProcessorOptions.ConsumerName" /> is the reader, which
+    ///     a transport may use to identify it on the broker (for example as a consumer group).
     /// </param>
     /// <typeparam name="TMessage">The expected message body type.</typeparam>
     /// <returns>A configured <see cref="IMessageBusProcessor{TMessage}" /> for the stream queue.</returns>

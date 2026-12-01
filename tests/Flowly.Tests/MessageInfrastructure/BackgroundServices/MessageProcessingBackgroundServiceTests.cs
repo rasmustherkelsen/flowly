@@ -9,7 +9,9 @@ using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Tests.Fakes;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Flowly.Tests.MessageInfrastructure.Telemetry;
 
 namespace Flowly.Tests.MessageInfrastructure.BackgroundServices;
 
@@ -67,6 +69,25 @@ public class MessageProcessingBackgroundServiceTests
             instrumentation ?? new NullHandlerInstrumentation(),
             new StandardMessageHandlingStrategy<TestMessage>(handlerStepRunner),
             new NonRetryableExceptionClassifier(flowlyOptions ?? new FlowlyOptions()));
+        return (messageProcessingBackgroundService, client);
+    }
+
+    private static (MessageProcessingBackgroundService<TestMessage> messageProcessingBackgroundService, FakeMessageBusClient<TestMessage> client) BuildWithStrategy(
+        IMessageHandlingStrategy<TestMessage> strategy,
+        int maxRetries,
+        int retryDelaySeconds = 0,
+        bool readAndDelete = false,
+        IHandlerInstrumentation? instrumentation = null)
+    {
+        var client = new FakeMessageBusClient<TestMessage>();
+        var messageProcessingBackgroundService = new MessageProcessingBackgroundService<TestMessage>(
+            new FakeMessageBusClientRegistry(client),
+            new FakeServiceScopeFactory<MessageHandler<TestMessage>>(new RecordingMessageHandler()),
+            new HandlerSettings<TestMessage>("test-queue", "azure-service-bus", "TestHandler", readAndDelete, 1, maxRetries, retryDelaySeconds, 0, TimeSpan.Zero),
+            NullLogger<MessageProcessingBackgroundService<TestMessage>>.Instance,
+            instrumentation ?? new NullHandlerInstrumentation(),
+            strategy,
+            new NonRetryableExceptionClassifier(new FlowlyOptions()));
         return (messageProcessingBackgroundService, client);
     }
 
@@ -164,6 +185,7 @@ public class MessageProcessingBackgroundServiceTests
         }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class OnProcessMessage
     {
         [Fact]
@@ -201,8 +223,58 @@ public class MessageProcessingBackgroundServiceTests
 
             Assert.Equal(2, scopeFactory.ScopesCreated);
         }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started, "success")]
+        [InlineData(SpanAvailability.Started, "failed")]
+        [InlineData(SpanAvailability.Started, "retry")]
+        [InlineData(SpanAvailability.NoListener, "success")]
+        [InlineData(SpanAvailability.NoListener, "failed")]
+        [InlineData(SpanAvailability.NoListener, "retry")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "success")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "failed")]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan, "retry")]
+        public async Task SetsTheOutcomeOnlyOnTheSpanStartedForTheMessage(SpanAvailability spanAvailability, string outcome)
+        {
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var (messageProcessingBackgroundService, client) = BuildWithSteps(
+                [],
+                outcome == "success" ? [] : [typeof(ThrowingStep)],
+                maxRetries: outcome == "retry" ? 1 : 0,
+                instrumentation: handlerInstrumentation);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello")));
+
+            spanScenario.AssertOutcome("flowly.handle test-queue", outcome);
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task WhenTheRetryRepublishFails_SetsFailedOnlyOnTheSpanStartedForTheMessageAndRethrows(SpanAvailability spanAvailability)
+        {
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var (messageProcessingBackgroundService, client) = BuildWithSteps([], [typeof(ThrowingStep)], maxRetries: 1, instrumentation: handlerInstrumentation);
+            var republishFailure = new InvalidOperationException("broker down");
+            client.FailureToThrowOnCreateMessageBusSender = republishFailure;
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            using var spanScenario = new SpanScenario(spanAvailability);
+            var receivedMessage = new FakeReceivedMessage<TestMessage>(new TestMessage("hello"));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => processor.FireProcessMessage(receivedMessage));
+
+            Assert.Same(republishFailure, exception);
+            Assert.False(receivedMessage.Completed);
+            spanScenario.AssertOutcome("flowly.handle test-queue", "failed");
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+        }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class OnProcessMessageWithCorruptBody
     {
         [Fact]
@@ -255,8 +327,59 @@ public class MessageProcessingBackgroundServiceTests
 
             Assert.Null(exception);
         }
+
+        [Fact]
+        public async Task TellsTheStrategyBeforeDeadLettering()
+        {
+            var strategy = new UnreadableRecordingStrategy();
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(strategy, maxRetries: 0);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            var poisonMessage = new ThrowingReceivedMessage<TestMessage>();
+
+            await processor.FireProcessMessage(poisonMessage);
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            var (receivedMessage, exception, wasDeadLettered) = Assert.Single(strategy.UnreadableMessages);
+            Assert.Same(poisonMessage, receivedMessage);
+            Assert.NotNull(exception);
+            Assert.False(wasDeadLettered);
+            Assert.True(poisonMessage.DeadLettered);
+        }
+
+        [Fact]
+        public async Task WhenTheStrategyFailsToReact_StillDeadLetters()
+        {
+            var strategy = new UnreadableRecordingStrategy(new InvalidOperationException("tracker down"));
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(strategy, maxRetries: 0);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            var poisonMessage = new ThrowingReceivedMessage<TestMessage>();
+
+            var exception = await Record.ExceptionAsync(() => processor.FireProcessMessage(poisonMessage));
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Null(exception);
+            Assert.True(poisonMessage.DeadLettered);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task SetsFailedOnlyOnTheSpanStartedForTheMessage(SpanAvailability spanAvailability)
+        {
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var (messageProcessingBackgroundService, client) = BuildWithSteps([], [], instrumentation: handlerInstrumentation);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new ThrowingReceivedMessage<TestMessage>());
+
+            spanScenario.AssertOutcome("flowly.handle test-queue", "failed");
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+        }
     }
 
+    [Collection(TelemetryTestCollection.Name)]
     public class OnProcessMessageWithNonRetryableFailure
     {
         [Fact]
@@ -344,6 +467,162 @@ public class MessageProcessingBackgroundServiceTests
             Assert.False(receivedMessage.DeadLettered);
             Assert.Equal(1, instrumentation.RetriedCount);
             Assert.Equal(0, instrumentation.FailedCount);
+        }
+
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task SetsFailedOnlyOnTheSpanStartedForTheMessage(SpanAvailability spanAvailability)
+        {
+            var flowlyOptions = new FlowlyOptions();
+            flowlyOptions.NonRetryable<InvalidOperationException>();
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var (messageProcessingBackgroundService, client) = BuildWithSteps([], [typeof(ThrowingStep)], maxRetries: 1, instrumentation: handlerInstrumentation, flowlyOptions: flowlyOptions);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello")));
+
+            spanScenario.AssertOutcome("flowly.handle test-queue", "failed");
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+        }
+    }
+
+    public class OnProcessMessageWithRetryScheduled
+    {
+        [Fact]
+        public async Task NotifiesStrategyWithScheduledTimeOfRepublishedMessage()
+        {
+            var retryRecordingStrategy = new RetryRecordingStrategy(new InvalidOperationException("boom"));
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(retryRecordingStrategy, maxRetries: 3, retryDelaySeconds: 7200);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            var receivedMessage = new FakeReceivedMessage<TestMessage>(new TestMessage("hello"));
+            var before = DateTimeOffset.UtcNow;
+
+            await processor.FireProcessMessage(receivedMessage);
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            var scheduledRetry = Assert.Single(retryRecordingStrategy.ScheduledRetries);
+            Assert.Same(receivedMessage, scheduledRetry.ReceivedMessage);
+            Assert.Equal(Assert.Single(client.RepublishedProperties).ScheduledEnqueueTime, scheduledRetry.ScheduledTime);
+            Assert.InRange(scheduledRetry.ScheduledTime, before.AddSeconds(7200), DateTimeOffset.UtcNow.AddSeconds(7200));
+            Assert.True(receivedMessage.Completed);
+        }
+
+        [Fact]
+        public async Task NotifiesStrategyAfterOriginalMessageWasCompleted()
+        {
+            var retryRecordingStrategy = new RetryRecordingStrategy(new InvalidOperationException("boom"));
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(retryRecordingStrategy, maxRetries: 3);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello")));
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            Assert.True(Assert.Single(retryRecordingStrategy.ScheduledRetries).WasCompleted);
+        }
+
+        [Fact]
+        public async Task WithReadAndDelete_NotifiesStrategyWithoutCompletingMessage()
+        {
+            var retryRecordingStrategy = new RetryRecordingStrategy(new InvalidOperationException("boom"));
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(retryRecordingStrategy, maxRetries: 3, readAndDelete: true);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            var receivedMessage = new FakeReceivedMessage<TestMessage>(new TestMessage("hello"));
+
+            await processor.FireProcessMessage(receivedMessage);
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Single(retryRecordingStrategy.ScheduledRetries);
+            Assert.False(receivedMessage.Completed);
+        }
+
+        [Fact]
+        public async Task WhenCompletingOriginalMessageFails_DoesNotNotifyStrategy()
+        {
+            var retryRecordingStrategy = new RetryRecordingStrategy(new InvalidOperationException("boom"));
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(retryRecordingStrategy, maxRetries: 3);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => processor.FireProcessMessage(new UncompletableReceivedMessage(new TestMessage("hello"))));
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Empty(retryRecordingStrategy.ScheduledRetries);
+        }
+
+        [Theory]
+        [InlineData(typeof(InvalidOperationException))]
+        [InlineData(typeof(OperationCanceledException))]
+        public async Task WithStrategyFailingToReact_CompletesMessageAndDoesNotRepublishAgain(Type exceptionType)
+        {
+            var retryRecordingStrategy = new RetryRecordingStrategy(new InvalidOperationException("boom"), (Exception)Activator.CreateInstance(exceptionType)!);
+            var instrumentation = new RecordingHandlerInstrumentation();
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(retryRecordingStrategy, maxRetries: 3, instrumentation: instrumentation);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            var receivedMessage = new FakeReceivedMessage<TestMessage>(new TestMessage("hello"));
+
+            await processor.FireProcessMessage(receivedMessage);
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            Assert.True(receivedMessage.Completed);
+            Assert.Equal([1], client.RepublishedRetryCounts);
+            Assert.Equal(1, instrumentation.RetriedCount);
+        }
+
+        [Fact]
+        public async Task WithSuccessfulMessage_DoesNotNotifyStrategy()
+        {
+            var retryRecordingStrategy = new RetryRecordingStrategy(handlingException: null);
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(retryRecordingStrategy, maxRetries: 3);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello")));
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Empty(retryRecordingStrategy.ScheduledRetries);
+        }
+
+        [Fact]
+        public async Task WithRejectedMessage_DoesNotNotifyStrategy()
+        {
+            var retryRecordingStrategy = new RetryRecordingStrategy(new MessageRejectedException("rejected"));
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(retryRecordingStrategy, maxRetries: 3);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello")));
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Empty(retryRecordingStrategy.ScheduledRetries);
+            Assert.Equal(1, retryRecordingStrategy.RetriesExhaustedCount);
+        }
+
+        [Fact]
+        public async Task WithExhaustedRetries_DoesNotNotifyStrategy()
+        {
+            var retryRecordingStrategy = new RetryRecordingStrategy(new InvalidOperationException("boom"));
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(retryRecordingStrategy, maxRetries: 3);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestMessage>(new TestMessage("hello"), new MessageProperties("msg-1", "corr-1", RetryCount: 3)));
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Empty(retryRecordingStrategy.ScheduledRetries);
+            Assert.Equal(1, retryRecordingStrategy.RetriesExhaustedCount);
+        }
+
+        [Fact]
+        public async Task WithStrategyNotImplementingOnRetryScheduled_RetriesMessage()
+        {
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(new MinimalFailingStrategy(), maxRetries: 3);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            var receivedMessage = new FakeReceivedMessage<TestMessage>(new TestMessage("hello"));
+
+            await processor.FireProcessMessage(receivedMessage);
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Equal([1], client.RepublishedRetryCounts);
+            Assert.True(receivedMessage.Completed);
         }
     }
 
@@ -538,14 +817,35 @@ public class MessageProcessingBackgroundServiceTests
 
             Assert.Null(instrumentation.Activity.GetTagItem("order.id"));
         }
+
+        [Fact]
+        public async Task WhenTheTagCodeThrows_MarksTheHandlerSpanFailedAndRethrowsWithoutSettlingTheMessage()
+        {
+            var instrumentation = new ActivityReturningHandlerInstrumentation();
+            var (service, client) = BuildTagged(instrumentation);
+            await service.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            var tagsException = new InvalidOperationException("boom");
+            var receivedMessage = new FakeReceivedMessage<TaggedTestMessage>(new TaggedTestMessage("order-123", tagsException));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => processor.FireProcessMessage(receivedMessage));
+
+            await service.StopAsync(CancellationToken.None);
+            Assert.Same(tagsException, exception);
+            Assert.False(receivedMessage.Completed);
+            Assert.False(receivedMessage.DeadLettered);
+            Assert.Equal("failed", instrumentation.Activity.GetTagItem("outcome"));
+            Assert.Equal(ActivityStatusCode.Error, instrumentation.Activity.Status);
+        }
     }
 
     private record TestMessage(string Value);
 
-    private record TaggedTestMessage(string OrderId) : IOpenTelemetryTagsProvider
+    private record TaggedTestMessage(string OrderId, Exception? TagsException = null) : IOpenTelemetryTagsProvider
     {
         public IEnumerable<KeyValuePair<string, object?>> GetOpenTelemetryTags() =>
-            [new("order.id", OrderId)];
+            TagsException is null ? [new("order.id", OrderId)] : throw TagsException;
     }
 
     private class NoOpTaggedHandler : MessageHandler<TaggedTestMessage>
@@ -597,6 +897,68 @@ public class MessageProcessingBackgroundServiceTests
             ReceivedMessage = ctx.Message;
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class RetryRecordingStrategy(Exception? handlingException, Exception? retryScheduledException = null) : IMessageHandlingStrategy<TestMessage>
+    {
+        public List<(IReceivedMessage<TestMessage> ReceivedMessage, DateTimeOffset ScheduledTime, bool WasCompleted)> ScheduledRetries { get; } = [];
+
+        public int RetriesExhaustedCount { get; private set; }
+
+        public Task HandleMessage(IReceivedMessage<TestMessage> receivedMessage, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+            => handlingException is null ? Task.CompletedTask : Task.FromException(handlingException);
+
+        public Task OnRetryScheduled(IReceivedMessage<TestMessage> receivedMessage, DateTimeOffset scheduledTime, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+        {
+            ScheduledRetries.Add((receivedMessage, scheduledTime, receivedMessage is FakeReceivedMessage<TestMessage> { Completed: true }));
+            return retryScheduledException is null ? Task.CompletedTask : Task.FromException(retryScheduledException);
+        }
+
+        public Task OnRetriesExhausted(IReceivedMessage<TestMessage> receivedMessage, Exception exception, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+        {
+            RetriesExhaustedCount++;
+            return Task.CompletedTask;
+        }
+
+        public Task OnMessageHandlingError(ILogger logger, IServiceProvider serviceProvider, ErrorDetails errorDetails) => Task.CompletedTask;
+    }
+
+    private sealed class UnreadableRecordingStrategy(Exception? unreadableException = null) : IMessageHandlingStrategy<TestMessage>
+    {
+        public List<(IReceivedMessage<TestMessage> ReceivedMessage, Exception Exception, bool WasDeadLettered)> UnreadableMessages { get; } = [];
+
+        public Task HandleMessage(IReceivedMessage<TestMessage> receivedMessage, IServiceProvider serviceProvider, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task OnMessageUnreadable(IReceivedMessage<TestMessage> receivedMessage, Exception exception, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+        {
+            UnreadableMessages.Add((receivedMessage, exception, receivedMessage is ThrowingReceivedMessage<TestMessage> { DeadLettered: true }));
+            return unreadableException is null ? Task.CompletedTask : Task.FromException(unreadableException);
+        }
+
+        public Task OnRetriesExhausted(IReceivedMessage<TestMessage> receivedMessage, Exception exception, IServiceProvider serviceProvider, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task OnMessageHandlingError(ILogger logger, IServiceProvider serviceProvider, ErrorDetails errorDetails) => Task.CompletedTask;
+    }
+
+    private sealed class UncompletableReceivedMessage(TestMessage body) : IReceivedMessage<TestMessage>
+    {
+        public TestMessage Body => body;
+
+        public MessageProperties Properties => MessageProperties.Empty;
+
+        public Task Complete(CancellationToken cancellationToken = default) => Task.FromException(new InvalidOperationException("lock lost"));
+
+        public Task DeadLetter(string? reason = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
+    private sealed class MinimalFailingStrategy : IMessageHandlingStrategy<TestMessage>
+    {
+        public Task HandleMessage(IReceivedMessage<TestMessage> receivedMessage, IServiceProvider serviceProvider, CancellationToken cancellationToken)
+            => Task.FromException(new InvalidOperationException("boom"));
+
+        public Task OnRetriesExhausted(IReceivedMessage<TestMessage> receivedMessage, Exception exception, IServiceProvider serviceProvider, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task OnMessageHandlingError(ILogger logger, IServiceProvider serviceProvider, ErrorDetails errorDetails) => Task.CompletedTask;
     }
 
     private sealed class ScopedState
@@ -769,6 +1131,8 @@ public class MessageProcessingBackgroundServiceTests
 
         public List<MessageProperties> RepublishedProperties { get; } = [];
 
+        public Exception? FailureToThrowOnCreateMessageBusSender { get; set; }
+
         public Task<IMessageBusProcessor<TMessage>> CreateProcessor<TMessage>(string queueName, MessageBusProcessorOptions options)
         {
             var processor = new FakeMessageBusProcessor<TMessage>(queueName, options);
@@ -787,7 +1151,9 @@ public class MessageProcessingBackgroundServiceTests
         }
 
         public Task<IMessageBusSender> CreateMessageBusSender(string queueName)
-            => Task.FromResult<IMessageBusSender>(new RecordingMessageBusSender(RepublishedRetryCounts, RepublishedProperties));
+            => FailureToThrowOnCreateMessageBusSender is null
+                ? Task.FromResult<IMessageBusSender>(new RecordingMessageBusSender(RepublishedRetryCounts, RepublishedProperties))
+                : Task.FromException<IMessageBusSender>(FailureToThrowOnCreateMessageBusSender);
 
         public Task<IDeadLetterReceiver> CreateDeadLetterReceiver(string queueName)
         {

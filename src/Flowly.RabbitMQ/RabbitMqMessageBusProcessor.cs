@@ -8,13 +8,15 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
     IChannel channel,
     string queueName,
     MessageBusProcessorOptions options,
-    IDictionary<string, object?>? consumeArguments = null) : IMessageBusProcessor<TMessage>
+    RabbitMqStreamResumeOffset? streamResumeOffset = null,
+    RabbitMqChannelRecoverySettings? recoverySettings = null) : IMessageBusProcessor<TMessage>
 {
+    private readonly RabbitMqConsumerChannelRecovery _recovery = new(channel, queueName, recoverySettings);
+    private readonly RabbitMqHandlerConcurrencyLimit _concurrencyLimit = new(streamResumeOffset is null ? options.MaxConcurrentCalls : 1);
     private readonly List<Func<ErrorDetails, Task>> _processErrorHandlers = [];
     private readonly Lock _processErrorLock = new();
     private readonly List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> _processMessageHandlers = [];
     private readonly Lock _processMessageLock = new();
-    private string? _consumerTag;
 
     public event Func<IReceivedMessage<TMessage>, CancellationToken, Task>? ProcessMessage
     {
@@ -56,28 +58,44 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
         }
     }
 
-    public async Task StartProcessingMessages(CancellationToken cancellationToken = default)
+    public Task StartProcessingMessages(CancellationToken cancellationToken = default)
+        => _recovery.Start(StartConsuming, cancellationToken);
+
+    public Task StopProcessing(CancellationToken cancellationToken)
+    {
+        _concurrencyLimit.Stop();
+
+        return _recovery.Stop(cancellationToken);
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _concurrencyLimit.Stop();
+
+        return _recovery.DisposeAsync();
+    }
+
+    private async Task<string> StartConsuming(IChannel consumingChannel, AsyncEventingBasicConsumer consumer, CancellationToken cancellationToken)
     {
         var autoAck = options.ReceiveMode == MessageBusReceiveMode.ReceiveAndDelete;
-        await channel.BasicQosAsync(
+        await consumingChannel.BasicQosAsync(
             0,
             (ushort)Math.Max(1, options.MaxConcurrentCalls),
             false,
             cancellationToken);
 
-        var consumer = new AsyncEventingBasicConsumer(channel);
-
         consumer.ReceivedAsync += async (_, args) =>
         {
-            var received = new RabbitMqReceivedMessage<TMessage>(channel, args, autoAck);
-            List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> handlers;
-            lock (_processMessageLock)
+            var received = new RabbitMqReceivedMessage<TMessage>(consumingChannel, args, autoAck, IsStreamDelivery);
+            var waitForHandlerToken = autoAck ? CancellationToken.None : args.CancellationToken;
+
+            if (streamResumeOffset is { } resumeOffset && received.Properties.StreamOffset is { } streamOffset)
             {
-                handlers = [.._processMessageHandlers];
+                await HandOverStreamDelivery(received, streamOffset, resumeOffset, waitForHandlerToken, args.CancellationToken);
+                return;
             }
 
-            foreach (var handler in handlers)
-                await handler(received, args.CancellationToken).ConfigureAwait(false);
+            await HandOverWhenAHandlerIsFree(received, waitForHandlerToken, args.CancellationToken);
         };
 
         consumer.ShutdownAsync += async (_, args) =>
@@ -94,36 +112,71 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
                 await handler(error).ConfigureAwait(false);
         };
 
-        _consumerTag = await channel.BasicConsumeAsync(
+        return await consumingChannel.BasicConsumeAsync(
             queueName,
             autoAck,
             string.Empty,
             false,
             false,
-            consumeArguments,
+            streamResumeOffset?.ConsumeArguments(),
             consumer,
             cancellationToken);
     }
 
-    public async Task StopProcessing(CancellationToken cancellationToken)
+    private bool IsStreamDelivery => streamResumeOffset is not null;
+
+    private async Task HandOverStreamDelivery(
+        IReceivedMessage<TMessage> received,
+        long streamOffset,
+        RabbitMqStreamResumeOffset resumeOffset,
+        CancellationToken waitForHandlerToken,
+        CancellationToken cancellationToken)
     {
-        if (_consumerTag != null)
-            await channel.BasicCancelAsync(_consumerTag, cancellationToken: cancellationToken);
+        bool handedOver;
+
+        try
+        {
+            handedOver = await HandOverWhenAHandlerIsFree(received, waitForHandlerToken, cancellationToken);
+        }
+        catch
+        {
+            resumeOffset.NotHandedOver(streamOffset);
+            throw;
+        }
+
+        if (handedOver)
+            resumeOffset.HandedOver(streamOffset);
+        else
+            resumeOffset.NotHandedOver(streamOffset);
     }
 
-    public async ValueTask DisposeAsync()
+    private async Task<bool> HandOverWhenAHandlerIsFree(IReceivedMessage<TMessage> received, CancellationToken waitForHandlerToken, CancellationToken cancellationToken)
     {
-        if (_consumerTag != null)
-            try
-            {
-                await channel.BasicCancelAsync(_consumerTag);
-            }
-            catch
-            {
-                /* ignore errors during disposal */
-            }
+        if (!await _concurrencyLimit.TryEnter(waitForHandlerToken)) return false;
 
-        await channel.CloseAsync();
-        await channel.DisposeAsync();
+        try
+        {
+            await HandOver(received, cancellationToken);
+
+            return true;
+        }
+        finally
+        {
+            _concurrencyLimit.Exit();
+        }
+    }
+
+    private async Task HandOver(IReceivedMessage<TMessage> received, CancellationToken cancellationToken)
+    {
+        List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> handlers;
+        lock (_processMessageLock)
+        {
+            handlers = [.._processMessageHandlers];
+        }
+
+        foreach (var handler in handlers)
+        {
+            await handler(received, cancellationToken).ConfigureAwait(false);
+        }
     }
 }

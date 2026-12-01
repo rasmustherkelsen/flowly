@@ -8,7 +8,7 @@ internal interface IJobStateRepository
 {
     Task CreateJobState(FlowlysysCreateJobStateMessage flowlysysCreateJobStateMessage);
 
-    Task CreateRecurringJobState(FlowlysysCreateRecurringJobStateMessage flowlysysCreateRecurringJobStateMessage, JobId jobId);
+    Task<JobId> CreateRecurringJobState(FlowlysysCreateRecurringJobStateMessage flowlysysCreateRecurringJobStateMessage, JobId jobId);
 
     Task UpdateJobState(FlowlysysUpdateJobStateMessage flowlysysUpdateJobStateMessage);
 
@@ -18,9 +18,15 @@ internal interface IJobStateRepository
 
     Task RemoveFailedJobsOlderThan(TimeSpan age);
 
+    Task RemoveOrphanedJobAliveStatusesOlderThan(TimeSpan age);
+
     Task<IReadOnlyCollection<RecurringJob>> GetRecurringJobs();
+
+    Task<bool> TryRecordTrigger(RecurringJob recurringJob, DateTimeOffset triggered);
 
     Task<IReadOnlyCollection<JobInfo>> Query(JobQuery query);
 
-    Task FailUncompletedJobsOlderThan(TimeSpan age);
+    Task FailHungJobs(TimeSpan threshold);
+
+    Task FailJobsNotStartedBeforeDeadline();
 }
