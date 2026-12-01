@@ -81,7 +81,9 @@ public static class CallHandlerRegistrationExtensions
     ///     Thrown when the call queue or the reply queue of <typeparamref name="TMessage" /> has the name of a message stream registered on the same provider in this service (by
     ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
     ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
-    ///     registrations and the provider.
+    ///     registrations and the provider. Also thrown when the reply queue of <typeparamref name="TMessage" /> has the name of
+    ///     a queue on the same provider that is not a call reply queue (for example a handler queue named through
+    ///     <see cref="QueueNameAttribute" />), whichever is registered first; the message names the queue and the provider.
     /// </exception>
     public static IFlowlyBuilder AddCallSubmitter<TMessage>(
         this IFlowlyBuilder flowlyBuilder,

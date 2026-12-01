@@ -53,6 +53,26 @@ public class QueueManagerTests
         }
 
         [Fact]
+        public void WithDuplicateReplyQueue_KeepsReplyQueueDescription()
+        {
+            var queueManager = new QueueManager();
+
+            queueManager.RegisterQueue(new DeferredQueueRegistration("ask-reply-caller", IsReplyQueue: true));
+            queueManager.RegisterQueue(new DeferredQueueRegistration("ask-reply-caller", IsReplyQueue: true));
+
+            Assert.IsType<ReplyQueueDescription>(Assert.Single(queueManager.GetRegisteredQueues()));
+        }
+
+        [Fact]
+        public void WithReplyQueueAndHandlerQueueOfSameName_Throws()
+        {
+            var queueManager = new QueueManager();
+            queueManager.RegisterQueue(new DeferredQueueRegistration("ask-reply-caller", IsReplyQueue: true));
+
+            Assert.Throws<InvalidOperationException>(() => queueManager.RegisterQueue(new DeferredQueueRegistration("ask-reply-caller")));
+        }
+
+        [Fact]
         public void WithDuplicateQueueNameAndIdenticalSettings_MergesSingleEntry()
         {
             var queueManager = new QueueManager();

@@ -1,6 +1,7 @@
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.Transport;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Exceptions;
 
 namespace Flowly.RabbitMQ;
 
@@ -23,10 +24,12 @@ internal class RabbitMqMessagingTopologyCreator(IRabbitMqConnectionPool connecti
         await using var channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
 
         foreach (var queue in queueDescriptions)
-            await DeclareQueueTopology(channel, queue, cancellationToken);
+        {
+            await DeclareQueueTopology(connection, channel, queue, cancellationToken);
+        }
     }
 
-    private async Task DeclareQueueTopology(IChannel channel, IQueueDescription queue, CancellationToken cancellationToken)
+    private async Task DeclareQueueTopology(IConnection connection, IChannel channel, IQueueDescription queue, CancellationToken cancellationToken)
     {
         if (streamQueueManifest != null && streamQueueManifest.TryGetRetention(queue.Name, out var retention))
         {
@@ -43,7 +46,7 @@ internal class RabbitMqMessagingTopologyCreator(IRabbitMqConnectionPool connecti
 
         if (queue is IReplyQueueDescription)
         {
-            await channel.QueueDeclareAsync(queue.Name, true, false, false, cancellationToken: cancellationToken);
+            await DeclareReplyQueue(connection, channel, queue.Name, cancellationToken);
             return;
         }
 
@@ -97,6 +100,37 @@ internal class RabbitMqMessagingTopologyCreator(IRabbitMqConnectionPool connecti
             false,
             mainQueueArgs,
             cancellationToken: cancellationToken);
+    }
+
+    /// <summary>
+    ///     Declares a call reply queue as a plain durable queue with no arguments, no <c>.dlx</c> exchange, no
+    ///     <c>.retry</c> queue and no <c>.dead-letter</c> queue: replies are consumed in receive-and-delete mode, so
+    ///     nothing is ever retried or dead-lettered from it. An existing reply queue is left as it is, because one
+    ///     declared by an earlier Flowly version carries dead letter and time to live arguments and redeclaring it
+    ///     without them fails with <c>PRECONDITION_FAILED</c>. The existence check runs on its own channel, because
+    ///     the broker closes the channel of a passive declare for a queue that does not exist.
+    /// </summary>
+    private static async Task DeclareReplyQueue(IConnection connection, IChannel channel, string queueName, CancellationToken cancellationToken)
+    {
+        if (await QueueExists(connection, queueName, cancellationToken))
+            return;
+
+        await channel.QueueDeclareAsync(queueName, true, false, false, cancellationToken: cancellationToken);
+    }
+
+    private static async Task<bool> QueueExists(IConnection connection, string queueName, CancellationToken cancellationToken)
+    {
+        await using var probeChannel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
+
+        try
+        {
+            await probeChannel.QueueDeclarePassiveAsync(queueName, cancellationToken);
+            return true;
+        }
+        catch (OperationInterruptedException exception) when (exception.ShutdownReason?.ReplyCode == Constants.NotFound)
+        {
+            return false;
+        }
     }
 
     private static async Task DeclareStreamQueue(IChannel channel, string queueName, StreamRetentionSettings retention, CancellationToken cancellationToken)

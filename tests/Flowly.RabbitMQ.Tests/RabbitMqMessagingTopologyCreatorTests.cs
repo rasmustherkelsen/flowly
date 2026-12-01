@@ -3,6 +3,7 @@ using Flowly.RabbitMQ.Tests.Fakes;
 using Flowly.Transport;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using RabbitMQ.Client.Exceptions;
 
 namespace Flowly.RabbitMQ.Tests;
 
@@ -152,6 +153,112 @@ public class RabbitMqMessagingTopologyCreatorTests
         }
     }
 
+    public class CreateTopologyForReplyQueues
+    {
+        private static DeclareCapturingChannel CreateChannel(List<DeclareCapturingChannel> channels)
+        {
+            var channel = new DeclareCapturingChannel();
+            channels.Add(channel);
+
+            return channel;
+        }
+
+        [Fact]
+        public async Task WhenReplyQueueIsMissing_DeclaresQueueWithoutArguments()
+        {
+            var channel = new DeclareCapturingChannel();
+            var creator = new RabbitMqMessagingTopologyCreator(new StreamConnectionPool(channel));
+
+            await creator.CreateTopology([new FakeReplyQueueDescription("ask-reply-caller")], CancellationToken.None);
+
+            var declaration = Assert.Single(channel.DeclaredQueues);
+            Assert.Equal("ask-reply-caller", declaration.Queue);
+            Assert.True(declaration.Arguments is null || declaration.Arguments.Count == 0);
+        }
+
+        [Fact]
+        public async Task WhenReplyQueueIsMissing_DeclaresNoDeadLetterOrRetryInfrastructure()
+        {
+            var channel = new DeclareCapturingChannel();
+            var creator = new RabbitMqMessagingTopologyCreator(new StreamConnectionPool(channel));
+
+            await creator.CreateTopology([new FakeReplyQueueDescription("ask-reply-caller")], CancellationToken.None);
+
+            Assert.Empty(channel.DeclaredExchanges);
+            Assert.Empty(channel.Bindings);
+            Assert.DoesNotContain(channel.DeclaredQueues, q => q.Queue.EndsWith(".dead-letter") || q.Queue.EndsWith(".retry"));
+        }
+
+        [Fact]
+        public async Task WhenReplyQueueExists_LeavesItUnchanged()
+        {
+            var channel = new DeclareCapturingChannel();
+            channel.ExistingQueues.Add("ask-reply-caller");
+            var creator = new RabbitMqMessagingTopologyCreator(new StreamConnectionPool(channel));
+
+            await creator.CreateTopology([new FakeReplyQueueDescription("ask-reply-caller")], CancellationToken.None);
+
+            Assert.Equal(["ask-reply-caller"], channel.PassiveDeclarations);
+            Assert.Empty(channel.DeclaredQueues);
+            Assert.Empty(channel.DeclaredExchanges);
+        }
+
+        [Fact]
+        public async Task WhenExistenceCheckFailsWithOtherReplyCode_Throws()
+        {
+            var channel = new DeclareCapturingChannel { PassiveDeclarationReplyCode = 403 };
+            var creator = new RabbitMqMessagingTopologyCreator(new StreamConnectionPool(channel));
+
+            await Assert.ThrowsAsync<OperationInterruptedException>(() => creator.CreateTopology([new FakeReplyQueueDescription("ask-reply-caller")], CancellationToken.None));
+
+            Assert.Empty(channel.DeclaredQueues);
+        }
+
+        [Fact]
+        public async Task ChecksExistenceOnSeparateChannelAndDisposesIt()
+        {
+            var channels = new List<DeclareCapturingChannel>();
+            var creator = new RabbitMqMessagingTopologyCreator(new ChannelPerCallConnectionPool(new StreamConnection(() => CreateChannel(channels))));
+
+            await creator.CreateTopology([new FakeReplyQueueDescription("ask-reply-caller")], CancellationToken.None);
+
+            Assert.Equal(2, channels.Count);
+            Assert.Empty(channels[0].PassiveDeclarations);
+            Assert.Equal(["ask-reply-caller"], channels[0].DeclaredQueues.Select(q => q.Queue));
+            Assert.Equal(["ask-reply-caller"], channels[1].PassiveDeclarations);
+            Assert.Empty(channels[1].DeclaredQueues);
+            Assert.True(channels[1].WasDisposed);
+        }
+
+        [Fact]
+        public async Task MissingReplyQueueFollowedByHandlerQueue_DeclaresBothOnMainChannel()
+        {
+            var channels = new List<DeclareCapturingChannel>();
+            var creator = new RabbitMqMessagingTopologyCreator(new ChannelPerCallConnectionPool(new StreamConnection(() => CreateChannel(channels))));
+
+            await creator.CreateTopology([new FakeReplyQueueDescription("ask-reply-caller"), new FakeQueueDescription("ask")], CancellationToken.None);
+
+            var mainChannel = channels[0];
+            Assert.Contains(mainChannel.DeclaredQueues, q => q.Queue == "ask-reply-caller");
+            Assert.Contains(mainChannel.DeclaredQueues, q => q.Queue == "ask");
+            Assert.Contains(mainChannel.DeclaredQueues, q => q.Queue == "ask.retry");
+            Assert.Equal(["ask.dlx"], mainChannel.DeclaredExchanges);
+        }
+
+        [Fact]
+        public async Task HandlerQueueNextToReplyQueue_StillGetsClassicTopology()
+        {
+            var channel = new DeclareCapturingChannel();
+            var creator = new RabbitMqMessagingTopologyCreator(new StreamConnectionPool(channel));
+
+            await creator.CreateTopology([new FakeReplyQueueDescription("ask-reply-caller"), new FakeQueueDescription("ask")], CancellationToken.None);
+
+            Assert.Equal(["ask.dlx"], channel.DeclaredExchanges);
+            Assert.Contains(channel.DeclaredQueues, q => q.Queue == "ask.retry");
+            Assert.Contains(channel.DeclaredQueues, q => q.Queue == "ask.dead-letter");
+        }
+    }
+
     public class CreateTopologyForPartitionedStreamQueues
     {
         private static (DeclareCapturingChannel Channel, RabbitMqMessagingTopologyCreator Creator) Build(StreamQueueManifest streamQueueManifest, int brokerPartitionsBeforeDeclaration = 0)
@@ -266,6 +373,19 @@ public class RabbitMqMessagingTopologyCreatorTests
         public List<(string Queue, IDictionary<string, object?>? Arguments)> DeclaredQueues { get; } = [];
         public List<string> DeclaredExchanges { get; } = [];
         public List<(string Queue, string Exchange, string RoutingKey)> Bindings { get; } = [];
+        public HashSet<string> ExistingQueues { get; } = [];
+        public List<string> PassiveDeclarations { get; } = [];
+        public ushort PassiveDeclarationReplyCode { get; init; } = 404;
+
+        public override Task<QueueDeclareOk> QueueDeclarePassiveAsync(string queue, CancellationToken cancellationToken = default)
+        {
+            PassiveDeclarations.Add(queue);
+
+            if (ExistingQueues.Contains(queue))
+                return Task.FromResult(new QueueDeclareOk(queue, 0, 0));
+
+            throw new OperationInterruptedException(new ShutdownEventArgs(ShutdownInitiator.Peer, PassiveDeclarationReplyCode, $"no queue '{queue}'"));
+        }
 
         public override Task ExchangeDeclareAsync(
             string exchange, string type, bool durable, bool autoDelete,
@@ -299,7 +419,7 @@ public class RabbitMqMessagingTopologyCreatorTests
     {
         public Task<IConnection> GetPublisherConnection(CancellationToken cancellationToken = default) => throw new NotImplementedException();
 
-        public Task<IConnection> GetConsumerConnection(CancellationToken cancellationToken = default) => Task.FromResult<IConnection>(new StreamConnection(channel));
+        public Task<IConnection> GetConsumerConnection(CancellationToken cancellationToken = default) => Task.FromResult<IConnection>(new StreamConnection(() => channel));
 
         public Task<global::RabbitMQ.Stream.Client.StreamSystem> GetStreamSystem(CancellationToken cancellationToken = default) => throw new NotImplementedException();
 
@@ -311,9 +431,20 @@ public class RabbitMqMessagingTopologyCreatorTests
                     .ToArray());
     }
 
-    private sealed class StreamConnection(IChannel channel) : IConnection
+    private sealed class ChannelPerCallConnectionPool(StreamConnection connection) : IRabbitMqConnectionPool
     {
-        public Task<IChannel> CreateChannelAsync(CreateChannelOptions? options = null, CancellationToken cancellationToken = default) => Task.FromResult(channel);
+        public Task<IConnection> GetPublisherConnection(CancellationToken cancellationToken = default) => throw new NotImplementedException();
+
+        public Task<IConnection> GetConsumerConnection(CancellationToken cancellationToken = default) => Task.FromResult<IConnection>(connection);
+
+        public Task<global::RabbitMQ.Stream.Client.StreamSystem> GetStreamSystem(CancellationToken cancellationToken = default) => throw new NotImplementedException();
+
+        public Task<string[]> QueryStreamPartitions(string superStreamName, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+    }
+
+    private sealed class StreamConnection(Func<IChannel> createChannel) : IConnection
+    {
+        public Task<IChannel> CreateChannelAsync(CreateChannelOptions? options = null, CancellationToken cancellationToken = default) => Task.FromResult(createChannel());
 
         public bool IsOpen => true;
         public int LocalPort => 0;
@@ -350,6 +481,14 @@ public class RabbitMqMessagingTopologyCreatorTests
     {
         public TimeSpan DefaultMessageTimeToLive => TimeSpan.FromDays(1);
         public bool DeadLetterOnMessageExpiration => true;
+        public TimeSpan LockDuration => TimeSpan.FromMinutes(5);
+        public bool RequiresSession => false;
+    }
+
+    private record FakeReplyQueueDescription(string Name) : IReplyQueueDescription
+    {
+        public TimeSpan DefaultMessageTimeToLive => TimeSpan.FromDays(1);
+        public bool DeadLetterOnMessageExpiration => false;
         public TimeSpan LockDuration => TimeSpan.FromMinutes(5);
         public bool RequiresSession => false;
     }

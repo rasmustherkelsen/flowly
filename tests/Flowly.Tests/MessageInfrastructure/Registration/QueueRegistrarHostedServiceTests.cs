@@ -157,6 +157,37 @@ public class QueueRegistrarHostedServiceTests
         }
 
         [Fact]
+        public async Task ReplyQueueRegistration_PassesReplyQueueDescription()
+        {
+            var topologyCreator = new SpyTopologyCreator();
+            var manifest = new ProviderQueueManifest("rabbitmq", true, "RabbitMQ");
+            manifest.Add(new DeferredQueueRegistration("ask-reply-caller", IsReplyQueue: true));
+            var service = Build(
+                [manifest],
+                [("rabbitmq", topologyCreator)]);
+
+            await service.StartAsync(CancellationToken.None);
+
+            var description = Assert.Single(topologyCreator.ReceivedDescriptions);
+            Assert.IsAssignableFrom<IReplyQueueDescription>(description);
+            Assert.Equal("ask-reply-caller", description.Name);
+        }
+
+        [Fact]
+        public async Task HandlerQueueRegistration_DoesNotPassReplyQueueDescription()
+        {
+            var topologyCreator = new SpyTopologyCreator();
+            var manifest = ManifestWith("rabbitmq", "RabbitMQ", "ask");
+            var service = Build(
+                [manifest],
+                [("rabbitmq", topologyCreator)]);
+
+            await service.StartAsync(CancellationToken.None);
+
+            Assert.IsNotAssignableFrom<IReplyQueueDescription>(Assert.Single(topologyCreator.ReceivedDescriptions));
+        }
+
+        [Fact]
         public async Task MultipleQueuesInManifest_AllPassedToTopologyCreator()
         {
             var topologyCreator = new SpyTopologyCreator();

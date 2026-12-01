@@ -73,12 +73,14 @@ internal class QueueRegistrarHostedService(
     private static IReadOnlyList<IQueueDescription> ResolveQueueDescriptions(ProviderQueueManifest manifest)
     {
         return manifest.Queues
-            .Select(r => (IQueueDescription)new QueueDescription(
-                r.QueueName,
-                r.DefaultMessageTimeToLive ?? TimeSpan.FromDays(1),
-                r.DeadLetterOnMessageExpiration ?? true,
-                r.LockDuration ?? TimeSpan.FromMinutes(5),
-                r.RequiresSession))
+            .Select(r => r.IsReplyQueue
+                ? (IQueueDescription)new ReplyQueueDescription(r.QueueName)
+                : new QueueDescription(
+                    r.QueueName,
+                    r.DefaultMessageTimeToLive ?? TimeSpan.FromDays(1),
+                    r.DeadLetterOnMessageExpiration ?? true,
+                    r.LockDuration ?? TimeSpan.FromMinutes(5),
+                    r.RequiresSession))
             .ToList();
     }
 

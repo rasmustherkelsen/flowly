@@ -17,8 +17,13 @@ namespace Flowly.MessageInfrastructure.Registration;
 /// </param>
 /// <param name="LockDuration">The duration for which a message is locked during processing. Defaults to null.</param>
 /// <param name="IsReplyQueue">
-///     When <see langword="true" />, the queue is a Flowly reply queue used to return call responses. Topology
-///     creators will declare a simple durable queue without DLX, retry queue, or dead-letter infrastructure.
+///     When <see langword="true" />, the queue is a Flowly reply queue used to return call responses, and the topology
+///     receives it as an <see cref="Flowly.Transport.IReplyQueueDescription" />: a plain durable queue without dead letter
+///     exchange, retry queue or dead letter queue, created only when it is missing (an existing queue is left as it is),
+///     and skipped by the RabbitMQ retry queue validation. <paramref name="RequiresSession" />,
+///     <paramref name="DefaultMessageTimeToLive" />, <paramref name="DeadLetterOnMessageExpiration" /> and
+///     <paramref name="LockDuration" /> do not apply to a reply queue. Registering a reply queue and a queue that is not a
+///     reply queue with the same name on one provider throws <see cref="InvalidOperationException" />.
 ///     Defaults to <see langword="false" />.
 /// </param>
 public record DeferredQueueRegistration(

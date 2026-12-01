@@ -459,6 +459,8 @@ public class MyService(IMessageCaller caller, ILogger<MyService> logger)
 
 Each sender gets a dedicated reply queue per call queue it submits to (on each provider), also when several call messages share a return type; only call messages with the same `[QueueName]` on one provider share a reply queue. The name comes from the [topology name resolver](#topology-name-resolution): `{callQueue}-reply-{instanceName}` with the default kebab-case resolver (e.g. `call-reply-my-service` for `CallMessage` and the instance name `my-service`), `call.reply.my.service` with `DotCaseTopologyNameResolver`. The instance name is lowercased and characters other than letters, digits and the separator are replaced by the separator. Flowly creates these queues at startup, routes responses to them via `CorrelationId`, and resolves the waiting `Call` task. The sender also declares the call queue itself at its own startup, so on RabbitMQ a call made before the `CallHandler` process has ever started is queued for delivery rather than silently dropped — the queue exists regardless of which process starts first.
 
+A reply queue is a plain durable queue: on RabbitMQ it has no queue arguments and no `.retry` queue, `.dlx` exchange or `.dead-letter` queue, on Azure Service Bus, when Flowly creates it at startup, it gets the broker defaults, because responses are consumed in receive-and-delete mode and never retried or dead-lettered (queues provisioned through `sbconfig.json`, Bicep or the Aspire AppHost integration get the settings those generate). Flowly creates a reply queue only when it is missing and leaves an existing one as it is. A reply queue cannot share its name with another queue on the same provider: registering both throws `InvalidOperationException` naming the queue and the provider. Reply queues created on RabbitMQ by Flowly 1.5.0 or earlier carry dead letter and time to live arguments and come with `{replyQueue}.retry`, `{replyQueue}.dlx` and `{replyQueue}.dead-letter`; they keep working unchanged, and once no caller uses them the old reply queue can be deleted to have it recreated without arguments, and the three companions can be deleted at any time. With `createTopology: false`, the RabbitMQ retry queue check does not apply to reply queues.
+
 > **Note:** Attributes on the return message type (`[QueueName]`, `[RetryPolicy]`, `[ProviderAffinity]`, etc.) are **silently ignored** on the reply path. The response is delivered via the infrastructure reply queue and these attributes only apply if `ReturnMessage` is also independently registered as a normal handler or submitter elsewhere.
 
 ---
@@ -1985,7 +1987,7 @@ Flowly's retry mechanism for RabbitMQ works by publishing the retried message to
 
 By default (`createTopology: true`), Flowly creates the full queue topology — including the `.retry` queue, `.dlx` exchange, and `.dead-letter` queue — at startup. No manual configuration is required.
 
-When `createTopology: false`, you are responsible for provisioning this topology before starting the application. **Flowly validates the retry queues at startup** and throws `InvalidOperationException` if any `{queue}.retry` queue is missing:
+When `createTopology: false`, you are responsible for provisioning this topology before starting the application. **Flowly validates the retry queues at startup** (except for call reply queues and streams, which have none) and throws `InvalidOperationException` if any `{queue}.retry` queue is missing:
 
 ```
 RabbitMQ retry queue 'order-created.retry' does not exist.
