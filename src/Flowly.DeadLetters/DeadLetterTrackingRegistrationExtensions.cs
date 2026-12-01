@@ -10,6 +10,7 @@ using Flowly.Transport;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 
 namespace Flowly;
 
@@ -94,8 +95,7 @@ public static class DeadLetterTrackingRegistrationExtensions
         if (builder.Services.Any(s => s.ServiceType == typeof(DeadLetterIngestionSettings) && s.ImplementationInstance is DeadLetterIngestionSettings ds && ds.QueueName == queueName))
             return builder;
 
-        builder.Services.AddSingleton(new DeadLetterIngestionSettings(queueName, providerName));
-        builder.Services.AddHostedService<DeadLetterIngestionBackgroundService>();
+        AddQueueIngestion(builder.Services, new DeadLetterIngestionSettings(queueName, providerName));
 
         return builder;
     }
@@ -129,8 +129,7 @@ public static class DeadLetterTrackingRegistrationExtensions
                 existing.SubscriptionName == subscriptionName))
             return builder;
 
-        builder.Services.AddSingleton(new EventSubscriptionDeadLetterIngestionSettings(topicName, subscriptionName, providerName));
-        builder.Services.AddHostedService<EventSubscriptionDeadLetterIngestionBackgroundService>();
+        AddEventSubscriptionIngestion(builder.Services, new EventSubscriptionDeadLetterIngestionSettings(topicName, subscriptionName, providerName));
 
         return builder;
     }
@@ -160,8 +159,7 @@ public static class DeadLetterTrackingRegistrationExtensions
         if (flowlyBuilder.Services.Any(s => s.ServiceType == typeof(DeadLetterIngestionSettings) && s.ImplementationInstance is DeadLetterIngestionSettings ds && ds.QueueName == queueName))
             return flowlyBuilder;
 
-        flowlyBuilder.Services.AddSingleton(new DeadLetterIngestionSettings(queueName, providerName));
-        flowlyBuilder.Services.AddHostedService<DeadLetterIngestionBackgroundService>();
+        AddQueueIngestion(flowlyBuilder.Services, new DeadLetterIngestionSettings(queueName, providerName));
 
         return flowlyBuilder;
     }
@@ -191,6 +189,18 @@ public static class DeadLetterTrackingRegistrationExtensions
         });
 
         return flowlyBuilder;
+    }
+
+    private static void AddQueueIngestion(IServiceCollection services, DeadLetterIngestionSettings settings)
+    {
+        services.AddSingleton(settings);
+        services.AddSingleton<IHostedService>(sp => ActivatorUtilities.CreateInstance<DeadLetterIngestionBackgroundService>(sp, settings));
+    }
+
+    private static void AddEventSubscriptionIngestion(IServiceCollection services, EventSubscriptionDeadLetterIngestionSettings settings)
+    {
+        services.AddSingleton(settings);
+        services.AddSingleton<IHostedService>(sp => ActivatorUtilities.CreateInstance<EventSubscriptionDeadLetterIngestionBackgroundService>(sp, settings));
     }
 
     private sealed class DeadLetterTrackingSentinel;

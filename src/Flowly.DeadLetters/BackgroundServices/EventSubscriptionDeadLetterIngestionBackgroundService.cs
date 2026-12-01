@@ -14,6 +14,8 @@ internal class EventSubscriptionDeadLetterIngestionBackgroundService(
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
 
+    internal EventSubscriptionDeadLetterIngestionSettings Settings => settings;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         logger.LogInformation(

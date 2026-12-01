@@ -13,6 +13,8 @@ internal class DeadLetterIngestionBackgroundService(
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
 
+    internal DeadLetterIngestionSettings Settings => settings;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         logger.LogInformation("Dead letter ingestion started for queue '{QueueName}'", settings.QueueName);

@@ -5,6 +5,7 @@ using Flowly.MessageInfrastructure.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Flowly.DeadLetters.Tests.Registration;
 
@@ -97,11 +98,22 @@ public class AddDeadLetterSourceTests
 
             flowlyBuilder.AddDeadLetterSource<OrderMessage>();
 
-            var descriptor = flowlyBuilder.Services.FirstOrDefault(s =>
-                s.ImplementationType == typeof(DeadLetterIngestionBackgroundService));
+            var ingestionService = Assert.Single(ResolveHostedServices<DeadLetterIngestionBackgroundService>(flowlyBuilder.Services));
 
-            Assert.NotNull(descriptor);
-            Assert.Equal(ServiceLifetime.Singleton, descriptor.Lifetime);
+            Assert.Equal("order", ingestionService.Settings.QueueName);
+        }
+
+        [Fact]
+        public void TwoDistinctMessages_RegistersOneIngestionServicePerQueue()
+        {
+            var flowlyBuilder = BuildFlowlyBuilderWithDeadLetterTracking();
+
+            flowlyBuilder.AddDeadLetterSource<OrderMessage>();
+            flowlyBuilder.AddDeadLetterSource<PaymentMessage>();
+
+            var queueNames = ResolveHostedServices<DeadLetterIngestionBackgroundService>(flowlyBuilder.Services).Select(s => s.Settings.QueueName).Order();
+
+            Assert.Equal(["order", "payment"], queueNames);
         }
 
         [Fact]
@@ -116,6 +128,7 @@ public class AddDeadLetterSourceTests
                 .Count(s => s.ServiceType == typeof(DeadLetterIngestionSettings));
 
             Assert.Equal(1, count);
+            Assert.Single(ResolveHostedServices<DeadLetterIngestionBackgroundService>(flowlyBuilder.Services));
         }
 
         [Theory]
@@ -167,6 +180,16 @@ public class AddDeadLetterSourceTests
             Assert.NotNull(settings);
             Assert.Equal("custom-queue", settings.QueueName);
         }
+    }
+
+    private static List<THostedService> ResolveHostedServices<THostedService>(IServiceCollection services)
+    {
+        services.AddLogging();
+        services.AddSingleton(new FlowlyOptions { EnableTelemetry = false });
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        return serviceProvider.GetServices<IHostedService>().OfType<THostedService>().ToList();
     }
 
     private sealed class StubFlowlyBuilder(IServiceCollection services) : IFlowlyBuilder
