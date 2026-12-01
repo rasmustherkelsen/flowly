@@ -203,6 +203,43 @@ public class RecurringJobHandlerBackgroundServiceTests
             spanScenario.AssertOutcome("flowly.handle flowlysys-recurring-jobs", "success");
         }
 
+        [Theory]
+        [InlineData(SpanAvailability.Started)]
+        [InlineData(SpanAvailability.NoListener)]
+        [InlineData(SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task WhenHandlerThrows_SetsFailedOnlyOnTheSpanStartedForTheJob(SpanAvailability spanAvailability)
+        {
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var processor = await StartService(handlerInstrumentation, new InvalidOperationException("handler failed"));
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await Assert.ThrowsAsync<JobException>(() => processor.SimulateMessage(new FakeReceivedMessage(new MessageProperties(Guid.NewGuid().ToString(), string.Empty))));
+
+            spanScenario.AssertOutcome("flowly.handle flowlysys-recurring-jobs", "failed");
+        }
+
+        [Theory]
+        [InlineData(JobState.Started, SpanAvailability.Started)]
+        [InlineData(JobState.Started, SpanAvailability.NoListener)]
+        [InlineData(JobState.Started, SpanAvailability.DroppedInsideHandlerSpan)]
+        [InlineData(JobState.Completed, SpanAvailability.Started)]
+        [InlineData(JobState.Completed, SpanAvailability.NoListener)]
+        [InlineData(JobState.Completed, SpanAvailability.DroppedInsideHandlerSpan)]
+        public async Task WhenSendingJobStateThrows_SetsFailedOnlyOnTheSpanStartedForTheJob(JobState failingState, SpanAvailability spanAvailability)
+        {
+            using var handlerInstrumentation = new HandlerInstrumentation(new StreamPartitionStateRegistry(TimeProvider.System));
+            var messageSender = new FakeMessageSender
+            {
+                ExceptionFor = message => message is FlowlysysUpdateJobStateMessage update && update.JobState == failingState ? new InvalidOperationException("broker unavailable") : null
+            };
+            var processor = await StartService(handlerInstrumentation, messageSender: messageSender);
+            using var spanScenario = new SpanScenario(spanAvailability);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => processor.SimulateMessage(new FakeReceivedMessage(new MessageProperties(Guid.NewGuid().ToString(), string.Empty))));
+
+            spanScenario.AssertOutcome("flowly.handle flowlysys-recurring-jobs", "failed");
+        }
+
         private static (TestableService service, FakeExecutionLaneProcessor processor, FakeMessageSender messageSender, CapturingRecurringJobHandler handler)
             BuildServiceWithProcessor(FakeHandlerInstrumentation? instrumentation = null)
         {
@@ -357,12 +394,12 @@ public class RecurringJobHandlerBackgroundServiceTests
         }
     }
 
-    private static async Task<FakeExecutionLaneProcessor> StartService(IHandlerInstrumentation handlerInstrumentation)
+    private static async Task<FakeExecutionLaneProcessor> StartService(IHandlerInstrumentation handlerInstrumentation, Exception? handlerException = null, FakeMessageSender? messageSender = null)
     {
         var processor = new FakeExecutionLaneProcessor();
         var services = new ServiceCollection();
-        services.AddSingleton<IMessageSender>(new FakeMessageSender());
-        services.AddSingleton<CapturingRecurringJobHandler>();
+        services.AddSingleton<IMessageSender>(messageSender ?? new FakeMessageSender());
+        services.AddSingleton(new CapturingRecurringJobHandler { ExceptionToThrow = handlerException });
         var service = new TestableService(
             new FakeMessageBusClientRegistry(new FakeMessageBusClientWithLaneProcessor(processor)),
             services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),

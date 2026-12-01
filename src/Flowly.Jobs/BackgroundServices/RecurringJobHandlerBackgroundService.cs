@@ -71,24 +71,32 @@ internal class RecurringJobHandlerBackgroundService<TRecurringJobHandler> : Back
         var parentContext = ActivityContextParser.Parse(receivedMessage.Properties);
         using var activity = _handlerInstrumentation.StartHandling(_handlerName, _recurringJobQueueName, _messagingSystem, receivedMessage.Properties, parentContext);
 
-        var jobId = new JobId(Guid.Parse(receivedMessage.Properties.MessageId));
-
-        await using var scope = _serviceScopeFactory.CreateAsyncScope();
-        var messageSender = scope.ServiceProvider.GetRequiredService<IMessageSender>();
-
-        await messageSender.Send(new FlowlysysUpdateJobStateMessage(jobId, JobState.Started, DateTime.UtcNow), cancellationToken);
-
         try
         {
-            var jobHandler = scope.ServiceProvider.GetRequiredService<TRecurringJobHandler>();
-            await jobHandler.Handle(cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            throw new JobException(jobId, ex);
-        }
+            var jobId = new JobId(Guid.Parse(receivedMessage.Properties.MessageId));
 
-        await messageSender.Send(new FlowlysysUpdateJobStateMessage(jobId, JobState.Completed, DateTime.UtcNow), cancellationToken);
+            await using var scope = _serviceScopeFactory.CreateAsyncScope();
+            var messageSender = scope.ServiceProvider.GetRequiredService<IMessageSender>();
+
+            await messageSender.Send(new FlowlysysUpdateJobStateMessage(jobId, JobState.Started, DateTime.UtcNow), cancellationToken);
+
+            try
+            {
+                var jobHandler = scope.ServiceProvider.GetRequiredService<TRecurringJobHandler>();
+                await jobHandler.Handle(cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                throw new JobException(jobId, ex);
+            }
+
+            await messageSender.Send(new FlowlysysUpdateJobStateMessage(jobId, JobState.Completed, DateTime.UtcNow), cancellationToken);
+        }
+        catch
+        {
+            activity.MarkFailed();
+            throw;
+        }
 
         activity.MarkSucceeded();
         _handlerInstrumentation.RecordSucceeded(_handlerName, _recurringJobQueueName, sw.Elapsed.TotalMilliseconds);
