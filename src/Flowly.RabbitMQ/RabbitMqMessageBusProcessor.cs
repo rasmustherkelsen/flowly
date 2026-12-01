@@ -12,6 +12,7 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
     RabbitMqChannelRecoverySettings? recoverySettings = null) : IMessageBusProcessor<TMessage>
 {
     private readonly RabbitMqConsumerChannelRecovery _recovery = new(channel, queueName, recoverySettings);
+    private readonly RabbitMqHandlerConcurrencyLimit _concurrencyLimit = new(options.MaxConcurrentCalls);
     private readonly List<Func<ErrorDetails, Task>> _processErrorHandlers = [];
     private readonly Lock _processErrorLock = new();
     private readonly List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> _processMessageHandlers = [];
@@ -60,9 +61,19 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
     public Task StartProcessingMessages(CancellationToken cancellationToken = default)
         => _recovery.Start(StartConsuming, cancellationToken);
 
-    public Task StopProcessing(CancellationToken cancellationToken) => _recovery.Stop(cancellationToken);
+    public Task StopProcessing(CancellationToken cancellationToken)
+    {
+        _concurrencyLimit.Stop();
 
-    public ValueTask DisposeAsync() => _recovery.DisposeAsync();
+        return _recovery.Stop(cancellationToken);
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _concurrencyLimit.Stop();
+
+        return _recovery.DisposeAsync();
+    }
 
     private async Task<string> StartConsuming(IChannel consumingChannel, AsyncEventingBasicConsumer consumer, CancellationToken cancellationToken)
     {
@@ -76,14 +87,15 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
         consumer.ReceivedAsync += async (_, args) =>
         {
             var received = new RabbitMqReceivedMessage<TMessage>(consumingChannel, args, autoAck, IsStreamDelivery);
+            var waitForHandlerToken = autoAck ? CancellationToken.None : args.CancellationToken;
 
-            if (streamResumeOffset is not null && received.Properties.StreamOffset is { } streamOffset)
+            if (streamResumeOffset is { } resumeOffset && received.Properties.StreamOffset is { } streamOffset)
             {
-                await HandOverStreamDelivery(received, streamOffset, streamResumeOffset, args.CancellationToken);
+                await HandOverStreamDelivery(received, streamOffset, resumeOffset, waitForHandlerToken, args.CancellationToken);
                 return;
             }
 
-            await HandOver(received, args.CancellationToken);
+            await HandOverWhenAHandlerIsFree(received, waitForHandlerToken, args.CancellationToken);
         };
 
         consumer.ShutdownAsync += async (_, args) =>
@@ -113,11 +125,18 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
 
     private bool IsStreamDelivery => streamResumeOffset is not null;
 
-    private async Task HandOverStreamDelivery(IReceivedMessage<TMessage> received, long streamOffset, RabbitMqStreamResumeOffset resumeOffset, CancellationToken cancellationToken)
+    private async Task HandOverStreamDelivery(
+        IReceivedMessage<TMessage> received,
+        long streamOffset,
+        RabbitMqStreamResumeOffset resumeOffset,
+        CancellationToken waitForHandlerToken,
+        CancellationToken cancellationToken)
     {
+        bool handedOver;
+
         try
         {
-            await HandOver(received, cancellationToken);
+            handedOver = await HandOverWhenAHandlerIsFree(received, waitForHandlerToken, cancellationToken);
         }
         catch
         {
@@ -125,7 +144,26 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
             throw;
         }
 
-        resumeOffset.HandedOver(streamOffset);
+        if (handedOver)
+            resumeOffset.HandedOver(streamOffset);
+        else
+            resumeOffset.NotHandedOver(streamOffset);
+    }
+
+    private async Task<bool> HandOverWhenAHandlerIsFree(IReceivedMessage<TMessage> received, CancellationToken waitForHandlerToken, CancellationToken cancellationToken)
+    {
+        if (!await _concurrencyLimit.TryEnter(waitForHandlerToken)) return false;
+
+        try
+        {
+            await HandOver(received, cancellationToken);
+
+            return true;
+        }
+        finally
+        {
+            _concurrencyLimit.Exit();
+        }
     }
 
     private async Task HandOver(IReceivedMessage<TMessage> received, CancellationToken cancellationToken)

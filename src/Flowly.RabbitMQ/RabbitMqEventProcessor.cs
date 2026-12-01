@@ -11,6 +11,7 @@ internal class RabbitMqEventProcessor<TEvent>(
     RabbitMqChannelRecoverySettings? recoverySettings = null) : IMessageBusProcessor<TEvent>
 {
     private readonly RabbitMqConsumerChannelRecovery _recovery = new(channel, queueName, recoverySettings);
+    private readonly RabbitMqHandlerConcurrencyLimit _concurrencyLimit = new(options.MaxConcurrentCalls);
     private readonly List<Func<ErrorDetails, Task>> _processErrorHandlers = [];
     private readonly Lock _processErrorLock = new();
     private readonly List<Func<IReceivedMessage<TEvent>, CancellationToken, Task>> _processMessageHandlers = [];
@@ -59,9 +60,19 @@ internal class RabbitMqEventProcessor<TEvent>(
     public Task StartProcessingMessages(CancellationToken cancellationToken = default)
         => _recovery.Start(StartConsuming, cancellationToken);
 
-    public Task StopProcessing(CancellationToken cancellationToken) => _recovery.Stop(cancellationToken);
+    public Task StopProcessing(CancellationToken cancellationToken)
+    {
+        _concurrencyLimit.Stop();
 
-    public ValueTask DisposeAsync() => _recovery.DisposeAsync();
+        return _recovery.Stop(cancellationToken);
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _concurrencyLimit.Stop();
+
+        return _recovery.DisposeAsync();
+    }
 
     private async Task<string> StartConsuming(IChannel consumingChannel, AsyncEventingBasicConsumer consumer, CancellationToken cancellationToken)
     {
@@ -80,8 +91,19 @@ internal class RabbitMqEventProcessor<TEvent>(
                 handlers = [.._processMessageHandlers];
             }
 
-            foreach (var handler in handlers)
-                await handler(received, args.CancellationToken).ConfigureAwait(false);
+            if (!await _concurrencyLimit.TryEnter(args.CancellationToken)) return;
+
+            try
+            {
+                foreach (var handler in handlers)
+                {
+                    await handler(received, args.CancellationToken).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                _concurrencyLimit.Exit();
+            }
         };
 
         consumer.ShutdownAsync += async (_, args) =>

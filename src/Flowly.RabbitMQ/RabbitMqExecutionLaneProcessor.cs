@@ -11,6 +11,7 @@ internal class RabbitMqExecutionLaneProcessor(
     RabbitMqChannelRecoverySettings? recoverySettings) : IExecutionLaneProcessor
 {
     private readonly RabbitMqConsumerChannelRecovery _recovery = new(channel, laneQueueName, recoverySettings);
+    private readonly RabbitMqHandlerConcurrencyLimit _concurrencyLimit = new(options.MaxConcurrentCalls);
     private readonly List<Func<ErrorDetails, Task>> _processErrorHandlers = [];
     private readonly Lock _processErrorLock = new();
     private readonly List<Func<IReceivedMessage, CancellationToken, Task>> _processMessageHandlers = [];
@@ -69,9 +70,19 @@ internal class RabbitMqExecutionLaneProcessor(
     public Task StartProcessing(CancellationToken cancellationToken = default)
         => _recovery.Start(StartConsuming, cancellationToken);
 
-    public Task StopProcessing(CancellationToken cancellationToken = default) => _recovery.Stop(cancellationToken);
+    public Task StopProcessing(CancellationToken cancellationToken = default)
+    {
+        _concurrencyLimit.Stop();
 
-    public ValueTask DisposeAsync() => _recovery.DisposeAsync();
+        return _recovery.Stop(cancellationToken);
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _concurrencyLimit.Stop();
+
+        return _recovery.DisposeAsync();
+    }
 
     private async Task<string> StartConsuming(IChannel consumingChannel, AsyncEventingBasicConsumer consumer, CancellationToken cancellationToken)
     {
@@ -88,34 +99,15 @@ internal class RabbitMqExecutionLaneProcessor(
 
         consumer.ReceivedAsync += async (_, args) =>
         {
-            var received = new RabbitMqUntypedReceivedMessage(args);
-            List<Func<IReceivedMessage, CancellationToken, Task>> handlers;
-            lock (_processMessageLock)
-            {
-                handlers = [.._processMessageHandlers];
-            }
+            if (!await _concurrencyLimit.TryEnter(autoAck ? CancellationToken.None : args.CancellationToken)) return;
 
             try
             {
-                foreach (var handler in handlers)
-                    await handler(received, args.CancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception e)
-            {
-                List<Func<ErrorDetails, Task>> errorHandlers;
-                lock (_processErrorLock)
-                {
-                    errorHandlers = [.._processErrorHandlers];
-                }
-
-                var error = new ErrorDetails(e, laneQueueName);
-                foreach (var errorHandler in errorHandlers)
-                    await errorHandler(error).ConfigureAwait(false);
+                await Dispatch(consumingChannel, args, autoAck);
             }
             finally
             {
-                if (!autoAck)
-                    await consumingChannel.BasicAckAsync(args.DeliveryTag, false, args.CancellationToken);
+                _concurrencyLimit.Exit();
             }
         };
 
@@ -138,5 +130,42 @@ internal class RabbitMqExecutionLaneProcessor(
             autoAck,
             consumer,
             cancellationToken);
+    }
+
+    private async Task Dispatch(IChannel consumingChannel, BasicDeliverEventArgs args, bool autoAck)
+    {
+        var received = new RabbitMqUntypedReceivedMessage(args);
+        List<Func<IReceivedMessage, CancellationToken, Task>> handlers;
+        lock (_processMessageLock)
+        {
+            handlers = [.._processMessageHandlers];
+        }
+
+        try
+        {
+            foreach (var handler in handlers)
+            {
+                await handler(received, args.CancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception e)
+        {
+            List<Func<ErrorDetails, Task>> errorHandlers;
+            lock (_processErrorLock)
+            {
+                errorHandlers = [.._processErrorHandlers];
+            }
+
+            var error = new ErrorDetails(e, laneQueueName);
+            foreach (var errorHandler in errorHandlers)
+            {
+                await errorHandler(error).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (!autoAck)
+                await consumingChannel.BasicAckAsync(args.DeliveryTag, false, args.CancellationToken);
+        }
     }
 }
