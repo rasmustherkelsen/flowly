@@ -729,11 +729,13 @@ The single process handles regular messages, runs job handlers, and writes job s
 
 **Hung jobs** — while the handler runs, an alive signal is sent every 30 seconds. `JobTracker` marks a `Started` job `Failed` (fault reason `Hung job`) when it has shown no sign of life for 30 minutes, not because it runs for a long time. The broker's own limit for a long delivery still applies. See [Job lifecycle](../README.md#job-lifecycle).
 
-**Custom state** — `SaveState` snapshots arbitrary JSON into the job record at any point during handler execution. The data survives restarts and is queryable via `IJobTrackingService`.
+**Custom state** — `SaveState` snapshots arbitrary JSON into the job record at any point during handler execution. The data survives restarts and is returned by `IJobTrackingService.GetJob`.
 
 **Start deadline** — a job that has not started 1 day after it was queued is marked `Failed` and its message is not run; set a longer limit with `[JobStartTimeout("7.00:00:00")]` on the job message contract. See [Job lifecycle](../README.md#job-lifecycle).
 
 **Submitter and correlation id** — `QueueJob(message, new JobSubmitOptions { SubmittedBy = userId, CorrelationId = batchId }, ct)` stores who queued a job and which batch it belongs to, and the handler reads both from its context. `builder.AddJobSubmitterIdentity(services => services.GetRequiredService<IHttpContextAccessor>().HttpContext?.User)` fills in the submitter from the signed-in user of a web request (the background `JobSubmitterService` in this quickstart has no user, so it would pass `SubmittedBy` itself). Use a submitter that is unique and never reused (not an e-mail address or display name) and one correlation id per batch; the submitter is not authenticated and may be personal data. See [Submitter and correlation id](../README.md#submitter-and-correlation-id).
+
+**Querying jobs** — `IJobTrackingService` returns paged, filtered results from the database: `QueryJobs(JobQuery.ForUser(userId) with { CorrelationId = batchId })` for a user's jobs, `QueryJobGroups(JobQuery.ForUser(userId))` for their batches with a count per state ("40 of 100 done"), `GetJob(id, JobQuery.ForUser(userId))` for one job with its saved state, and `JobQuery.All()` / `QuerySubmitters(...)` for administrators. Flowly filters, it does not authorize: take the user id from the signed-in user. Rows appear asynchronously after `QueueJob`. See [Query jobs, groups and submitters](../README.md#query-jobs-groups-and-submitters).
 
 **Database outages** — a database that becomes unavailable while `JobTracker` runs does not stop it: the recurring job scheduler and the maintenance of old and hung jobs log the failure and continue when the database is back. State transitions that arrive in the meantime are dead-lettered. See [Database and broker outages](../README.md#database-and-broker-outages).
 
@@ -742,7 +744,7 @@ The single process handles regular messages, runs job handlers, and writes job s
 ## Next steps
 
 - [Add retry policy](../README.md#retry-policy) — annotate `ProcessJobHandler` with `[RetryPolicy]`
-- [Query job state](../README.md#job-tracking) — use `IJobTrackingService` to read job records
+- [Query job state](../README.md#query-jobs-groups-and-submitters) — use `IJobTrackingService` to read jobs, groups and submitters
 - [Add a recurring job](../README.md#recurring-jobs) — schedule background work with `RecurringJobHandler`
 - [Dead letter tracking](quickstart-dead-letter-tracking.md) — persist and requeue failed messages alongside job tracking
 - [Full user guide](../README.md)

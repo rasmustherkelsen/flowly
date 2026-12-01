@@ -24,8 +24,6 @@ internal interface IJobStateRepository
 
     Task<bool> TryRecordTrigger(RecurringJob recurringJob, DateTimeOffset triggered);
 
-    Task<IReadOnlyCollection<JobInfo>> Query(JobQuery query);
-
     Task FailHungJobs(TimeSpan threshold);
 
     Task FailJobsNotStartedBeforeDeadline();

@@ -125,32 +125,6 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
     public Task RemoveFailedJobsOlderThan(TimeSpan age)
         => RemoveJobsOlderThan(JobState.Failed, age);
 
-    public async Task<IReadOnlyCollection<JobInfo>> Query(JobQuery query)
-    {
-        await using var context = await jobStateDataContextFactory.CreateDbContextAsync();
-
-        var q = context.Jobs.AsNoTracking().Where(x => x.IsRecurringJob == false);
-
-        if (query.JobId.HasValue)
-            q = q.Where(x => x.JobIdentifier == query.JobId.Value);
-
-        if (query.JobType is not null)
-            q = q.Where(x => x.JobTypeName == query.JobType);
-
-        return await q
-            .Select(j => new JobInfo(
-                j.JobIdentifier,
-                j.JobTypeName,
-                j.Description,
-                j.CurrentState,
-                j.Created,
-                j.Started,
-                j.Completed,
-                j.FaultReason,
-                j.RetryAttempt))
-            .ToListAsync();
-    }
-
     public async Task<IReadOnlyCollection<RecurringJob>> GetRecurringJobs()
     {
         await using var context = await jobStateDataContextFactory.CreateDbContextAsync();

@@ -2,7 +2,10 @@ namespace Flowly.Jobs;
 
 /// <summary>
 ///     A snapshot of the current state of a one-time job instance, as returned by
-///     <see cref="IJobTrackingService.GetJobs" />.
+///     <see cref="IJobTrackingService.GetJobs" />, <see cref="IJobTrackingService.QueryJobs" /> and
+///     <see cref="IJobTrackingService.GetJob" />. The row is written asynchronously by job state tracking after
+///     <see cref="IJobMessageSender.QueueJob{TMessage}(TMessage, JobSubmitOptions, CancellationToken)" /> returns, so a job just
+///     queued can be missing for a moment.
 /// </summary>
 /// <param name="JobIdentifier">The unique identifier of the job instance.</param>
 /// <param name="JobTypeName">The logical type name of the job, matching <see cref="IJobMessage.JobTypeName" />.</param>
@@ -47,4 +50,17 @@ public record JobInfo(
     DateTimeOffset? Started,
     DateTimeOffset? Completed,
     string? FaultReason,
-    int RetryAttempt);
+    int RetryAttempt)
+{
+    /// <summary>
+    ///     Who submitted the job, as given by <see cref="JobSubmitOptions.SubmittedBy" /> or supplied by the registered
+    ///     <see cref="IJobSubmitterIdentityProvider" />, or <see langword="null" /> when the job was queued without a submitter.
+    /// </summary>
+    public string? SubmittedBy { get; init; }
+
+    /// <summary>
+    ///     The group of jobs the job belongs to, as given by <see cref="JobSubmitOptions.CorrelationId" />, or
+    ///     <see langword="null" /> when the job was queued without one.
+    /// </summary>
+    public string? CorrelationId { get; init; }
+}

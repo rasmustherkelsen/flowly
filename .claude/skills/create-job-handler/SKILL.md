@@ -199,7 +199,7 @@ var jobId = await jobMessageSender.QueueJob(new $0
 });
 ```
 
-`QueueJob` returns a `JobId` that can be used with `IJobTrackingService.GetJobs()` to track the job's progress and completion state.
+`QueueJob` returns a `JobId`; `IJobTrackingService.GetJob(jobId.InnerId, JobQuery.ForUser(userId))` (or `JobQuery.All()` for administrators) reads the job's progress, completion state and saved state. `QueryJobs` and `QueryJobGroups` list a user's jobs and batches with paging; the job row is written asynchronously, so it can be missing right after `QueueJob`.
 
 To record who submitted the job and which batch it belongs to, pass `JobSubmitOptions` (both values are stored with the job and delivered to the handler):
 

@@ -71,6 +71,7 @@ public static class JobStateTrackerRegistrationExtension
     {
         flowlyBuilder.Services.AddDbContextFactory<JobStateDataContext>(dbContextOptions);
         flowlyBuilder.Services.AddSingleton<IJobStateCountReader, JobStateCountReader>();
+        flowlyBuilder.Services.AddSingleton<IJobQueryReader, JobQueryReader>();
         flowlyBuilder.Services.AddScoped<IJobStateRepository, JobStateRepository>();
         flowlyBuilder.Services.AddScoped<IJobAliveStatusRepository, JobAliveStatusRepository>();
         flowlyBuilder.Services.AddScoped<ICustomJobStateRepository, CustomJobStateRepository>();

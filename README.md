@@ -1417,6 +1417,47 @@ By default the submitter is the value of the name identifier claim, or of `sub` 
 
 **Upgrading.** `QueueJob(message, default)` no longer compiles (CS0121, the call is ambiguous between the two overloads); write `QueueJob(message, CancellationToken.None)` or leave the token out. Upgrade the job state tracking services first: an older tracker drops the submitter and correlation id. An implementation of `IJobMessageSender` of your own keeps compiling; the new overload's default implementation forwards to the old one when neither value is set and throws `NotSupportedException` otherwise.
 
+### Query jobs, groups and submitters
+
+`IJobTrackingService` (registered by `Add*JobStateTracking` and `AddJobStateTrackingClient`) lets an application show a user their own jobs and batches, and an administrator everything. Filtering, grouping and paging run in the database:
+
+```csharp
+// the signed-in user's id, the same value the application stores as SubmittedBy
+var mine = JobQuery.ForUser(userId);
+
+// the user's batches with progress: one row per (CorrelationId, JobTypeName)
+JobGroupPage groups = await jobTrackingService.QueryJobGroups(mine with { Take = 20, IncludeTotalCount = true });
+foreach (var group in groups.Items)
+{
+    Console.WriteLine($"{group.CorrelationId} {group.JobTypeName}: {group.CompletedCount} of {group.TotalCount} done, {group.FailedCount} failed");
+}
+
+// the jobs of one batch that failed, newest first
+JobPage failed = await jobTrackingService.QueryJobs(mine with { CorrelationId = batchId, States = [JobState.Failed] });
+
+// one job with the state its handler saved with SaveState; null when it is not the user's
+JobDetails? details = await jobTrackingService.GetJob(jobId.InnerId, mine);
+
+// administrators only
+JobPage everything = await jobTrackingService.QueryJobs(JobQuery.All() with { JobTypeName = "ImportOrders" });
+JobSubmitterPage submitters = await jobTrackingService.QuerySubmitters(new JobSubmitterQuery { Prefix = "a1b2" });
+```
+
+| Method | Returns |
+|---|---|
+| `QueryJobs(JobQuery)` | `JobPage`: one-time jobs, newest first by `Created` (job id as tie-breaker) |
+| `QueryJobGroups(JobQuery)` | `JobGroupPage`: per (`CorrelationId`, `JobTypeName`) the first `Created` time and the number of jobs per state (`CreatedCount`, `StartedCount`, `CompletedCount`, `FailedCount`, `TotalCount`), newest group first. With `ForUser` it is the list of the user's correlation ids. Jobs without a correlation id are not grouped |
+| `QuerySubmitters(JobSubmitterQuery)` | `JobSubmitterPage`: the distinct submitters, ordered by value, optionally only those starting with `Prefix` |
+| `GetJob(id, JobQuery scope)` | `JobDetails` (the `JobInfo` and the JSON saved with `SaveState`), or `null` when the job does not exist within the scope |
+
+- **`JobQuery`** is created only with `JobQuery.ForUser(userId)`, which throws on a null, empty or whitespace id, or `JobQuery.All()`. Its constructor and the setter of the user property (`SubmittedBy`) are private, so a missing claim can never turn into "show everyone's jobs". Optional filters, set with a `with` expression: `CorrelationId`, `WithoutCorrelationId` (jobs queued without one; not combinable with `CorrelationId` and rejected by `QueryJobGroups`), `JobTypeName` and `States` (`null` or empty does not filter). Paging works like `DeadLetterQuery`: `Skip`, `Take` (100 by default, `0` with `IncludeTotalCount` is a count-only query) and `IncludeTotalCount`. Only one-time jobs are included, as with `GetJobs`.
+- **The user filter applies to every job row**, also inside a group and in `GetJob`, so knowing another user's correlation id or job id reveals nothing.
+- **For groups, `States` selects the groups** with at least one job in one of those states, while the counts cover the whole group ("40 of 100 done").
+- **Flowly filters, it does not authorize.** Take the user id from the signed-in user, never from request input, and decide yourself who may use `JobQuery.All()`. `QuerySubmitters` lists every submitter and must be limited to administrators.
+- **The rows are a snapshot.** Job rows are written asynchronously by the job state tracker after `QueueJob` returns, so a job just queued can be missing for a moment and a batch still being queued grows. `Started` includes jobs waiting for a retry. A short `DeleteCompletedJobsAfter` removes completed jobs and so shrinks the total of a group that is still running.
+- **Comparisons follow the database.** SQL Server's default collation ignores case and trailing spaces in the filters, the grouping by correlation id and the distinct submitters, so `alice`, `Alice` and `alice ` are one user there; PostgreSQL and SQLite compare exactly, except that SQLite's submitter prefix search ignores ASCII case. The order of submitters and of group tie-breakers follows the database collation. Another reason to use an immutable id such as `oid` as submitter.
+- `JobInfo` now carries `SubmittedBy` and `CorrelationId` as init properties, so the Dashboard's jobs list returns them to every Dashboard user as well. The new members of `IJobTrackingService` have default implementations, so an implementation of your own keeps compiling: they load everything through `GetJobs` and evaluate the query in memory (ordinal comparison), and its `GetJob` returns no saved state.
+
 ### Job lifecycle
 
 ```

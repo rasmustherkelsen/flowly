@@ -2,7 +2,7 @@ using Flowly.Jobs.Repositories;
 
 namespace Flowly.Jobs.Services;
 
-internal class JobTrackingService(IJobStateRepository jobStateRepository) : IJobTrackingService
+internal class JobTrackingService(IJobStateRepository jobStateRepository, IJobQueryReader jobQueryReader) : IJobTrackingService
 {
     public async Task<IReadOnlyCollection<RecurringJobInfo>> GetRecurringJobs(CancellationToken cancellationToken = default)
     {
@@ -13,6 +13,34 @@ internal class JobTrackingService(IJobStateRepository jobStateRepository) : IJob
             .ToList();
     }
 
-    public async Task<IReadOnlyCollection<JobInfo>> GetJobs(CancellationToken cancellationToken = default)
-        => await jobStateRepository.Query(new JobQuery());
+    public Task<IReadOnlyCollection<JobInfo>> GetJobs(CancellationToken cancellationToken = default)
+        => jobQueryReader.GetJobs(cancellationToken);
+
+    public Task<JobPage> QueryJobs(JobQuery jobQuery, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(jobQuery);
+
+        return jobQueryReader.QueryJobs(jobQuery, cancellationToken);
+    }
+
+    public Task<JobGroupPage> QueryJobGroups(JobQuery jobQuery, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(jobQuery);
+
+        return jobQueryReader.QueryJobGroups(jobQuery, cancellationToken);
+    }
+
+    public Task<JobSubmitterPage> QuerySubmitters(JobSubmitterQuery jobSubmitterQuery, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(jobSubmitterQuery);
+
+        return jobQueryReader.QuerySubmitters(jobSubmitterQuery, cancellationToken);
+    }
+
+    public Task<JobDetails?> GetJob(Guid jobIdentifier, JobQuery scope, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+
+        return jobQueryReader.GetJob(jobIdentifier, scope, cancellationToken);
+    }
 }

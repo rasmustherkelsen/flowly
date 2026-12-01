@@ -12,7 +12,7 @@ public class JobTrackingServiceTests
         public async Task ReturnsEmptyCollectionWhenRepositoryReturnsNone()
         {
             var jobStateRepository = new FakeJobStateRepository { RecurringJobsToReturn = [] };
-            var jobTrackingService = new JobTrackingService(jobStateRepository);
+            var jobTrackingService = new JobTrackingService(jobStateRepository, new FakeJobQueryReader());
 
             var result = await jobTrackingService.GetRecurringJobs();
 
@@ -33,7 +33,7 @@ public class JobTrackingServiceTests
                     new RecurringJob(jobId, "JobTypeName", "description", "* * * * *", created, started, completed)
                 ]
             };
-            var jobTrackingService = new JobTrackingService(jobStateRepository);
+            var jobTrackingService = new JobTrackingService(jobStateRepository, new FakeJobQueryReader());
 
             var result = await jobTrackingService.GetRecurringJobs();
 
@@ -51,31 +51,101 @@ public class JobTrackingServiceTests
     public class GetJobs
     {
         [Fact]
-        public async Task ReturnsRepositoryQueryResult()
+        public async Task ReturnsReaderResult()
         {
             var infos = new List<JobInfo>
             {
                 new(Guid.NewGuid(), "Job", "desc", JobState.Started, DateTimeOffset.UtcNow, null, null, null, 0)
             };
-            var jobStateRepository = new FakeJobStateRepository { JobInfosToReturn = infos };
-            var jobTrackingService = new JobTrackingService(jobStateRepository);
+            var jobTrackingService = new JobTrackingService(new FakeJobStateRepository(), new FakeJobQueryReader { JobInfosToReturn = infos });
 
             var result = await jobTrackingService.GetJobs();
 
             Assert.Same(infos, result);
         }
+    }
+
+    public class QueryJobs
+    {
+        [Fact]
+        public async Task PassesQueryToReaderAndReturnsItsPage()
+        {
+            var page = new JobPage([], 3);
+            var jobQueryReader = new FakeJobQueryReader { JobPageToReturn = page };
+            var jobTrackingService = new JobTrackingService(new FakeJobStateRepository(), jobQueryReader);
+            var jobQuery = JobQuery.ForUser("user-1");
+
+            var result = await jobTrackingService.QueryJobs(jobQuery);
+
+            Assert.Same(page, result);
+            Assert.Same(jobQuery, Assert.Single(jobQueryReader.QueriesExecuted));
+        }
 
         [Fact]
-        public async Task CallsRepositoryQueryWithDefaultQuery()
+        public async Task WithNullQuery_Throws()
         {
-            var jobStateRepository = new FakeJobStateRepository();
-            var jobTrackingService = new JobTrackingService(jobStateRepository);
+            var jobTrackingService = new JobTrackingService(new FakeJobStateRepository(), new FakeJobQueryReader());
 
-            await jobTrackingService.GetJobs();
+            await Assert.ThrowsAsync<ArgumentNullException>(() => jobTrackingService.QueryJobs(null!));
+        }
+    }
 
-            var query = Assert.Single(jobStateRepository.QueriesExecuted);
-            Assert.Null(query.JobId);
-            Assert.Null(query.JobType);
+    public class QueryJobGroups
+    {
+        [Fact]
+        public async Task PassesQueryToReaderAndReturnsItsPage()
+        {
+            var page = new JobGroupPage([], 1);
+            var jobQueryReader = new FakeJobQueryReader { JobGroupPageToReturn = page };
+            var jobTrackingService = new JobTrackingService(new FakeJobStateRepository(), jobQueryReader);
+            var jobQuery = JobQuery.All();
+
+            var result = await jobTrackingService.QueryJobGroups(jobQuery);
+
+            Assert.Same(page, result);
+            Assert.Same(jobQuery, Assert.Single(jobQueryReader.QueriesExecuted));
+        }
+    }
+
+    public class QuerySubmitters
+    {
+        [Fact]
+        public async Task PassesQueryToReaderAndReturnsItsPage()
+        {
+            var page = new JobSubmitterPage(["user-1"], null);
+            var jobQueryReader = new FakeJobQueryReader { JobSubmitterPageToReturn = page };
+            var jobTrackingService = new JobTrackingService(new FakeJobStateRepository(), jobQueryReader);
+            var jobSubmitterQuery = new JobSubmitterQuery { Prefix = "user" };
+
+            var result = await jobTrackingService.QuerySubmitters(jobSubmitterQuery);
+
+            Assert.Same(page, result);
+            Assert.Same(jobSubmitterQuery, Assert.Single(jobQueryReader.QueriesExecuted));
+        }
+    }
+
+    public class GetJob
+    {
+        [Fact]
+        public async Task PassesScopeToReaderAndReturnsItsDetails()
+        {
+            var details = new JobDetails(new JobInfo(Guid.NewGuid(), "Job", "desc", JobState.Created, DateTimeOffset.UtcNow, null, null, null, 0), "{}");
+            var jobQueryReader = new FakeJobQueryReader { JobDetailsToReturn = details };
+            var jobTrackingService = new JobTrackingService(new FakeJobStateRepository(), jobQueryReader);
+            var scope = JobQuery.ForUser("user-1");
+
+            var result = await jobTrackingService.GetJob(details.Job.JobIdentifier, scope);
+
+            Assert.Same(details, result);
+            Assert.Same(scope, Assert.Single(jobQueryReader.QueriesExecuted));
+        }
+
+        [Fact]
+        public async Task WithNullScope_Throws()
+        {
+            var jobTrackingService = new JobTrackingService(new FakeJobStateRepository(), new FakeJobQueryReader());
+
+            await Assert.ThrowsAsync<ArgumentNullException>(() => jobTrackingService.GetJob(Guid.NewGuid(), null!));
         }
     }
 }

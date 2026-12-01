@@ -15,11 +15,9 @@ internal class FakeJobStateRepository : IJobStateRepository
     public List<TimeSpan> FailedJobsRemovedOlderThan { get; } = [];
     public List<TimeSpan> HungJobThresholds { get; } = [];
     public List<TimeSpan> OrphanedJobAliveStatusesRemovedOlderThan { get; } = [];
-    public List<JobQuery> QueriesExecuted { get; } = [];
     public int JobsNotStartedBeforeDeadlineFailedCount { get; private set; }
 
     public IReadOnlyCollection<RecurringJob> RecurringJobsToReturn { get; set; } = [];
-    public IReadOnlyCollection<JobInfo> JobInfosToReturn { get; set; } = [];
     public Action? OnGetRecurringJobsCalled { get; set; }
 
     public Task CreateJobState(FlowlysysCreateJobStateMessage flowlysysCreateJobStateMessage)
@@ -89,12 +87,6 @@ internal class FakeJobStateRepository : IJobStateRepository
             .ToList();
 
         return Task.FromResult(true);
-    }
-
-    public Task<IReadOnlyCollection<JobInfo>> Query(JobQuery query)
-    {
-        QueriesExecuted.Add(query);
-        return Task.FromResult(JobInfosToReturn);
     }
 
     public Task FailHungJobs(TimeSpan threshold)

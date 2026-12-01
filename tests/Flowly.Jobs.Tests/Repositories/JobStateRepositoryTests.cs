@@ -1644,65 +1644,6 @@ public class JobStateRepositoryTests
         }
     }
 
-    public class Query
-    {
-        [Fact]
-        public async Task WithNoFilter_ReturnsAllNonRecurringJobs()
-        {
-            using var factory = new SqliteDbContextFactory();
-            var repository = new JobStateRepository(factory);
-            await SeedJob(factory);
-            await SeedJob(factory);
-            await SeedJob(factory, isRecurring: true);
-
-            var results = await repository.Query(new JobQuery());
-
-            Assert.Equal(2, results.Count);
-        }
-
-        [Fact]
-        public async Task FilterByJobId_ReturnsOnlyMatchingJob()
-        {
-            using var factory = new SqliteDbContextFactory();
-            var repository = new JobStateRepository(factory);
-            var targetJobId = await SeedJob(factory);
-            await SeedJob(factory);
-
-            var results = await repository.Query(JobQuery.ById(targetJobId.InnerId));
-
-            var result = Assert.Single(results);
-            Assert.Equal(targetJobId.InnerId, result.JobIdentifier);
-        }
-
-        [Fact]
-        public async Task FilterByJobType_ReturnsOnlyMatchingTypeJobs()
-        {
-            using var factory = new SqliteDbContextFactory();
-            var repository = new JobStateRepository(factory);
-            var typeName = UniqueTypeName();
-            await SeedJob(factory, typeName: typeName);
-            await SeedJob(factory, typeName: typeName);
-            await SeedJob(factory);
-
-            var results = await repository.Query(JobQuery.ByJobType(typeName));
-
-            Assert.Equal(2, results.Count);
-            Assert.All(results, r => Assert.Equal(typeName, r.JobTypeName));
-        }
-
-        [Fact]
-        public async Task ExcludesRecurringJobs()
-        {
-            using var factory = new SqliteDbContextFactory();
-            var repository = new JobStateRepository(factory);
-            await SeedJob(factory, isRecurring: true);
-
-            var results = await repository.Query(new JobQuery());
-
-            Assert.Empty(results);
-        }
-    }
-
     public class GetRecurringJobs
     {
         [Fact]

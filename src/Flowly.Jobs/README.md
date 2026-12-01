@@ -62,6 +62,23 @@ public class ReportController(IJobMessageSender jobSender)
 
 Choose a submitter that is unique and never reused: not an e-mail address, UPN or `preferred_username` when you filter by it, never a display name; case sensitivity of comparisons depends on the database. The submitter is not authenticated (anyone who can publish to the queue can set it), may be personal data and is kept until retention removes the job. Recurring jobs have neither value. `QueueJob(message, default)` is ambiguous since this overload exists (CS0121); upgrade the job state tracking services first, because an older tracker drops both values.
 
+### Query jobs, groups and submitters
+
+Inject `IJobTrackingService` to show a user their own jobs and an administrator everything; filtering, grouping and paging run in the database:
+
+```csharp
+var mine = JobQuery.ForUser(userId);   // the signed-in user's id; throws on null, empty or whitespace
+
+JobGroupPage groups = await jobTrackingService.QueryJobGroups(mine with { IncludeTotalCount = true });  // per (CorrelationId, JobTypeName): first Created, count per state
+JobPage failed = await jobTrackingService.QueryJobs(mine with { CorrelationId = batchId, States = [JobState.Failed] });  // newest first
+JobDetails? details = await jobTrackingService.GetJob(jobId.InnerId, mine);  // includes the SaveState JSON; null when not the user's
+
+JobPage everything = await jobTrackingService.QueryJobs(JobQuery.All());                                    // administrators only
+JobSubmitterPage submitters = await jobTrackingService.QuerySubmitters(new JobSubmitterQuery { Prefix = "a1" }); // administrators only
+```
+
+A `JobQuery` exists only through `JobQuery.ForUser(userId)` or `JobQuery.All()`; the user cannot be changed afterwards, so a missing claim never means "everyone's jobs", and the user filter applies to every job row, also inside groups and in `GetJob`. Filters (`CorrelationId`, `WithoutCorrelationId`, `JobTypeName`, `States`) and paging (`Skip`, `Take` = 100 by default, `IncludeTotalCount`) are set with `with`. For groups, `States` selects the groups with at least one matching job while the counts cover the whole group. Only one-time jobs are included. Flowly filters, it does not authorize: take the user id from the signed-in user and restrict `JobQuery.All()` and `QuerySubmitters` to administrators. Rows appear asynchronously after `QueueJob`, `Started` includes jobs waiting for a retry, and a short `DeleteCompletedJobsAfter` shrinks the total of a group that is still running. `JobInfo` carries `SubmittedBy` and `CorrelationId`. Custom `IJobTrackingService` implementations keep compiling: the new methods default to evaluating `GetJobs` in memory.
+
 ### Tracing
 
 With telemetry enabled, `QueueJob` starts a `flowly.send {queueName}` producer span (`messaging.message.id` is the `JobId`) and records the `flowly.message.submitter.*` metrics. The span of the internal message that creates the job record is its child, and so is the job handler's `flowly.handle {queueName}` span on the first delivery (on RabbitMQ and Azure Service Bus a retry is a child of the previous attempt's span). The span of the internal message follows the sampling decision of the job's span, so both are exported or neither is. A job message that implements `IOpenTelemetryTagsProvider` gets its custom tags on the send span and the handler span. When the span is started, `GetOpenTelemetryTags()` runs before anything is sent: when it throws, `QueueJob` throws that exception and no job is created. When no span is started (no listener, or the sampler drops it), the tag code does not run.
