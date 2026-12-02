@@ -7,6 +7,8 @@ namespace App;
 
 internal class FlowlyConfiguration : Configuration
 {
+    public override string? InstanceName => "app";
+
     public override void Configure(IFlowlyBuilder builder)
     {
         builder.UseInMemory();

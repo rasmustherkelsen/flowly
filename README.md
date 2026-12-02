@@ -428,16 +428,18 @@ The `CallHandler` supports the same attributes and `Configure` overrides as `Mes
 
 ### Caller (sender side)
 
-Set `InstanceName` in options and register a call submitter:
+Override `InstanceName` on the configuration class and register a call submitter. The class override is also read by the Aspire AppHost and the `flowly` CLI discovery; only an inline `AddFlowly(options => ..., builder => ...)` has no class and sets `options.InstanceName` instead:
 
 ```csharp
-builder.AddFlowly<FlowlyConfiguration>(options =>
+public class FlowlyConfiguration : Configuration
 {
-    options.InstanceName = "my-service";  // required — used for the reply queue names
-});
+    public override string? InstanceName => "my-service";  // required — used for the reply queue names
 
-// In FlowlyConfiguration.Configure:
-builder.AddCallSubmitter<CallMessage>();
+    public override void Configure(IFlowlyBuilder builder)
+    {
+        builder.AddCallSubmitter<CallMessage>();
+    }
+}
 
 // Optional per-submitter timeout (defaults to FlowlyOptions.MessageCallTimeout = 2 min):
 builder.AddCallSubmitter<CallMessage>(opts => opts.Timeout = TimeSpan.FromSeconds(30));

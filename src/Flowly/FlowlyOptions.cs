@@ -33,8 +33,9 @@ public class FlowlyOptions
     ///     <c>AddCallSubmitter&lt;TMessage&gt;()</c>. Used to derive a unique reply queue name for
     ///     each call queue this instance submits to, through
     ///     <see cref="ITopologyNameResolver.ResolveReplyQueueName" />: <c>{callQueue}-reply-{InstanceName}</c> with the
-    ///     default kebab-case resolver. Flowly throws <see cref="InvalidOperationException" /> at startup if a call
-    ///     submitter is registered without this value being set.
+    ///     default kebab-case resolver. Flowly throws <see cref="InvalidOperationException" /> when a call
+    ///     submitter is registered without this value being set. Prefer overriding <c>InstanceName</c> on the
+    ///     configuration class, which the Aspire AppHost and the CLI discovery also read.
     /// </summary>
     public string? InstanceName { get; set; }
 

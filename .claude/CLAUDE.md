@@ -96,7 +96,7 @@ A transport registers an `ITransportClient` (`Flowly.Transport`) implementing th
 | `JobHandler<T>` | Job with state tracking (`T : IJobMessage`) | Yes | No | `.AddJobHandler<T, TH>()` |
 | `RecurringJobHandler` | CRON-scheduled background job | No | No | `.AddRecurringJob<TH>()` |
 | `EventHandlerBase<TEvent>` | Fan-out event (all subscribers receive) | Yes | Yes — requeue re-publishes to the topic/exchange with `flowly-target-subscription` set; only the originating subscriber receives it. | `.AddEventHandler<TEvent, TH>()` |
-| `CallHandler<T, TReturn>` | RPC-style blocking call — `T : IReturns<TReturn>`; caller awaits a typed response via `IMessageCaller.Call<T, TReturn>()`. Needs `FlowlyOptions.InstanceName` on the sender. | Yes | No | `.AddCallHandler<T, TH>()` (receiver) / `.AddCallSubmitter<T>()` (sender) |
+| `CallHandler<T, TReturn>` | RPC-style blocking call — `T : IReturns<TReturn>`; caller awaits a typed response via `IMessageCaller.Call<T, TReturn>()`. Needs `InstanceName` (override on the configuration class) on the sender. | Yes | No | `.AddCallHandler<T, TH>()` (receiver) / `.AddCallSubmitter<T>()` (sender) |
 | `MessageStreamHandler<T>` | Append-only, replayable stream; needs a transport whose client implements `IStreamCapableMessageBusClient` (RabbitMQ, InMemory, Azure Event Hubs; throws at startup on Azure Service Bus). See "Message Streams". | Yes — in-process on the same batch, no requeue; halts (never skips) once exhausted | No | `.AddMessageStreamHandler<T, TH>()` (receiver) / `.AddMessageRecorder<T>()` (sender) |
 
 ### Handler Steps and Send Steps
@@ -115,7 +115,7 @@ Owned by the **message contract**, not the handler. Auto-generated using the act
 ### Sending
 
 - `IMessageSender.Send(msg)` — fire and forget (requires `.AddMessageSubmitter<T>()`)
-- `IMessageCaller.Call<T, TReturn>(msg, ct)` — blocking RPC call (requires `.AddCallSubmitter<T>()` and `FlowlyOptions.InstanceName`)
+- `IMessageCaller.Call<T, TReturn>(msg, ct)` — blocking RPC call (requires `.AddCallSubmitter<T>()` and an `InstanceName` override on the configuration class)
 - `IJobMessageSender.QueueJob(msg)` — returns `JobId` (requires `.AddJobSubmitter<T>()`); the overload `QueueJob(msg, JobSubmitOptions, ct)` also records `SubmittedBy` and `CorrelationId` (stored on the job, read by the handler from `IJobMessageContext<T>`); `builder.AddJobSubmitterIdentity(...)` or an `IJobSubmitterIdentityProvider` supplies `SubmittedBy` from the current user. Details: `docs/ai/CONTEXT.md` ("Job submitter and correlation id")
 - `IEventSender.RaiseEvent<TEvent>(event)` — fan-out event publish (requires `.AddEventSubmitter<TEvent>()`)
 - `IMessageRecorder.Record<T>(msg, ct, partitionKey)` — appends to a replayable stream (requires `.AddMessageRecorder<T>()` and a stream-capable transport). Optional trailing `partitionKey` selects a partition on a `[StreamPartitions]` stream (same key, same partition; omit for round-robin)

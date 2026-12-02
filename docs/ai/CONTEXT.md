@@ -202,10 +202,11 @@ Register on the receiver: `.AddCallHandler<CallMessage, MyCallHandler>()`
 
 Supports the same attributes and `Configure` overrides as `MessageHandler<T>` (retry policy, queue name, concurrency).
 
-**Sender side** — set `InstanceName` and register a call submitter:
+**Sender side** — override `InstanceName` and register a call submitter:
 ```csharp
-// In AddFlowly options:
-options.InstanceName = "my-service";  // required — used to name the reply queues
+// On the FlowlyConfiguration class (read by AddFlowly<T>, the Aspire AppHost and the CLI;
+// only an inline AddFlowly(options => ..., builder => ...) sets options.InstanceName instead):
+public override string? InstanceName => "my-service";  // required — used to name the reply queues
 
 // In FlowlyConfiguration.Configure:
 builder.AddCallSubmitter<CallMessage>();
