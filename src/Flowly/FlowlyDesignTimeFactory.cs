@@ -12,7 +12,7 @@ namespace Flowly;
 ///     Provides a base class for design-time discovery of queues and events defined in a Flowly configuration. This is
 ///     used by the command-line tool to discover queues and events without needing to run the full application.
 ///     Implementations should inherit from this class and provide a parameterless constructor, as well as implement
-///     IFlowlyConfiguration to define the Flowly setup. The DiscoverQueues method can then be used to retrieve the list of
+///     IFlowlyConfiguration to define the Flowly setup. The <see cref="DiscoverQueues" /> method can then be used to retrieve the list of
 ///     queues and events defined in the configuration for use in tooling scenarios.
 /// </summary>
 public abstract class FlowlyDesignTimeFactory
@@ -32,36 +32,26 @@ public abstract class FlowlyDesignTimeFactory
     ///     service collection, registers the necessary Flowly services, and invokes the Configure method of the provided
     ///     configuration type to populate the service collection with queue and event definitions. It then extracts and
     ///     returns the list of ProviderQueueManifest instances registered in the service collection, which represent the
-    ///     discovered queues and events. This method is intended for design-time use by tooling to discover topology without
-    ///     running the full application.
+    ///     discovered queues and events. The <see cref="FlowlyOptions.InstanceName" /> used to derive reply-queue names for
+    ///     call submitters is read from <see cref="InstanceName" /> when the configuration class overrides it; otherwise
+    ///     registering a call submitter throws an <see cref="InvalidOperationException" /> because the instance name is
+    ///     required. This method is intended for design-time use by tooling to discover topology without running the full
+    ///     application.
     /// </summary>
     /// <param name="configType">
     ///     The type of the Flowly configuration class that implements IFlowlyConfiguration and has a
     ///     parameterless constructor.
     /// </param>
-    /// <param name="options">
-    ///     Optional <see cref="FlowlyOptions" /> to seed the design-time container with. When provided, the
-    ///     <see cref="FlowlyOptions.InstanceName" /> value is used to derive reply-queue names for any call submitters
-    ///     registered in the configuration (e.g. <c>AddCallSubmitter&lt;TMessage&gt;</c>). When <see langword="null" />,
-    ///     <see cref="InstanceName" /> is read from the configuration class itself if overridden; otherwise a default
-    ///     <see cref="FlowlyOptions" /> instance is used and call submitters will throw if
-    ///     <see cref="FlowlyOptions.InstanceName" /> is required but absent.
-    /// </param>
     /// <returns>List of ProviderQueueManifest instances</returns>
-    public static IReadOnlyList<ProviderQueueManifest> DiscoverQueues(Type configType, FlowlyOptions? options = null)
+    public static IReadOnlyList<ProviderQueueManifest> DiscoverQueues(Type configType)
     {
         var instance = (IFlowlyConfiguration)Activator.CreateInstance(configType)!;
 
-        if (options?.InstanceName is null
-            && instance is FlowlyDesignTimeFactory designTimeFactory
-            && designTimeFactory.InstanceName is not null)
-        {
-            options = new FlowlyOptions { InstanceName = designTimeFactory.InstanceName };
-        }
+        var options = new FlowlyOptions { InstanceName = (instance as FlowlyDesignTimeFactory)?.InstanceName };
 
         var services = new ServiceCollection();
 
-        services.AddSingleton(options ?? new FlowlyOptions());
+        services.AddSingleton(options);
         services.AddSingleton<IMessageBusClientRegistry>(new MessageBusClientRegistry());
         services.AddSingleton<IMessagingTopologyCreatorRegistry>(new MessagingTopologyCreatorRegistry());
         services.AddSingleton<IEventTopologyCreatorRegistry>(new EventTopologyCreatorRegistry());
