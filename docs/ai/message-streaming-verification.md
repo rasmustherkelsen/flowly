@@ -65,6 +65,10 @@ Not verified: the client's documented statements that the listener runs on the c
   - **Broker restart** (`docker restart` of the broker container, the host port fixed so the client can reconnect) after about 400 handled messages: the same warnings, `resumed on a new channel` once the broker was back, the publisher saw 10 failed publishes during the outage (retried by the harness with the same number). 804 handled of 813 published at the check, every number up to the last handled one handled exactly once, no duplicate, no gap, in order. In both runs no message handled before the lost connection was handled again, although no checkpoint existed and `StartPosition` is `First`.
   - **Not verified:** a start position other than `First` (in particular `Last` when no message had been handed over yet before the loss), a registered checkpoint, outages longer than a few seconds, a connection loss while a batch is in flight in the handler (the harness handler is instantaneous, so the documented at-least-once redelivery of a batch was not exercised live), clusters with more than one node, TLS, other RabbitMQ and client versions, and partitioned streams.
 
+## RabbitMQ `Last` resolved at start (non-partitioned)
+
+Covered by unit tests only (`RabbitMqMessageBusClientTests.CreateStreamProcessor`, `RabbitMqMessageBusProcessorTests`): `Last` is consumed at the offset the resolver reports, `0` for an empty stream, and at `next` when the resolver answers `null` or throws. Not run against a live broker.
+
 ## Azure Event Hubs emulator
 
 - **Behaviour verified against the Event Hubs emulator.** Run with `Azure.Messaging.EventHubs` and `.Processor` 5.12.2, `Azure.Storage.Blobs` 12.23.0, the `mcr.microsoft.com/azure-messaging/eventhubs-emulator:latest` image (arm64, built 2026-06-30, digest `sha256:be413f0d59541621879e6d197d73f64f3b3ac5fa45861641fdc1430252b8b44b`) and `mcr.microsoft.com/azure-storage/azurite:latest` (built 2026-08-25), with the opt-in tests above and the `samples/AzureEventHubs/MessageStreamWithCheckpoint` sample. Every statement below is an emulator observation unless it names another source:

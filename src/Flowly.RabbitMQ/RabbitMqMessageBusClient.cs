@@ -7,12 +7,12 @@ using RabbitMQ.Client;
 
 namespace Flowly.RabbitMQ;
 
-internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, long? maxMessageSizeBytes = null, StreamQueueManifest? streamQueueManifest = null)
+internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, long? maxMessageSizeBytes = null, StreamQueueManifest? streamQueueManifest = null, IStreamStartOffsetResolver? startOffsetResolver = null)
     : IMessageBusClient, IEventCapableMessageBusClient, IPartitionedStreamCapableMessageBusClient, IStreamStartOffsetResolver, IAsyncDisposable
 {
     private readonly SemaphoreSlim _senderLock = new(1, 1);
     private readonly ConcurrentDictionary<string, IMessageBusSender> _senders = new();
-    private readonly IStreamStartOffsetResolver _startOffsetResolver = new RabbitMqStreamStartOffsetResolver(new RabbitMqStreamOffsetProbe(connectionPool));
+    private readonly IStreamStartOffsetResolver _startOffsetResolver = startOffsetResolver ?? new RabbitMqStreamStartOffsetResolver(new RabbitMqStreamOffsetProbe(connectionPool));
 
     internal ILogger Logger { get; set; } = NullLogger.Instance;
 
@@ -115,6 +115,7 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
 
     public async Task<IMessageBusProcessor<TMessage>> CreateStreamProcessor<TMessage>(string queueName, StartPosition startPosition, MessageBusProcessorOptions options)
     {
+        var initialOffset = await ResolveInitialStreamOffset(queueName, startPosition);
         var connection = await connectionPool.GetConsumerConnection();
         var channel = await connection.CreateChannelAsync(new CreateChannelOptions(false, false, consumerDispatchConcurrency: 1));
         var connectionRecovery = new RabbitMqConnectionRecoveryTracker(connection);
@@ -123,12 +124,32 @@ internal class RabbitMqMessageBusClient(IRabbitMqConnectionPool connectionPool, 
             channel,
             queueName,
             options,
-            new RabbitMqStreamResumeOffset(startPosition.Match<object>(
-                () => "first",
-                () => "next",
-                offset => offset,
-                timestamp => AmqpStreamOffset.Timestamp(timestamp))),
+            new RabbitMqStreamResumeOffset(initialOffset),
             CreateRecoverySettings(connection, 1, connectionRecovery) with { ResumeAfterConnectionLoss = true });
+    }
+
+    private async Task<object> ResolveInitialStreamOffset(string queueName, StartPosition startPosition)
+        => await startPosition.Match<Task<object>>(
+            first: () => Task.FromResult<object>("first"),
+            last: async () => await ResolveLastToOffset(queueName) ?? "next",
+            offset: offset => Task.FromResult<object>(offset),
+            timestamp: timestamp => Task.FromResult<object>(AmqpStreamOffset.Timestamp(timestamp)));
+
+    private async Task<object?> ResolveLastToOffset(string queueName)
+    {
+        const string message = "Could not resolve StartPosition.Last of stream queue '{QueueName}' to an offset; attaching at the next offset, so messages published while the connection is lost before the first delivery can be skipped.";
+
+        try
+        {
+            var offset = await _startOffsetResolver.ResolveStartOffset(queueName, null, StartPosition.Last(), CancellationToken.None);
+            if (offset is null) Logger.LogWarning(message, queueName);
+            return offset;
+        }
+        catch (Exception exception)
+        {
+            Logger.LogWarning(exception, message, queueName);
+            return null;
+        }
     }
 
     public async Task<IPartitionedStreamConsumer<TMessage>> CreatePartitionedStreamConsumer<TMessage>(

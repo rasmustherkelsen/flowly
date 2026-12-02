@@ -152,14 +152,78 @@ public class RabbitMqMessageBusClientTests
         }
 
         [Fact]
-        public async Task WithLast_ConsumesWithNextOffset()
+        public async Task WithLast_ConsumesAtTheResolvedOffset()
         {
-            var (channel, client, _) = BuildWithCapturingChannel();
+            var channel = new ConsumeCapturingChannel();
+            var resolver = new StubStartOffsetResolver { Result = 17 };
+            var client = BuildWithResolver(channel, resolver);
+
+            var processor = await client.CreateStreamProcessor<TestMessage>("test-stream", StartPosition.Last(), new MessageBusProcessorOptions(1, MessageBusReceiveMode.PeekLock));
+            await processor.StartProcessingMessages();
+
+            Assert.Equal(17L, channel.ReceivedArguments?["x-stream-offset"]);
+            Assert.Equal(("test-stream", (int?)null, StartPosition.Last()), Assert.Single(resolver.Calls));
+        }
+
+        [Fact]
+        public async Task WithLastOnAnEmptyStream_ConsumesAtOffsetZero()
+        {
+            var channel = new ConsumeCapturingChannel();
+            var client = BuildWithResolver(channel, new StubStartOffsetResolver { Result = 0 });
+
+            var processor = await client.CreateStreamProcessor<TestMessage>("test-stream", StartPosition.Last(), new MessageBusProcessorOptions(1, MessageBusReceiveMode.PeekLock));
+            await processor.StartProcessingMessages();
+
+            Assert.Equal(0L, channel.ReceivedArguments?["x-stream-offset"]);
+        }
+
+        [Fact]
+        public async Task WithLastThatCannotBeResolved_ConsumesWithNextOffset()
+        {
+            var channel = new ConsumeCapturingChannel();
+            var client = BuildWithResolver(channel, new StubStartOffsetResolver { Result = null });
 
             var processor = await client.CreateStreamProcessor<TestMessage>("test-stream", StartPosition.Last(), new MessageBusProcessorOptions(1, MessageBusReceiveMode.PeekLock));
             await processor.StartProcessingMessages();
 
             Assert.Equal("next", channel.ReceivedArguments?["x-stream-offset"]);
+        }
+
+        [Fact]
+        public async Task WithLastWhoseResolutionThrows_ConsumesWithNextOffset()
+        {
+            var channel = new ConsumeCapturingChannel();
+            var client = BuildWithResolver(channel, new StubStartOffsetResolver { ExceptionToThrow = new InvalidOperationException("probe failed") });
+
+            var processor = await client.CreateStreamProcessor<TestMessage>("test-stream", StartPosition.Last(), new MessageBusProcessorOptions(1, MessageBusReceiveMode.PeekLock));
+            await processor.StartProcessingMessages();
+
+            Assert.Equal("next", channel.ReceivedArguments?["x-stream-offset"]);
+        }
+
+        [Fact]
+        public async Task WithOffsetOrTimestamp_DoesNotResolveAnOffset()
+        {
+            var resolver = new StubStartOffsetResolver { Result = 5 };
+            var client = BuildWithResolver(new ConsumeCapturingChannel(), resolver);
+            var options = new MessageBusProcessorOptions(1, MessageBusReceiveMode.PeekLock);
+
+            await client.CreateStreamProcessor<TestMessage>("test-stream", StartPosition.Offset(3), options);
+            await client.CreateStreamProcessor<TestMessage>("test-stream", StartPosition.Timestamp(DateTime.UtcNow), options);
+
+            Assert.Empty(resolver.Calls);
+        }
+
+        [Fact]
+        public async Task WithFirst_DoesNotResolveAnOffset()
+        {
+            var channel = new ConsumeCapturingChannel();
+            var resolver = new StubStartOffsetResolver { Result = 5 };
+            var client = BuildWithResolver(channel, resolver);
+
+            await client.CreateStreamProcessor<TestMessage>("test-stream", StartPosition.First(), new MessageBusProcessorOptions(1, MessageBusReceiveMode.PeekLock));
+
+            Assert.Empty(resolver.Calls);
         }
 
         [Fact]
@@ -326,6 +390,24 @@ public class RabbitMqMessageBusClientTests
     }
 
     private record TestMessage(string Value);
+
+    private static RabbitMqMessageBusClient BuildWithResolver(ConsumeCapturingChannel channel, IStreamStartOffsetResolver resolver)
+        => new(new FakeRabbitMqConnectionPool(new FakeConnection(new FakeChannel()), new FakeConnection(channel)), startOffsetResolver: resolver);
+
+    private sealed class StubStartOffsetResolver : IStreamStartOffsetResolver
+    {
+        public long? Result { get; init; }
+
+        public Exception? ExceptionToThrow { get; init; }
+
+        public List<(string QueueName, int? Partition, StartPosition StartPosition)> Calls { get; } = [];
+
+        public Task<long?> ResolveStartOffset(string queueName, int? partition, StartPosition startPosition, CancellationToken cancellationToken)
+        {
+            Calls.Add((queueName, partition, startPosition));
+            return ExceptionToThrow is null ? Task.FromResult(Result) : Task.FromException<long?>(ExceptionToThrow);
+        }
+    }
 
     private sealed class ConsumeCapturingChannel : ChannelStub
     {
