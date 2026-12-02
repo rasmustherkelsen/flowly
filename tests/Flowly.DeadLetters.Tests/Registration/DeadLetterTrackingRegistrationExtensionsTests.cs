@@ -237,6 +237,28 @@ public class DeadLetterTrackingRegistrationExtensionsTests
         }
 
         [Fact]
+        public void SameQueueOnTwoProviders_RegistersAnIngestionServiceForEach()
+        {
+            var services = new ServiceCollection();
+            BuildMessageHandlerBuilderWithDeadLetterTracking("orders", "primary", services).WithDeadLetterTracking();
+            BuildMessageHandlerBuilder("orders", "secondary", services).WithDeadLetterTracking();
+
+            var providers = ResolveHostedServices<DeadLetterIngestionBackgroundService>(services).Select(s => s.Settings.ProviderName).Order();
+
+            Assert.Equal(["primary", "secondary"], providers);
+        }
+
+        [Fact]
+        public void SameQueueOnTheSameProviderDifferingInCase_RegistersOneIngestionService()
+        {
+            var services = new ServiceCollection();
+            BuildMessageHandlerBuilderWithDeadLetterTracking("orders", "primary", services).WithDeadLetterTracking();
+            BuildMessageHandlerBuilder("Orders", "PRIMARY", services).WithDeadLetterTracking();
+
+            Assert.Single(ResolveHostedServices<DeadLetterIngestionBackgroundService>(services));
+        }
+
+        [Fact]
         public void AfterDeadLetterSourceForSameQueue_RegistersSingleIngestionService()
         {
             var services = new ServiceCollection();
@@ -390,6 +412,28 @@ public class DeadLetterTrackingRegistrationExtensionsTests
 
             Assert.Equal(1, settingsCount);
             Assert.Single(ResolveHostedServices<EventSubscriptionDeadLetterIngestionBackgroundService>(builder.Services));
+        }
+
+        [Fact]
+        public void SameSubscriptionOnTwoProviders_RegistersAnIngestionServiceForEach()
+        {
+            var services = new ServiceCollection();
+            BuildEventHandlerBuilderWithDeadLetterTracking("order-placed", "notification-handler", "primary", services).WithDeadLetterTracking();
+            BuildEventHandlerBuilder("order-placed", "notification-handler", "secondary", services).WithDeadLetterTracking();
+
+            var providers = ResolveHostedServices<EventSubscriptionDeadLetterIngestionBackgroundService>(services).Select(s => s.Settings.ProviderName).Order();
+
+            Assert.Equal(["primary", "secondary"], providers);
+        }
+
+        [Fact]
+        public void SameSubscriptionOnTheSameProviderDifferingInCase_RegistersOneIngestionService()
+        {
+            var services = new ServiceCollection();
+            BuildEventHandlerBuilderWithDeadLetterTracking("order-placed", "notification-handler", "primary", services).WithDeadLetterTracking();
+            BuildEventHandlerBuilder("Order-Placed", "Notification-Handler", "PRIMARY", services).WithDeadLetterTracking();
+
+            Assert.Single(ResolveHostedServices<EventSubscriptionDeadLetterIngestionBackgroundService>(services));
         }
 
         [Fact]

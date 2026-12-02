@@ -11,6 +11,13 @@ internal class DeadLetter : IDeadLetter
     [MaxLength(1000)]
     public required string MessageId { get; init; }
 
+    /// <summary>
+    ///     The name of the transport provider the message was dead-lettered on. Null only for rows written before the
+    ///     column existed and not backfilled yet.
+    /// </summary>
+    [MaxLength(200)]
+    public string? ProviderName { get; init; }
+
     [MaxLength(200)]
     public required string QueueName { get; init; }
 

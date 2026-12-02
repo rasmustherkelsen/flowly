@@ -37,7 +37,8 @@ public interface IDeadLetterService
         => DeadLetterQueryEvaluator.Evaluate(await GetDeadLetters(cancellationToken), deadLetterQuery);
 
     /// <summary>
-    ///     Requeues a dead letter message back to its original queue or topic subscription for reprocessing.
+    ///     Requeues a dead letter message back to its original queue or topic subscription for reprocessing, on the transport provider it was
+    ///     dead-lettered on (<see cref="IDeadLetter.ProviderName"/>), so a queue with the same name on two providers is requeued to the right one.
     ///     The message must have <see cref="DeadLetterStatus.Pending"/> status to be requeued.
     ///     Throws <see cref="KeyNotFoundException"/> if no message with <paramref name="messageId"/> exists,
     ///     or <see cref="DeadLetterStatusConflictException"/> if the message is not in a pending state, including when a concurrent
@@ -91,7 +92,8 @@ public interface IDeadLetterService
             : throw new NotSupportedException($"{GetType().Name} does not support requeueing a dead letter with a replacement message body.");
 
     /// <summary>
-    ///     Discards a dead letter message, permanently deleting it from the tracking store.
+    ///     Discards a dead letter message, permanently deleting it from the tracking store. Only the record is deleted: nothing is sent to
+    ///     any provider, and the message id alone identifies the record whatever provider it belongs to.
     ///     The message must have <see cref="DeadLetterStatus.Pending"/> status to be discarded.
     ///     Throws <see cref="KeyNotFoundException"/> if no message with <paramref name="messageId"/> exists,
     ///     or <see cref="DeadLetterStatusConflictException"/> if the message has already been requeued, including when a concurrent requeue won the race.

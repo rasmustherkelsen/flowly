@@ -48,11 +48,13 @@ public class DeadLetterServiceTests
         string queueName = "test-queue",
         string? subscriptionName = null,
         string body = "{}",
-        string properties = "{}")
+        string properties = "{}",
+        string? providerName = null)
     {
         return new DeadLetter
         {
             MessageId = messageId,
+            ProviderName = providerName,
             QueueName = queueName,
             SubscriptionName = subscriptionName,
             MessageBody = body,
@@ -65,6 +67,42 @@ public class DeadLetterServiceTests
     [Collection(TelemetryTestCollection.Name)]
     public class Requeue
     {
+        [Fact]
+        public async Task PublishesThroughTheProviderTheDeadLetterBelongsTo()
+        {
+            var repository = new FakeDeadLetterRepository();
+            repository.Add(BuildDeadLetter("msg-1", queueName: "test-queue", providerName: "secondary"));
+            var registry = new FakeMessageBusClientRegistry(new FakeMessageBusClient());
+            var deadLetterService = new DeadLetterService(
+                repository,
+                registry,
+                [new DeadLetterIngestionSettings("test-queue", "primary"), new DeadLetterIngestionSettings("test-queue", "secondary")],
+                [],
+                new NullDeadLetterOperationInstrumentation());
+
+            await deadLetterService.Requeue("msg-1");
+
+            Assert.Equal(["secondary"], registry.RequestedProviderNames);
+        }
+
+        [Fact]
+        public async Task ForARecordWithoutProvider_FallsBackToTheProviderRegisteredForTheQueue()
+        {
+            var repository = new FakeDeadLetterRepository();
+            repository.Add(BuildDeadLetter("msg-1", queueName: "test-queue", providerName: null));
+            var registry = new FakeMessageBusClientRegistry(new FakeMessageBusClient());
+            var deadLetterService = new DeadLetterService(
+                repository,
+                registry,
+                [new DeadLetterIngestionSettings("test-queue", "secondary")],
+                [],
+                new NullDeadLetterOperationInstrumentation());
+
+            await deadLetterService.Requeue("msg-1");
+
+            Assert.Equal(["secondary"], registry.RequestedProviderNames);
+        }
+
         [Fact]
         public async Task ThrowsKeyNotFound_WhenMessageIdDoesNotExist()
         {

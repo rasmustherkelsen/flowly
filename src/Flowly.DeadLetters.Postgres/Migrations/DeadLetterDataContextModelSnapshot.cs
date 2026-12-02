@@ -47,6 +47,10 @@ namespace Flowly.DeadLetters.Postgres.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("ProviderName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<string>("QueueName")
                         .IsRequired()
                         .HasMaxLength(200)

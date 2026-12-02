@@ -9,16 +9,16 @@ internal class DeadLetterBatchIngestor(
     IServiceScopeFactory serviceScopeFactory,
     ILogger<DeadLetterBatchIngestor> logger) : IDeadLetterBatchIngestor
 {
-    public Task IngestForQueue(IDeadLetterReceiver receiver, IReadOnlyCollection<IDeadLetterMessage> messages, string queueName, CancellationToken cancellationToken)
-        => Ingest(receiver, messages, "queue", queueName, repository => repository.SaveBatch(messages, queueName, cancellationToken), cancellationToken);
+    public Task IngestForQueue(IDeadLetterReceiver receiver, IReadOnlyCollection<IDeadLetterMessage> messages, string providerName, string queueName, CancellationToken cancellationToken)
+        => Ingest(receiver, messages, "queue", $"{providerName}/{queueName}", repository => repository.SaveBatch(messages, providerName, queueName, cancellationToken), cancellationToken);
 
-    public Task IngestForEventSubscription(IDeadLetterReceiver receiver, IReadOnlyCollection<IDeadLetterMessage> messages, string topicName, string subscriptionName, string displayName, CancellationToken cancellationToken)
+    public Task IngestForEventSubscription(IDeadLetterReceiver receiver, IReadOnlyCollection<IDeadLetterMessage> messages, string providerName, string topicName, string subscriptionName, string displayName, CancellationToken cancellationToken)
         => Ingest(
             receiver,
             messages,
             "event subscription",
-            displayName,
-            repository => repository.SaveBatchForSubscription(messages, topicName, subscriptionName, cancellationToken),
+            $"{providerName}/{displayName}",
+            repository => repository.SaveBatchForSubscription(messages, providerName, topicName, subscriptionName, cancellationToken),
             cancellationToken);
 
     private async Task Ingest(

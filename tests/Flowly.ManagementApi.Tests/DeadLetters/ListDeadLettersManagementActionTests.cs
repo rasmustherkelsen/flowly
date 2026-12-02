@@ -36,7 +36,7 @@ public class ListDeadLettersManagementActionTests
         {
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(new FakeDeadLetterService(), null, null, null, null, null, null, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(new FakeDeadLetterService(), null, null, null, null, null, null, null, CancellationToken.None));
 
             Assert.Empty(result.Value!);
         }
@@ -50,7 +50,7 @@ public class ListDeadLettersManagementActionTests
             deadLetterService.Add("a", deadLetteredAt: Now);
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, null, CancellationToken.None));
 
             Assert.Equal(["c", "a", "b"], result.Value!.Select(deadLetter => deadLetter.MessageId));
         }
@@ -64,7 +64,7 @@ public class ListDeadLettersManagementActionTests
             requeued.RequeuedBy = "ops";
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, null, CancellationToken.None));
 
             var deadLetter = Assert.Single(result.Value!);
             Assert.Equal(
@@ -80,7 +80,7 @@ public class ListDeadLettersManagementActionTests
             requeued.ReplacementMessageBody = """{"amount":12}""";
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, null, CancellationToken.None));
 
             var deadLetter = Assert.Single(result.Value!);
             Assert.True(deadLetter.BodyReplaced);
@@ -95,7 +95,7 @@ public class ListDeadLettersManagementActionTests
             deadLetterService.Add("m1");
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, null, CancellationToken.None));
 
             var deadLetter = Assert.Single(result.Value!);
             Assert.False(deadLetter.BodyReplaced);
@@ -110,7 +110,7 @@ public class ListDeadLettersManagementActionTests
             deadLetterService.Add("b", "invoices");
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, "invoices", null, null, null, null, null, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, "invoices", null, null, null, null, null, null, CancellationToken.None));
 
             Assert.Equal("b", Assert.Single(result.Value!).MessageId);
         }
@@ -124,9 +124,24 @@ public class ListDeadLettersManagementActionTests
             deadLetterService.Add("c", "orders");
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, "shipping", null, null, null, null, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, "shipping", null, null, null, null, CancellationToken.None));
 
             Assert.Equal("b", Assert.Single(result.Value!).MessageId);
+        }
+
+        [Fact]
+        public async Task FiltersByProvider()
+        {
+            var deadLetterService = new FakeDeadLetterService();
+            deadLetterService.Add("a", providerName: "primary");
+            deadLetterService.Add("b", providerName: "secondary");
+            var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
+
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, "secondary", null, null, null, null, null, CancellationToken.None));
+
+            var deadLetter = Assert.Single(result.Value!);
+            Assert.Equal("b", deadLetter.MessageId);
+            Assert.Equal("secondary", deadLetter.ProviderName);
         }
 
         [Fact]
@@ -137,7 +152,7 @@ public class ListDeadLettersManagementActionTests
             deadLetterService.Add("b", status: DeadLetterStatus.Requeued);
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, "requeued", null, null, null, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, "requeued", null, null, null, CancellationToken.None));
 
             Assert.Equal("b", Assert.Single(result.Value!).MessageId);
         }
@@ -150,7 +165,7 @@ public class ListDeadLettersManagementActionTests
             deadLetterService.Add("b");
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, "a", null, null, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, "a", null, null, CancellationToken.None));
 
             Assert.Equal("a", Assert.Single(result.Value!).MessageId);
         }
@@ -164,7 +179,7 @@ public class ListDeadLettersManagementActionTests
             deadLetterService.Add("c", "invoices");
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, "orders", null, "Pending", null, null, null, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, "orders", null, null, "Pending", null, null, null, CancellationToken.None));
 
             Assert.Equal("a", Assert.Single(result.Value!).MessageId);
         }
@@ -179,7 +194,7 @@ public class ListDeadLettersManagementActionTests
             deadLetterService.Add("d", deadLetteredAt: Now.AddMinutes(1));
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, 1, 2, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, 1, 2, CancellationToken.None));
 
             Assert.Equal(["b", "c"], result.Value!.Select(deadLetter => deadLetter.MessageId));
         }
@@ -192,7 +207,7 @@ public class ListDeadLettersManagementActionTests
                 deadLetterService.Add($"m{i:D3}", deadLetteredAt: Now.AddMinutes(i));
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, null, CancellationToken.None));
 
             Assert.Equal(DeadLetterQuery.DefaultTake, result.Value!.Count);
         }
@@ -205,7 +220,7 @@ public class ListDeadLettersManagementActionTests
                 deadLetterService.Add($"m{i:D3}", deadLetteredAt: Now.AddMinutes(i));
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, ListDeadLettersManagementAction.MaxPageSize, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, ListDeadLettersManagementAction.MaxPageSize, CancellationToken.None));
 
             Assert.Equal(DeadLetterQuery.DefaultTake + 5, result.Value!.Count);
         }
@@ -219,7 +234,7 @@ public class ListDeadLettersManagementActionTests
             deadLetterService.Add("c", deadLetteredAt: Now);
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, 1, null, CancellationToken.None));
+            var result = Assert.IsType<Ok<List<DeadLetterResponse>>>(await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, 1, null, CancellationToken.None));
 
             Assert.Equal(["b", "c"], result.Value!.Select(deadLetter => deadLetter.MessageId));
         }
@@ -230,7 +245,7 @@ public class ListDeadLettersManagementActionTests
             var deadLetterService = new RecordingDeadLetterService();
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            await listDeadLettersManagementAction.List(deadLetterService, "orders", "billing", "requeued", "m1", 5, 10, CancellationToken.None);
+            await listDeadLettersManagementAction.List(deadLetterService, "orders", null, "billing", "requeued", "m1", 5, 10, CancellationToken.None);
 
             var deadLetterQuery = Assert.Single(deadLetterService.Queries);
             Assert.Equal("orders", deadLetterQuery.QueueName);
@@ -248,7 +263,7 @@ public class ListDeadLettersManagementActionTests
             var deadLetterService = new RecordingDeadLetterService();
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, CancellationToken.None);
+            await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, null, CancellationToken.None);
 
             var deadLetterQuery = Assert.Single(deadLetterService.Queries);
             Assert.Equal(new DeadLetterQuery(), deadLetterQuery);
@@ -260,7 +275,7 @@ public class ListDeadLettersManagementActionTests
             var deadLetterService = new RecordingDeadLetterService();
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, 5, CancellationToken.None);
+            await listDeadLettersManagementAction.List(deadLetterService, null, null, null, null, null, null, 5, CancellationToken.None);
 
             Assert.Equal(0, deadLetterService.GetDeadLettersCalls);
         }
@@ -271,7 +286,7 @@ public class ListDeadLettersManagementActionTests
             var deadLetterService = new RecordingDeadLetterService();
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            await listDeadLettersManagementAction.List(deadLetterService, null, null, "Discarded", null, null, null, CancellationToken.None);
+            await listDeadLettersManagementAction.List(deadLetterService, null, null, null, "Discarded", null, null, null, CancellationToken.None);
 
             Assert.Empty(deadLetterService.Queries);
         }
@@ -281,7 +296,7 @@ public class ListDeadLettersManagementActionTests
         {
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<ProblemHttpResult>(await listDeadLettersManagementAction.List(new FakeDeadLetterService(), null, null, "Discarded", null, null, null, CancellationToken.None));
+            var result = Assert.IsType<ProblemHttpResult>(await listDeadLettersManagementAction.List(new FakeDeadLetterService(), null, null, null, "Discarded", null, null, null, CancellationToken.None));
 
             Assert.Equal(StatusCodes.Status400BadRequest, result.StatusCode);
         }
@@ -291,7 +306,7 @@ public class ListDeadLettersManagementActionTests
         {
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<ProblemHttpResult>(await listDeadLettersManagementAction.List(new FakeDeadLetterService(), null, null, null, null, -1, null, CancellationToken.None));
+            var result = Assert.IsType<ProblemHttpResult>(await listDeadLettersManagementAction.List(new FakeDeadLetterService(), null, null, null, null, null, -1, null, CancellationToken.None));
 
             Assert.Equal(StatusCodes.Status400BadRequest, result.StatusCode);
         }
@@ -304,7 +319,7 @@ public class ListDeadLettersManagementActionTests
         {
             var listDeadLettersManagementAction = new ListDeadLettersManagementAction();
 
-            var result = Assert.IsType<ProblemHttpResult>(await listDeadLettersManagementAction.List(new FakeDeadLetterService(), null, null, null, null, null, take, CancellationToken.None));
+            var result = Assert.IsType<ProblemHttpResult>(await listDeadLettersManagementAction.List(new FakeDeadLetterService(), null, null, null, null, null, null, take, CancellationToken.None));
 
             Assert.Equal(StatusCodes.Status400BadRequest, result.StatusCode);
         }

@@ -77,13 +77,14 @@ internal static class FlowlyApiClient
     }
 
     public static async Task<IReadOnlyList<DeadLetterDto>> ListDeadLetters(
-        FlowlyConnection connection, string? queue, string? subscription, string? status, string? messageId, int? skip, int? take, CancellationToken cancellationToken)
+        FlowlyConnection connection, string? queue, string? provider, string? subscription, string? status, string? messageId, int? skip, int? take, CancellationToken cancellationToken)
     {
         await EnsureAuthorized(connection, cancellationToken);
 
         var query = string.Join("&", new[]
             {
                 queue is not null ? $"queue={Uri.EscapeDataString(queue)}" : null,
+                provider is not null ? $"provider={Uri.EscapeDataString(provider)}" : null,
                 subscription is not null ? $"subscription={Uri.EscapeDataString(subscription)}" : null,
                 status is not null ? $"status={Uri.EscapeDataString(status)}" : null,
                 messageId is not null ? $"messageId={Uri.EscapeDataString(messageId)}" : null,
@@ -100,14 +101,14 @@ internal static class FlowlyApiClient
     }
 
     public static async Task<IReadOnlyList<DeadLetterDto>> ListAllDeadLetters(
-        FlowlyConnection connection, string? queue, string? subscription, string? status, string? messageId, int? skip, CancellationToken cancellationToken)
+        FlowlyConnection connection, string? queue, string? provider, string? subscription, string? status, string? messageId, int? skip, CancellationToken cancellationToken)
     {
         var deadLetters = new List<DeadLetterDto>();
         var nextSkip = skip ?? 0;
 
         while (true)
         {
-            var page = await ListDeadLetters(connection, queue, subscription, status, messageId, nextSkip, DeadLetterMaxPageSize, cancellationToken);
+            var page = await ListDeadLetters(connection, queue, provider, subscription, status, messageId, nextSkip, DeadLetterMaxPageSize, cancellationToken);
             deadLetters.AddRange(page);
 
             if (page.Count < DeadLetterMaxPageSize)

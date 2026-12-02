@@ -47,6 +47,10 @@ namespace Flowly.DeadLetters.SqlServer.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("ProviderName")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.Property<string>("QueueName")
                         .IsRequired()
                         .HasMaxLength(200)

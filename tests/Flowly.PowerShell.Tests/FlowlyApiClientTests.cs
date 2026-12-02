@@ -406,7 +406,7 @@ public class FlowlyApiClientTests
             var handler = new RecordingHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Page(0, 3)) });
             var connection = ApiKeyConnection.Create(handler);
 
-            var result = await FlowlyApiClient.ListAllDeadLetters(connection, "orders", null, "Pending", null, null, CancellationToken.None);
+            var result = await FlowlyApiClient.ListAllDeadLetters(connection, "orders", null, null, "Pending", null, null, CancellationToken.None);
 
             Assert.Equal(3, result.Count);
             Assert.Equal(1, handler.RequestCount);
@@ -429,7 +429,7 @@ public class FlowlyApiClientTests
             });
             var connection = ApiKeyConnection.Create(handler);
 
-            var result = await FlowlyApiClient.ListAllDeadLetters(connection, null, null, null, null, 5, CancellationToken.None);
+            var result = await FlowlyApiClient.ListAllDeadLetters(connection, null, null, null, null, null, 5, CancellationToken.None);
 
             Assert.Equal(["5", "1005", "2005"], skips);
             Assert.Equal(2007, result.Count);
@@ -445,7 +445,7 @@ public class FlowlyApiClientTests
             });
             var connection = ApiKeyConnection.Create(handler);
 
-            var result = await FlowlyApiClient.ListAllDeadLetters(connection, null, null, null, null, null, CancellationToken.None);
+            var result = await FlowlyApiClient.ListAllDeadLetters(connection, null, null, null, null, null, null, CancellationToken.None);
 
             Assert.Equal(1000, result.Count);
             Assert.Equal(2, handler.RequestCount);
@@ -462,7 +462,7 @@ public class FlowlyApiClientTests
             var handler = new RecordingHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<DeadLetterDto>()) });
             var connection = ApiKeyConnection.Create(handler);
 
-            await FlowlyApiClient.ListDeadLetters(connection, null, null, null, null, null, null, CancellationToken.None);
+            await FlowlyApiClient.ListDeadLetters(connection, null, null, null, null, null, null, null, CancellationToken.None);
 
             Assert.Equal(HttpMethod.Get, handler.LastRequest!.Method);
             Assert.Equal("/flowly/management/dead-letters", handler.LastRequest.RequestUri!.AbsolutePath);
@@ -475,10 +475,11 @@ public class FlowlyApiClientTests
             var handler = new RecordingHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<DeadLetterDto>()) });
             var connection = ApiKeyConnection.Create(handler);
 
-            await FlowlyApiClient.ListDeadLetters(connection, "my-queue", "billing", "Pending", "id/with space", 20, 10, CancellationToken.None);
+            await FlowlyApiClient.ListDeadLetters(connection, "my-queue", "secondary", "billing", "Pending", "id/with space", 20, 10, CancellationToken.None);
 
             var query = handler.LastRequest!.RequestUri!.Query;
             Assert.Contains("queue=my-queue", query);
+            Assert.Contains("provider=secondary", query);
             Assert.Contains("subscription=billing", query);
             Assert.Contains("status=Pending", query);
             Assert.Contains("messageId=id%2Fwith%20space", query);
@@ -493,7 +494,7 @@ public class FlowlyApiClientTests
             var handler = new RecordingHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(expected) });
             var connection = ApiKeyConnection.Create(handler);
 
-            var result = await FlowlyApiClient.ListDeadLetters(connection, null, null, null, null, null, null, CancellationToken.None);
+            var result = await FlowlyApiClient.ListDeadLetters(connection, null, null, null, null, null, null, null, CancellationToken.None);
 
             Assert.Equal(expected[0], Assert.Single(result));
         }
@@ -505,7 +506,7 @@ public class FlowlyApiClientTests
             var handler = new RecordingHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") });
             var connection = ApiKeyConnection.Create(handler);
 
-            var deadLetter = Assert.Single(await FlowlyApiClient.ListDeadLetters(connection, null, null, null, null, null, null, CancellationToken.None));
+            var deadLetter = Assert.Single(await FlowlyApiClient.ListDeadLetters(connection, null, null, null, null, null, null, null, CancellationToken.None));
 
             Assert.True(deadLetter.BodyReplaced);
             Assert.Equal("{\"a\":1}", deadLetter.ReplacementMessageBody);
@@ -519,7 +520,7 @@ public class FlowlyApiClientTests
             var handler = new RecordingHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") });
             var connection = ApiKeyConnection.Create(handler);
 
-            var deadLetter = Assert.Single(await FlowlyApiClient.ListDeadLetters(connection, null, null, null, null, null, null, CancellationToken.None));
+            var deadLetter = Assert.Single(await FlowlyApiClient.ListDeadLetters(connection, null, null, null, null, null, null, null, CancellationToken.None));
 
             Assert.False(deadLetter.BodyReplaced);
             Assert.Null(deadLetter.ReplacementMessageBody);
@@ -531,7 +532,7 @@ public class FlowlyApiClientTests
             var handler = new RecordingHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<DeadLetterDto>()) });
             var connection = ApiKeyConnection.Create(handler);
 
-            await FlowlyApiClient.ListDeadLetters(connection, null, null, null, null, null, null, CancellationToken.None);
+            await FlowlyApiClient.ListDeadLetters(connection, null, null, null, null, null, null, null, CancellationToken.None);
 
             Assert.Equal("the-api-key", handler.LastRequest!.Headers.GetValues("X-Flowly-Api-Key").Single());
         }
@@ -546,7 +547,7 @@ public class FlowlyApiClientTests
             var connection = ApiKeyConnection.Create(handler);
 
             var exception = await Assert.ThrowsAsync<HttpRequestException>(() =>
-                FlowlyApiClient.ListDeadLetters(connection, null, null, "x", null, null, null, CancellationToken.None));
+                FlowlyApiClient.ListDeadLetters(connection, null, null, null, "x", null, null, null, CancellationToken.None));
 
             Assert.Equal(HttpStatusCode.BadRequest, exception.StatusCode);
             Assert.Contains("is not a dead letter status", exception.Message);

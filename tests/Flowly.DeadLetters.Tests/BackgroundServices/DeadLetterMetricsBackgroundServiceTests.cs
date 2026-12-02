@@ -17,8 +17,8 @@ public class DeadLetterMetricsBackgroundServiceTests
         {
             using var factory = new SqliteDbContextFactory();
             var repository = new Flowly.DeadLetters.Repositories.DeadLetterRepository(factory);
-            await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }, new FakeDeadLetterMessage { MessageId = "msg-2" }], "orders");
-            await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-3" }], "orders");
+            await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }, new FakeDeadLetterMessage { MessageId = "msg-2" }], "primary", "orders");
+            await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-3" }], "primary", "orders");
             await repository.MarkAsRequeued("msg-3", null);
 
             var values = new List<long>();

@@ -16,6 +16,7 @@ namespace Flowly.ManagementApi.DeadLetters;
 /// <param name="RequeuedBy">Who requeued the message, or <see langword="null" /> when it has not been requeued or no requester was supplied.</param>
 /// <param name="BodyReplaced"><see langword="true" /> when the message was requeued with a replacement body instead of the stored <paramref name="MessageBody" />, which is kept unchanged.</param>
 /// <param name="ReplacementMessageBody">The replacement body that was republished, or <see langword="null" /> when the message has not been requeued or was requeued with the stored body.</param>
+/// <param name="ProviderName">The transport provider the message was dead-lettered on, as registered; a requeue publishes to it. <see langword="null" /> for a record written before the provider was tracked and not backfilled yet.</param>
 internal sealed record DeadLetterResponse(
     string MessageId,
     string QueueName,
@@ -29,7 +30,8 @@ internal sealed record DeadLetterResponse(
     DateTimeOffset? RequeuedAtUtc,
     string? RequeuedBy,
     bool BodyReplaced = false,
-    string? ReplacementMessageBody = null)
+    string? ReplacementMessageBody = null,
+    string? ProviderName = null)
 {
     internal static DeadLetterResponse From(IDeadLetter deadLetter)
         => new(
@@ -45,5 +47,6 @@ internal sealed record DeadLetterResponse(
             deadLetter.RequeuedAt,
             deadLetter.RequeuedBy,
             deadLetter.ReplacementMessageBody is not null,
-            deadLetter.ReplacementMessageBody);
+            deadLetter.ReplacementMessageBody,
+            deadLetter.ProviderName);
 }

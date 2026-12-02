@@ -22,7 +22,7 @@ internal sealed class RequeueDeadLetterManagementAction : IFlowlyManagementActio
             .RequireAuthorization(authorizationPolicyName)
             .WithSummary("Requeue a dead letter")
             .WithDescription(
-                "Sends the dead letter back to its original queue (or, for an event subscription dead letter, to the topic addressed to the originating subscriber only) " +
+                "Sends the dead letter back to its original queue on the provider it was dead-lettered on (or, for an event subscription dead letter, to the topic addressed to the originating subscriber only) " +
                 "and marks it Requeued, with the requester stored as the audit trail: the authenticated caller's identity, which always wins over the request, and only when the caller has none (an API key carries no identity) the request's optional requeuedBy. That identity is the principal's name for host authorization policies and the principal's name, then its sub or azp claim, for OAuth2. The Flowly retry count is cleared, so the message gets a fresh set of retries. " +
                 "The optional messageBody republishes a corrected body instead of the stored one: the stored body stays in the record, which then reports bodyReplaced and the replacement, and nothing is recorded when the publish fails. " +
                 "A replacement must not be empty or whitespace, must not exceed 256 KiB as UTF-8 and must be valid JSON when the stored body is JSON (400 otherwise). " +

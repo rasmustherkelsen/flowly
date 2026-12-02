@@ -50,7 +50,7 @@ The client must implement IMessageBusClient. Registered providers: service-bus (
 
 ### The primary provider
 
-The **primary provider** is the first registered provider that supports queue-based messaging. It is the provider Flowly uses where a registration has no contract of its own to route by: the recurring job execution lane, dead letter requeueing when no ingestion setting names the queue, and the queue discovery that the Aspire integration and the `flowly` CLI do for the primary provider. A stream-only provider is never primary, whatever its position in the registration order. When every registered provider supports queues, the primary provider is simply the first one registered.
+The **primary provider** is the first registered provider that supports queue-based messaging. It is the provider Flowly uses where a registration has no contract of its own to route by: the recurring job execution lane, dead letter requeueing for a dead letter recorded without a provider (written before the provider was tracked and not backfilled) when no ingestion setting names its queue, and the queue discovery that the Aspire integration and the `flowly` CLI do for the primary provider. A stream-only provider is never primary, whatever its position in the registration order. When every registered provider supports queues, the primary provider is simply the first one registered.
 
 ### Mixing a queue transport with a stream-only transport
 

@@ -92,7 +92,7 @@ public static class DeadLetterTrackingRegistrationExtensions
         var queueName = handlerSettings.QueueName;
         var providerName = handlerSettings.ProviderName;
 
-        if (builder.Services.Any(s => s.ServiceType == typeof(DeadLetterIngestionSettings) && s.ImplementationInstance is DeadLetterIngestionSettings ds && ds.QueueName == queueName))
+        if (builder.Services.Any(s => s.ServiceType == typeof(DeadLetterIngestionSettings) && s.ImplementationInstance is DeadLetterIngestionSettings ds && ProviderNames.AreEqual(ds.ProviderName, providerName) && string.Equals(ds.QueueName, queueName, StringComparison.OrdinalIgnoreCase)))
             return builder;
 
         AddQueueIngestion(builder.Services, new DeadLetterIngestionSettings(queueName, providerName));
@@ -125,8 +125,9 @@ public static class DeadLetterTrackingRegistrationExtensions
         if (builder.Services.Any(s =>
                 s.ServiceType == typeof(EventSubscriptionDeadLetterIngestionSettings) &&
                 s.ImplementationInstance is EventSubscriptionDeadLetterIngestionSettings existing &&
-                existing.TopicName == topicName &&
-                existing.SubscriptionName == subscriptionName))
+                ProviderNames.AreEqual(existing.ProviderName, providerName) &&
+                string.Equals(existing.TopicName, topicName, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(existing.SubscriptionName, subscriptionName, StringComparison.OrdinalIgnoreCase)))
             return builder;
 
         AddEventSubscriptionIngestion(builder.Services, new EventSubscriptionDeadLetterIngestionSettings(topicName, subscriptionName, providerName));
@@ -156,7 +157,7 @@ public static class DeadLetterTrackingRegistrationExtensions
         var queueName = flowlyBuilder.TopologyNameResolver.ResolveQueueName<TMessage>();
         var providerName = ProviderNameResolver.Resolve<IMessageBusClient>(flowlyBuilder.Services, typeof(TMessage));
 
-        if (flowlyBuilder.Services.Any(s => s.ServiceType == typeof(DeadLetterIngestionSettings) && s.ImplementationInstance is DeadLetterIngestionSettings ds && ds.QueueName == queueName))
+        if (flowlyBuilder.Services.Any(s => s.ServiceType == typeof(DeadLetterIngestionSettings) && s.ImplementationInstance is DeadLetterIngestionSettings ds && ProviderNames.AreEqual(ds.ProviderName, providerName) && string.Equals(ds.QueueName, queueName, StringComparison.OrdinalIgnoreCase)))
             return flowlyBuilder;
 
         AddQueueIngestion(flowlyBuilder.Services, new DeadLetterIngestionSettings(queueName, providerName));

@@ -17,7 +17,7 @@ internal class DeadLetterIngestionBackgroundService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        logger.LogInformation("Dead letter ingestion started for queue '{QueueName}'", settings.QueueName);
+        logger.LogInformation("Dead letter ingestion started for queue '{QueueName}' on provider '{ProviderName}'", settings.QueueName, settings.ProviderName);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -31,7 +31,7 @@ internal class DeadLetterIngestionBackgroundService(
                     var messages = await receiver.ReceiveMessages(50, PollInterval, stoppingToken);
 
                     if (messages.Count > 0)
-                        await batchIngestor.IngestForQueue(receiver, messages, settings.QueueName, stoppingToken);
+                        await batchIngestor.IngestForQueue(receiver, messages, settings.ProviderName, settings.QueueName, stoppingToken);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -40,7 +40,7 @@ internal class DeadLetterIngestionBackgroundService(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Dead letter ingestion error for queue '{QueueName}', restarting receiver", settings.QueueName);
+                logger.LogError(ex, "Dead letter ingestion error for queue '{QueueName}' on provider '{ProviderName}', restarting receiver", settings.QueueName, settings.ProviderName);
                 try
                 {
                     await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);

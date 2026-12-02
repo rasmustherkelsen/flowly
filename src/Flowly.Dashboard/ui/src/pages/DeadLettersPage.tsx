@@ -142,7 +142,10 @@ export default function DeadLettersPage() {
                 )}
                 {items.map((dl) => (
                   <TableRow key={dl.messageId} hover>
-                    <TableCell><Typography variant="body2" sx={{ fontWeight: 500 }}>{dl.queueName}</Typography></TableCell>
+                    <TableCell>
+                      <Typography variant="body2" sx={{ fontWeight: 500 }}>{dl.queueName}</Typography>
+                      {dl.providerName && <Typography variant="caption" color="text.secondary">{dl.providerName}</Typography>}
+                    </TableCell>
                     <TableCell>
                       <Typography variant="body2" sx={{ maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {dl.deadLetterReason ?? '—'}

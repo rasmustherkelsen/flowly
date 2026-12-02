@@ -35,6 +35,7 @@ export interface RecurringJobInfo {
 
 export interface DeadLetter {
   messageId: string;
+  providerName: string | null;
   queueName: string;
   subscriptionName: string | null;
   messageBody: string;

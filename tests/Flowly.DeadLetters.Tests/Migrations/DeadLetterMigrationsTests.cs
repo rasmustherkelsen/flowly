@@ -37,8 +37,29 @@ public class DeadLetterMigrationsTests
         return Assert.Single(migration.UpOperations.OfType<AddColumnOperation>());
     }
 
+    private static AddColumnOperation ProviderColumnOperation(DeadLetterDataContext context)
+    {
+        var migrationsAssembly = context.GetService<IMigrationsAssembly>();
+        var migrationId = migrationsAssembly.Migrations.Keys.Single(id => id.EndsWith("_AddProviderName"));
+        var migration = migrationsAssembly.CreateMigration(migrationsAssembly.Migrations[migrationId], context.Database.ProviderName!);
+
+        return Assert.Single(migration.UpOperations.OfType<AddColumnOperation>());
+    }
+
     public class SqlServer
     {
+        [Fact]
+        public void AddsANullableProviderNameColumn()
+        {
+            using var context = SqlServerContext();
+
+            var operation = ProviderColumnOperation(context);
+
+            Assert.Equal("ProviderName", operation.Name);
+            Assert.True(operation.IsNullable);
+            Assert.Equal(200, operation.MaxLength);
+        }
+
         [Fact]
         public void ModelHasNoPendingChanges()
         {
@@ -64,6 +85,18 @@ public class DeadLetterMigrationsTests
     public class Postgres
     {
         [Fact]
+        public void AddsANullableProviderNameColumn()
+        {
+            using var context = PostgresContext();
+
+            var operation = ProviderColumnOperation(context);
+
+            Assert.Equal("ProviderName", operation.Name);
+            Assert.True(operation.IsNullable);
+            Assert.Equal(200, operation.MaxLength);
+        }
+
+        [Fact]
         public void ModelHasNoPendingChanges()
         {
             using var context = PostgresContext();
@@ -87,6 +120,36 @@ public class DeadLetterMigrationsTests
 
     public class Sqlite
     {
+        [Fact]
+        public void AddsANullableProviderNameColumn()
+        {
+            using var connection = new SqliteConnection("Data Source=:memory:");
+            using var context = SqliteContext(connection);
+
+            var operation = ProviderColumnOperation(context);
+
+            Assert.Equal("ProviderName", operation.Name);
+            Assert.True(operation.IsNullable);
+            Assert.Equal(200, operation.MaxLength);
+        }
+
+        [Fact]
+        public async Task AppliedToAPopulatedDatabase_KeepsExistingRowsWithoutAProvider()
+        {
+            await using var connection = new SqliteConnection("Data Source=:memory:");
+            await connection.OpenAsync();
+            await using var context = SqliteContext(connection);
+            var migrator = context.GetService<IMigrator>();
+            await migrator.MigrateAsync("AddReplacementMessageBody");
+            await context.Database.ExecuteSqlRawAsync("INSERT INTO DeadLetters (MessageId, QueueName, MessageBody, MessageProperties, DeadLetteredAt, Status) VALUES ('legacy', 'orders', 'b', '{{}}', 0, 'Pending')");
+
+            await migrator.MigrateAsync();
+
+            var deadLetter = await context.DeadLetters.SingleAsync();
+            Assert.Equal("legacy", deadLetter.MessageId);
+            Assert.Null(deadLetter.ProviderName);
+        }
+
         [Fact]
         public void ModelHasNoPendingChanges()
         {

@@ -131,6 +131,35 @@ public class AddDeadLetterSourceTests
             Assert.Single(ResolveHostedServices<DeadLetterIngestionBackgroundService>(flowlyBuilder.Services));
         }
 
+        [Fact]
+        public void SameQueueNameOnTwoProviders_RegistersAnIngestionServiceForEach()
+        {
+            var services = new ServiceCollection();
+            var registry = new MessageBusClientRegistry();
+            registry.Register("primary", new FakeMessageBusClient(), null);
+            registry.Register("Secondary", new FakeMessageBusClient(), null);
+            services.AddSingleton<IMessageBusClientRegistry>(registry);
+            var flowlyBuilder = new StubFlowlyBuilder(services);
+            flowlyBuilder.AddDeadLetterTracking(_ => { });
+
+            flowlyBuilder.AddDeadLetterSource<SharedPrimaryMessage>();
+            flowlyBuilder.AddDeadLetterSource<SharedSecondaryMessage>();
+
+            var providers = ResolveHostedServices<DeadLetterIngestionBackgroundService>(flowlyBuilder.Services).Select(s => (s.Settings.ProviderName, s.Settings.QueueName)).Order();
+            Assert.Equal([("primary", "shared"), ("Secondary", "shared")], providers);
+        }
+
+        [Fact]
+        public void SameQueueNameOnTheSameProviderDifferingInCase_RegistersOneIngestionService()
+        {
+            var flowlyBuilder = BuildFlowlyBuilderWithDeadLetterTracking();
+
+            flowlyBuilder.AddDeadLetterSource<SharedPrimaryMessage>();
+            flowlyBuilder.AddDeadLetterSource<SharedUpperCasePrimaryMessage>();
+
+            Assert.Single(ResolveHostedServices<DeadLetterIngestionBackgroundService>(flowlyBuilder.Services));
+        }
+
         [Theory]
         [InlineData("Secondary")]
         [InlineData("secondary")]
@@ -217,4 +246,14 @@ public class AddDeadLetterSourceTests
 
     [QueueName("custom-queue")]
     private record CustomQueueMessage;
+
+    [QueueName("shared")]
+    private record SharedPrimaryMessage;
+
+    [QueueName("SHARED")]
+    private record SharedUpperCasePrimaryMessage;
+
+    [QueueName("shared")]
+    [ProviderAffinity("Secondary")]
+    private record SharedSecondaryMessage;
 }

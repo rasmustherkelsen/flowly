@@ -7,8 +7,11 @@ internal class FakeMessageBusClientRegistry(IMessageBusClient client) : IMessage
 {
     public string PrimaryProviderName => "azure-service-bus";
 
+    public List<string> RequestedProviderNames { get; } = [];
+
     public IMessageBusClient GetClient(string providerName)
     {
+        RequestedProviderNames.Add(providerName);
         return client;
     }
 

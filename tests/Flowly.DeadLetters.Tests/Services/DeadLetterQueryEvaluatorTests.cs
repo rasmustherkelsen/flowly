@@ -12,10 +12,12 @@ public class DeadLetterQueryEvaluatorTests
         int minutes = 0,
         string queueName = "orders",
         string? subscriptionName = null,
-        DeadLetterStatus status = DeadLetterStatus.Pending)
+        DeadLetterStatus status = DeadLetterStatus.Pending,
+        string? providerName = null)
         => new()
         {
             MessageId = messageId,
+            ProviderName = providerName,
             QueueName = queueName,
             SubscriptionName = subscriptionName,
             MessageBody = "{}",
@@ -26,6 +28,16 @@ public class DeadLetterQueryEvaluatorTests
 
     public class Evaluate
     {
+        [Fact]
+        public void WithProviderName_MatchesCaseInsensitivelyAndSkipsRowsWithoutProvider()
+        {
+            var result = DeadLetterQueryEvaluator.Evaluate(
+                [Build("a", providerName: "Primary"), Build("b", providerName: "secondary"), Build("c", providerName: null)],
+                new DeadLetterQuery { ProviderName = "primary" });
+
+            Assert.Equal("a", Assert.Single(result.Items).MessageId);
+        }
+
         [Fact]
         public void WithNoDeadLetters_ReturnsEmptyPage()
         {
