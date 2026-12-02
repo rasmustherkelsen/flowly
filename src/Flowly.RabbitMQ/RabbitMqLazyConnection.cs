@@ -27,7 +27,7 @@ internal sealed class RabbitMqLazyConnection(string uri, string clientProvidedNa
             };
 
             if (isUnrecoveredConsumerQueue is not null)
-                factory.TopologyRecoveryFilter = new TopologyRecoveryFilter { ConsumerFilter = consumer => !isUnrecoveredConsumerQueue(consumer.Queue) };
+                factory.TopologyRecoveryFilter = CreateTopologyRecoveryFilter(isUnrecoveredConsumerQueue);
 
             _connection = await factory.CreateConnectionAsync(cancellationToken);
 
@@ -38,6 +38,9 @@ internal sealed class RabbitMqLazyConnection(string uri, string clientProvidedNa
             _lock.Release();
         }
     }
+
+    internal static TopologyRecoveryFilter CreateTopologyRecoveryFilter(Func<string, bool> isUnrecoveredConsumerQueue)
+        => new() { ConsumerFilter = consumer => !isUnrecoveredConsumerQueue(consumer.Queue) };
 
     public async ValueTask DisposeAsync()
     {

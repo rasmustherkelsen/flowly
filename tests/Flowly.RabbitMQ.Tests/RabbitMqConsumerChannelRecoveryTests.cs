@@ -226,6 +226,59 @@ public class RabbitMqConsumerChannelRecoveryTests
         }
 
         [Fact]
+        public async Task WhenTheConnectionIsLostRightAfterAResumeAndResumingAfterConnectionLossIsEnabled_ResumesAgain()
+        {
+            var original = new ConsumingChannel("original-tag");
+            var firstReplacement = new ConsumingChannel("first-replacement-tag") { CloseAfterConsuming = new ShutdownEventArgs(ShutdownInitiator.Library, 541, "Unexpected Exception") };
+            var secondReplacement = new ConsumingChannel("second-replacement-tag");
+            var replacements = new Queue<ConsumingChannel>([firstReplacement, secondReplacement]);
+            var recovery = new RabbitMqConsumerChannelRecovery(
+                original,
+                "test-queue",
+                new RabbitMqChannelRecoverySettings(_ => Task.FromResult<IChannel?>(replacements.Dequeue()), () => false, () => new RecordingLogger(), TimeSpan.FromMilliseconds(10))
+                {
+                    ResumeAfterConnectionLoss = true
+                });
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await original.RaiseChannelShutdown(new ShutdownEventArgs(ShutdownInitiator.Library, 541, "Unexpected Exception"));
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            Assert.True(firstReplacement.WasDisposed);
+            Assert.Same(secondReplacement, recovery.Channel);
+            Assert.Equal("second-replacement-tag", recovery.ConsumerTag);
+        }
+
+        [Fact]
+        public async Task WhenTheConnectionIsLostRightAfterAResumeAndResumingAfterConnectionLossIsDisabled_LeavesRestoringToTheClient()
+        {
+            var original = new ConsumingChannel("original-tag");
+            var firstReplacement = new ConsumingChannel("first-replacement-tag") { CloseAfterConsuming = new ShutdownEventArgs(ShutdownInitiator.Library, 541, "Unexpected Exception") };
+            var attempts = 0;
+            var isConnectionOpen = true;
+            var recovery = new RabbitMqConsumerChannelRecovery(
+                original,
+                "test-queue",
+                new RabbitMqChannelRecoverySettings(
+                    _ =>
+                    {
+                        attempts++;
+                        isConnectionOpen = false;
+                        return Task.FromResult<IChannel?>(attempts == 1 ? firstReplacement : new ConsumingChannel("later-tag") { CloseAfterConsuming = BrokerClose() });
+                    },
+                    () => isConnectionOpen,
+                    () => new RecordingLogger(),
+                    TimeSpan.FromMilliseconds(10)));
+            await recovery.Start(StartConsuming, CancellationToken.None);
+
+            await original.RaiseChannelShutdown(BrokerClose());
+            await recovery.RecoveryCompleted.WaitAsync(WaitLimit);
+
+            Assert.Equal(1, attempts);
+            Assert.Same(firstReplacement, recovery.Channel);
+        }
+
+        [Fact]
         public async Task ClosedByBroker_WhenTheConnectionIsClosedAtTheFirstReopen_ResumesOnANewChannelOnceTheConnectionIsOpenAgain()
         {
             var original = new ConsumingChannel("original-tag");
