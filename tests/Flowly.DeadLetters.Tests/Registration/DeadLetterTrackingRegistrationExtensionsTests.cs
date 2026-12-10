@@ -311,6 +311,22 @@ public class DeadLetterTrackingRegistrationExtensionsTests
         }
 
         [Fact]
+        public void ResolvesDeadLetterRepositoryFromServiceProvider()
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton(new FlowlyOptions());
+            var flowlyBuilder = new StubFlowlyBuilder(services);
+
+            flowlyBuilder.AddDeadLetterReadAccess(_ => { });
+
+            using var serviceProvider = services.BuildServiceProvider();
+            using var scope = serviceProvider.CreateScope();
+
+            Assert.IsType<DeadLetterRepository>(scope.ServiceProvider.GetRequiredService<IDeadLetterRepository>());
+        }
+
+        [Fact]
         public void WithTelemetryEnabled_RegistersRealOperationInstrumentation()
         {
             var services = new ServiceCollection();

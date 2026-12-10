@@ -39,6 +39,7 @@ internal static class DashboardEndpoints
 
         var submitEp = endpoints.MapPost("/api/submit", PostSubmit);
         var triggerEp = endpoints.MapPost("/api/recurring-jobs/{jobId}/trigger", TriggerRecurringJob);
+        var removeRecurringEp = endpoints.MapDelete("/api/recurring-jobs/{jobId}", RemoveRecurringJob);
         var requeueEp = endpoints.MapPost("/api/dead-letters/{messageId}/requeue", RequeueDeadLetter);
         var discardEp = endpoints.MapDelete("/api/dead-letters/{messageId}/discard", DiscardDeadLetter);
 
@@ -57,6 +58,7 @@ internal static class DashboardEndpoints
 
             submitEp.RequireAuthorization(mutationPolicy);
             triggerEp.RequireAuthorization(mutationPolicy);
+            removeRecurringEp.RequireAuthorization(mutationPolicy);
             requeueEp.RequireAuthorization(mutationPolicy);
             discardEp.RequireAuthorization(mutationPolicy);
 
@@ -268,6 +270,17 @@ internal static class DashboardEndpoints
 
         await sender.StartRecurringJob(jobId);
         return Results.Ok();
+    }
+
+    private static async Task<IResult> RemoveRecurringJob(Guid jobId, HttpContext ctx, CancellationToken ct)
+    {
+        var service = ctx.RequestServices.GetService<IJobTrackingService>();
+        if (service is null)
+            return Results.NotFound("Job tracking is not configured in this application.");
+
+        return await service.RemoveRecurringJob(jobId, ct)
+            ? Results.Ok()
+            : Results.NotFound($"Recurring job '{jobId}' not found.");
     }
 
     private static async Task<IResult> GetDeadLetters(HttpContext ctx, string? status, int? skip, int? take, CancellationToken ct)

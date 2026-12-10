@@ -121,6 +121,12 @@ The scheduler polls every 5 seconds. Before it sends the trigger for a due run i
 
 A database or broker that becomes unavailable while the host runs does not stop it: the scheduler and the job maintenance service log the failure and try again on their next run. Runs that became due during a database outage are submitted once at the first check after it. A failed submission is tried again after 5 minutes and a run can be executed twice around an outage, so make recurring jobs idempotent. Job state changes received while the database is unavailable are retried: the internal state handlers retry a failed message every 10 seconds, up to 60 times (about 10 minutes), and are dead-lettered only when an outage lasts longer. A state change that arrives before the job row exists is retried the same way.
 
+A run that throws, runs longer than its maximum run duration (default 30 minutes) or does not start within its start grace period after its trigger (default 15 minutes) is marked `Failed`. Set the limits with `[RecurringJob(..., MaxRunMinutes = 120, StartGraceMinutes = 30)]` or `MaxRunDuration` / `StartGracePeriod` in `Configure`, and stop scheduling a job with `options.Enabled = false`. Remove a job whose handler no longer exists with `IJobTrackingService.RemoveRecurringJob`, or on the dashboard.
+
+## Failure events
+
+The job state tracking service reports every job and recurring run that enters `Failed` once, as the `flowly.job.failure_recorded` warning log event and counter, with the job type and a failure kind (`handler`, `deserialization`, `start_deadline`, `send_failed`, `hung`, `missed` or `unknown`). A job failed as hung that turns out to be alive is reported as `flowly.job.hung_recovered`. Alert on these events instead of polling the database; see *Failure events* in the documentation.
+
 ## Documentation
 
 **https://rasmustherkelsen.github.io/flowly/**

@@ -14,6 +14,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Flowly.Tests.Fakes;
 using Flowly.Jobs.Tests.Telemetry;
+using Flowly.Jobs.Telemetry;
 
 namespace Flowly.Jobs.Tests.BackgroundServices;
 
@@ -86,18 +87,58 @@ public class RecurringJobHandlerBackgroundServiceTests
             Assert.True(processor.StartProcessingCalled);
         }
 
-        private static TestableService BuildService(FakeMessageBusClientWithLaneProcessor client, FakeMessageSender messageSender)
+        [Fact]
+        public async Task SendsFailureDetectionSettingsInWholeSeconds()
+        {
+            var client = new FakeMessageBusClientWithLaneProcessor(new FakeExecutionLaneProcessor());
+            var messageSender = new FakeMessageSender();
+            var settings = new RecurringJobHandlerBackgroundService<CapturingRecurringJobHandler>.RecurringJobSettings("Test job description", "test-session", "* * * * *")
+            {
+                MaxRunDuration = TimeSpan.FromMinutes(45),
+                StartGracePeriod = TimeSpan.FromMilliseconds(1500),
+            };
+
+            await BuildService(client, messageSender, settings).ExecuteAsync(CancellationToken.None);
+
+            var message = Assert.Single(messageSender.SentMessages.OfType<FlowlysysCreateRecurringJobStateMessage>());
+            Assert.Equal(2700, message.MaxRunDurationSeconds);
+            Assert.Equal(2, message.StartGracePeriodSeconds);
+            Assert.True(message.Enabled);
+        }
+
+        [Fact]
+        public async Task WhenDisabled_RegistersTheJobAsDisabledWithoutStartingTheProcessor()
+        {
+            var processor = new FakeExecutionLaneProcessor();
+            var client = new FakeMessageBusClientWithLaneProcessor(processor);
+            var messageSender = new FakeMessageSender();
+            var settings = new RecurringJobHandlerBackgroundService<CapturingRecurringJobHandler>.RecurringJobSettings("Test job description", "test-session", "* * * * *")
+            {
+                Enabled = false,
+            };
+
+            await BuildService(client, messageSender, settings).ExecuteAsync(CancellationToken.None);
+
+            var message = Assert.Single(messageSender.SentMessages.OfType<FlowlysysCreateRecurringJobStateMessage>());
+            Assert.False(message.Enabled);
+            Assert.False(processor.StartProcessingCalled);
+            Assert.Null(client.CapturedQueueName);
+        }
+
+        private static TestableService BuildService(
+            FakeMessageBusClientWithLaneProcessor client,
+            FakeMessageSender messageSender,
+            RecurringJobHandlerBackgroundService<CapturingRecurringJobHandler>.RecurringJobSettings? settings = null)
         {
             var services = new ServiceCollection();
             services.AddSingleton<IMessageSender>(messageSender);
             var provider = services.BuildServiceProvider();
             var registry = new FakeMessageBusClientRegistry(client);
-            var settings = MakeSettings();
 
             return new TestableService(
                 registry,
                 provider.GetRequiredService<IServiceScopeFactory>(),
-                settings,
+                settings ?? MakeSettings(),
                 new KebabCaseTopologyNameResolver(),
                 NullLogger<RecurringJobHandlerBackgroundService<CapturingRecurringJobHandler>>.Instance,
                 new FakeHandlerInstrumentation());
@@ -283,6 +324,7 @@ public class RecurringJobHandlerBackgroundServiceTests
             var message = Assert.Single(messageSender.SentMessages.OfType<FlowlysysJobFailedMessage>());
             Assert.Equal(jobId, message.JobId);
             Assert.Null(message.EndedAttempt);
+            Assert.Equal(JobFailureKinds.Handler, message.FailureKind);
         }
 
         [Fact]

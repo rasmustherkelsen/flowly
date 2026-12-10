@@ -1,11 +1,12 @@
 using System.Text.Json;
 using Flowly.DeadLetters.DatabaseModel;
+using Flowly.DeadLetters.Telemetry;
 using Flowly.Transport;
 using Microsoft.EntityFrameworkCore;
 
 namespace Flowly.DeadLetters.Repositories;
 
-internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> contextFactory) : IDeadLetterRepository
+internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> contextFactory, IDeadLetterEvents deadLetterEvents) : IDeadLetterRepository
 {
     public async Task SaveBatch(IReadOnlyCollection<IDeadLetterMessage> messages, string providerName, string queueName, CancellationToken cancellationToken = default)
     {
@@ -249,6 +250,11 @@ internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> con
         {
             await context.DeadLetters.AddRangeAsync(newDeadLetters, cancellationToken);
             await context.SaveChangesAsync(cancellationToken);
+
+            foreach (var deadLetter in newDeadLetters)
+            {
+                deadLetterEvents.DeadLetterRecorded(deadLetter.MessageId, providerName, queueName, subscriptionName);
+            }
         }
     }
 }

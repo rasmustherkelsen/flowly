@@ -1,6 +1,7 @@
 using Flowly.Jobs.DatabaseModel;
 using Flowly.Jobs.Model;
 using Flowly.Jobs.Repositories;
+using Flowly.Jobs.Tests.Fakes;
 using Flowly.Jobs.Tests.Helpers;
 using Microsoft.EntityFrameworkCore;
 
@@ -14,7 +15,7 @@ public class JobAliveStatusRepositoryTests
         public async Task StoresJobIdentifierAndTimestamp()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = new JobId();
             var timestamp = DateTimeOffset.UtcNow;
 
@@ -30,7 +31,7 @@ public class JobAliveStatusRepositoryTests
         public async Task WhenAliveSignalWasStoredFirst_KeepsLaterTimestamp()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = new JobId();
             await repository.SetJobAliveStatus(jobId, BaseTime.AddHours(2));
 
@@ -43,7 +44,7 @@ public class JobAliveStatusRepositoryTests
         public async Task WhenEarlierAliveSignalWasStoredFirst_MovesTimestampForward()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = new JobId();
             await repository.SetJobAliveStatus(jobId, BaseTime);
 
@@ -59,7 +60,7 @@ public class JobAliveStatusRepositoryTests
         public async Task UpdatesTimestampForExistingRecord()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = new JobId();
             var initial = DateTimeOffset.UtcNow.AddMinutes(-5);
             await repository.CreateJobAliveStatus(jobId, initial);
@@ -76,7 +77,7 @@ public class JobAliveStatusRepositoryTests
         public async Task WithEarlierTimestamp_DoesNotMoveBackwards()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = new JobId();
             await repository.CreateJobAliveStatus(jobId, BaseTime);
             await repository.SetJobAliveStatus(jobId, BaseTime.AddHours(2));
@@ -90,7 +91,7 @@ public class JobAliveStatusRepositoryTests
         public async Task WithoutExistingRecord_StoresTimestamp()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = new JobId();
 
             await repository.SetJobAliveStatus(jobId, BaseTime);
@@ -105,7 +106,7 @@ public class JobAliveStatusRepositoryTests
         {
             var runBeforeCommandInterceptor = new RunBeforeCommandInterceptor(commandFragment);
             using var factory = new SqliteDbContextFactory(runBeforeCommandInterceptor);
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = new JobId();
             runBeforeCommandInterceptor.Action = () => repository.CreateJobAliveStatus(jobId, BaseTime);
 
@@ -119,7 +120,7 @@ public class JobAliveStatusRepositoryTests
         public async Task LeavesOtherJobsUntouched()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = new JobId();
             var otherJobId = new JobId();
             await repository.CreateJobAliveStatus(jobId, BaseTime);
@@ -137,7 +138,7 @@ public class JobAliveStatusRepositoryTests
         public async Task WithLaterTimestamp_ReturnsJobToStartedAndClearsFailure()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = await SeedHungJob(factory);
 
             await repository.SetJobAliveStatus(jobId, HungAt.AddMinutes(1));
@@ -150,10 +151,40 @@ public class JobAliveStatusRepositoryTests
         }
 
         [Fact]
+        public async Task WhenTheJobReturnsToStarted_RaisesOneRecoveryEvent()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobFailureEvents = new FakeJobFailureEvents();
+            var jobAliveStatusRepository = new JobAliveStatusRepository(factory, jobFailureEvents);
+            var jobId = await SeedHungJob(factory);
+
+            await jobAliveStatusRepository.SetJobAliveStatus(jobId, HungAt.AddMinutes(1));
+            await jobAliveStatusRepository.SetJobAliveStatus(jobId, HungAt.AddMinutes(2));
+
+            var recovered = Assert.Single(jobFailureEvents.Recoveries);
+            Assert.Equal(jobId.InnerId, recovered.JobIdentifier);
+            Assert.Equal((await GetJob(factory, jobId)).JobTypeName, recovered.JobTypeName);
+            Assert.False(recovered.Recurring);
+        }
+
+        [Fact]
+        public async Task WhenTheJobStaysFailed_RaisesNoRecoveryEvent()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var jobFailureEvents = new FakeJobFailureEvents();
+            var jobAliveStatusRepository = new JobAliveStatusRepository(factory, jobFailureEvents);
+            var jobId = await SeedHungJob(factory);
+
+            await jobAliveStatusRepository.SetJobAliveStatus(jobId, HungAt.AddMinutes(-1));
+
+            Assert.Empty(jobFailureEvents.Recoveries);
+        }
+
+        [Fact]
         public async Task WithoutExistingAliveRecord_ReturnsJobToStarted()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = await SeedHungJob(factory);
 
             await repository.SetJobAliveStatus(jobId, HungAt.AddMinutes(1));
@@ -165,7 +196,7 @@ public class JobAliveStatusRepositoryTests
         public async Task WithFutureTimestamp_ReturnsJobToStarted()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = await SeedHungJob(factory);
 
             await repository.SetJobAliveStatus(jobId, HungAt.AddHours(3));
@@ -177,7 +208,7 @@ public class JobAliveStatusRepositoryTests
         public async Task WithTimestampBeforeItWasMarkedHung_KeepsJobFailed()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = await SeedHungJob(factory);
 
             await repository.SetJobAliveStatus(jobId, HungAt.AddMinutes(-1));
@@ -192,7 +223,7 @@ public class JobAliveStatusRepositoryTests
         public async Task WithTimestampEqualToWhenItWasMarkedHung_KeepsJobFailed()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = await SeedHungJob(factory);
 
             await repository.SetJobAliveStatus(jobId, HungAt);
@@ -204,7 +235,7 @@ public class JobAliveStatusRepositoryTests
         public async Task WhenHandlerReportedFailure_KeepsJobFailed()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = await SeedHungJob(factory, retryAttempt: 1, endedAttempt: 1);
 
             await repository.SetJobAliveStatus(jobId, HungAt.AddMinutes(1));
@@ -216,7 +247,7 @@ public class JobAliveStatusRepositoryTests
         public async Task WhenHungAfterEarlierAttemptEnded_ReturnsJobToStarted()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = await SeedHungJob(factory, retryAttempt: 2, endedAttempt: 1);
 
             await repository.SetJobAliveStatus(jobId, HungAt.AddMinutes(1));
@@ -228,7 +259,7 @@ public class JobAliveStatusRepositoryTests
         public async Task WhenFailureWithOtherReason_KeepsJobFailed()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = await SeedJob(factory, JobState.Failed, "Exception message", HungAt);
 
             await repository.SetJobAliveStatus(jobId, HungAt.AddMinutes(1));
@@ -242,7 +273,7 @@ public class JobAliveStatusRepositoryTests
         public async Task WhenJobCompleted_KeepsJobCompleted()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = await SeedJob(factory, JobState.Completed, null, HungAt, endedAttempt: 0);
 
             await repository.SetJobAliveStatus(jobId, HungAt.AddMinutes(1));
@@ -254,7 +285,7 @@ public class JobAliveStatusRepositoryTests
         public async Task WhenJobIsRecurring_KeepsJobFailed()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = await SeedJob(factory, JobState.Failed, JobStateRepository.HungJobFaultReason, HungAt, isRecurring: true);
 
             await repository.SetJobAliveStatus(jobId, HungAt.AddMinutes(1));
@@ -267,7 +298,7 @@ public class JobAliveStatusRepositoryTests
         {
             var runBeforeCommandInterceptor = new RunBeforeCommandInterceptor("UPDATE \"Jobs\"");
             using var factory = new SqliteDbContextFactory(runBeforeCommandInterceptor);
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = await SeedHungJob(factory);
             await repository.SetJobAliveStatus(jobId, HungAt.AddHours(1));
             await SetFailed(factory, jobId);
@@ -284,7 +315,7 @@ public class JobAliveStatusRepositoryTests
         {
             var runBeforeCommandInterceptor = new RunBeforeCommandInterceptor("UPDATE \"Jobs\"");
             using var factory = new SqliteDbContextFactory(runBeforeCommandInterceptor);
-            var repository = new JobAliveStatusRepository(factory);
+            var repository = new JobAliveStatusRepository(factory, new FakeJobFailureEvents());
             var jobId = await SeedHungJob(factory);
             runBeforeCommandInterceptor.Action = () => Task.CompletedTask;
 

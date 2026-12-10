@@ -49,7 +49,7 @@ public class DeadLetterRepositoryTests
         public async Task StoresTheProviderName()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "secondary", "orders");
 
@@ -58,10 +58,33 @@ public class DeadLetterRepositoryTests
         }
 
         [Fact]
+        public async Task RaisesAnEventOnlyForNewDeadLetters()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var deadLetterEvents = new FakeDeadLetterEvents();
+            var deadLetterRepository = new DeadLetterRepository(factory, deadLetterEvents);
+            await deadLetterRepository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders");
+
+            await deadLetterRepository.SaveBatch(
+                [
+                    new FakeDeadLetterMessage { MessageId = "msg-1" },
+                    new FakeDeadLetterMessage { MessageId = "msg-2" },
+                ],
+                "primary",
+                "orders");
+
+            Assert.Equal(["msg-1", "msg-2"], deadLetterEvents.Recorded.Select(r => r.MessageId));
+            var recorded = deadLetterEvents.Recorded[1];
+            Assert.Equal("primary", recorded.ProviderName);
+            Assert.Equal("orders", recorded.QueueName);
+            Assert.Null(recorded.SubscriptionName);
+        }
+
+        [Fact]
         public async Task SameQueueNameOnTwoProviders_KeepsBothSetsApart()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders");
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-2" }], "secondary", "orders");
@@ -75,7 +98,7 @@ public class DeadLetterRepositoryTests
         public async Task PersistsNewMessages()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1", RawBody = "hello" }], "primary", "orders");
 
@@ -90,7 +113,7 @@ public class DeadLetterRepositoryTests
         public async Task SkipsMessagesThatAlreadyExist()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders");
 
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }, new FakeDeadLetterMessage { MessageId = "msg-2" }], "primary", "orders");
@@ -105,7 +128,7 @@ public class DeadLetterRepositoryTests
         public async Task DeduplicatesWithinTheSameBatch()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }, new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders");
 
@@ -118,7 +141,7 @@ public class DeadLetterRepositoryTests
         public async Task StoresApplicationPropertiesAsJson()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             var message = new FakeDeadLetterMessage
             {
                 MessageId = "msg-1",
@@ -136,7 +159,7 @@ public class DeadLetterRepositoryTests
         public async Task StoresDeadLetterReasonAndErrorDescription()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             var message = new FakeDeadLetterMessage
             {
                 MessageId = "msg-1",
@@ -156,7 +179,7 @@ public class DeadLetterRepositoryTests
         public async Task WithEmptyBatch_DoesNotThrow()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             await repository.SaveBatch([], "primary", "orders");
 
@@ -171,7 +194,7 @@ public class DeadLetterRepositoryTests
         public async Task AssignsTheProviderToQueueRowsWithoutOneOfThatQueueOnly()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("legacy-1", providerName: null), Build("legacy-2", queueName: "payments", providerName: null), Build("tracked", providerName: "secondary"));
 
             var updated = await repository.BackfillProviderName("primary", "ORDERS", null);
@@ -188,7 +211,7 @@ public class DeadLetterRepositoryTests
         public async Task AssignsTheProviderToSubscriptionRowsOfThatSubscriptionOnly()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(
                 factory,
                 Build("a", queueName: "order-placed", subscriptionName: "notification-handler", providerName: null),
@@ -209,7 +232,7 @@ public class DeadLetterRepositoryTests
         public async Task WithNothingToBackfill_ReturnsZero()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("tracked"));
 
             Assert.Equal(0, await repository.BackfillProviderName("secondary", "orders", null));
@@ -222,7 +245,7 @@ public class DeadLetterRepositoryTests
         public async Task StoresTheProviderNameForASubscription()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             await repository.SaveBatchForSubscription([new FakeDeadLetterMessage { MessageId = "msg-1" }], "secondary", "order-placed", "notification-handler");
 
@@ -231,10 +254,24 @@ public class DeadLetterRepositoryTests
         }
 
         [Fact]
+        public async Task RaisesAnEventWithTheSubscriptionName()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var deadLetterEvents = new FakeDeadLetterEvents();
+            var deadLetterRepository = new DeadLetterRepository(factory, deadLetterEvents);
+
+            await deadLetterRepository.SaveBatchForSubscription([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "order-placed", "notification-handler");
+
+            var recorded = Assert.Single(deadLetterEvents.Recorded);
+            Assert.Equal("order-placed", recorded.QueueName);
+            Assert.Equal("notification-handler", recorded.SubscriptionName);
+        }
+
+        [Fact]
         public async Task PersistsMessagesWithSubscriptionName()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             await repository.SaveBatchForSubscription([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "order-placed", "notification-handler");
 
@@ -251,7 +288,7 @@ public class DeadLetterRepositoryTests
         public async Task IsPerProvider()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             var enqueuedTime = TruncateToMillisecond(DateTimeOffset.UtcNow.AddHours(-1));
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1", EnqueuedTime = enqueuedTime }], "primary", "orders");
 
@@ -263,7 +300,7 @@ public class DeadLetterRepositoryTests
         public async Task CountsARowWithoutProviderForEveryProvider()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("legacy", providerName: null));
 
             Assert.NotNull(await repository.GetLastIngestionTime("primary", "orders"));
@@ -274,7 +311,7 @@ public class DeadLetterRepositoryTests
         public async Task WithNoMessages_ReturnsNull()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             var result = await repository.GetLastIngestionTime("primary", "orders");
 
@@ -285,7 +322,7 @@ public class DeadLetterRepositoryTests
         public async Task ReturnsMostRecentDeadLetteredAt()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             var older = DateTimeOffset.UtcNow.AddHours(-2);
             var newer = TruncateToMillisecond(DateTimeOffset.UtcNow.AddHours(-1));
             await repository.SaveBatch([
@@ -302,7 +339,7 @@ public class DeadLetterRepositoryTests
         public async Task IgnoresMessagesFromEventSubscriptions()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatchForSubscription([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders", "some-subscriber");
 
             var result = await repository.GetLastIngestionTime("primary", "orders");
@@ -314,7 +351,7 @@ public class DeadLetterRepositoryTests
         public async Task IgnoresMessagesFromOtherQueues()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "payments");
 
             var result = await repository.GetLastIngestionTime("primary", "orders");
@@ -329,7 +366,7 @@ public class DeadLetterRepositoryTests
         public async Task WithNoMessages_ReturnsNull()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             var result = await repository.GetLastIngestionTimeForSubscription("primary", "order-placed", "notification-handler");
 
@@ -340,7 +377,7 @@ public class DeadLetterRepositoryTests
         public async Task ReturnsMostRecentDeadLetteredAtForMatchingSubscription()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             var enqueuedTime = TruncateToMillisecond(DateTimeOffset.UtcNow.AddHours(-1));
             await repository.SaveBatchForSubscription([new FakeDeadLetterMessage { MessageId = "msg-1", EnqueuedTime = enqueuedTime }], "primary", "order-placed", "notification-handler");
             await repository.SaveBatchForSubscription([new FakeDeadLetterMessage { MessageId = "msg-2" }], "primary", "order-placed", "audit-log-handler");
@@ -357,7 +394,7 @@ public class DeadLetterRepositoryTests
         public async Task WithNoMessages_ReturnsEmptyCollection()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             var result = await repository.GetAll();
 
@@ -368,7 +405,7 @@ public class DeadLetterRepositoryTests
         public async Task ReturnsAllMessagesOrderedByMostRecentFirst()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             var older = DateTimeOffset.UtcNow.AddHours(-2);
             var newer = DateTimeOffset.UtcNow.AddHours(-1);
             await repository.SaveBatch([
@@ -388,7 +425,7 @@ public class DeadLetterRepositoryTests
         public async Task WithProviderName_ReturnsOnlyDeadLettersOfThatProvider()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("a", providerName: "primary"), Build("b", providerName: "secondary"), Build("c", providerName: null));
 
             var result = await repository.Query(new DeadLetterQuery { ProviderName = "SECONDARY", IncludeTotalCount = true });
@@ -401,7 +438,7 @@ public class DeadLetterRepositoryTests
         public async Task WithNoMessages_ReturnsEmptyPage()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             var result = await repository.Query(new DeadLetterQuery { IncludeTotalCount = true });
 
@@ -413,7 +450,7 @@ public class DeadLetterRepositoryTests
         public async Task WithoutIncludeTotalCount_LeavesTotalCountNull()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("a"));
 
             var result = await repository.Query(new DeadLetterQuery());
@@ -425,7 +462,7 @@ public class DeadLetterRepositoryTests
         public async Task ReturnsNewestFirstWithMessageIdAsTieBreaker()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("b", 0), Build("c", 5), Build("a", 0), Build("d", -5));
 
             var result = await repository.Query(new DeadLetterQuery());
@@ -437,7 +474,7 @@ public class DeadLetterRepositoryTests
         public async Task FiltersByQueueName()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("a", queueName: "orders"), Build("b", queueName: "invoices"));
 
             var result = await repository.Query(new DeadLetterQuery { QueueName = "invoices" });
@@ -449,7 +486,7 @@ public class DeadLetterRepositoryTests
         public async Task FiltersBySubscriptionName()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("a", queueName: "topic", subscriptionName: "billing"), Build("b", queueName: "topic", subscriptionName: "shipping"), Build("c"));
 
             var result = await repository.Query(new DeadLetterQuery { SubscriptionName = "shipping" });
@@ -461,7 +498,7 @@ public class DeadLetterRepositoryTests
         public async Task FiltersByStatus()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("a"), Build("b", status: DeadLetterStatus.Requeued));
 
             var result = await repository.Query(new DeadLetterQuery { Status = DeadLetterStatus.Requeued });
@@ -473,7 +510,7 @@ public class DeadLetterRepositoryTests
         public async Task FiltersByMessageId()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("a"), Build("ab"));
 
             var result = await repository.Query(new DeadLetterQuery { MessageId = "a" });
@@ -485,7 +522,7 @@ public class DeadLetterRepositoryTests
         public async Task CombinesFilters()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(
                 factory,
                 Build("a", queueName: "orders"),
@@ -503,7 +540,7 @@ public class DeadLetterRepositoryTests
         public async Task WithFiltersMatchingNothing_ReturnsEmptyPageWithZeroTotal()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("a"));
 
             var result = await repository.Query(new DeadLetterQuery { QueueName = "missing", IncludeTotalCount = true });
@@ -516,7 +553,7 @@ public class DeadLetterRepositoryTests
         public async Task PagesWithSkipAndTake()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("a", 4), Build("b", 3), Build("c", 2), Build("d", 1));
 
             var result = await repository.Query(new DeadLetterQuery { Skip = 1, Take = 2 });
@@ -528,7 +565,7 @@ public class DeadLetterRepositoryTests
         public async Task WithSkipAndWithoutTake_ReturnsTheRest()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("a", 2), Build("b", 1), Build("c", 0));
 
             var result = await repository.Query(new DeadLetterQuery { Skip = 1 });
@@ -540,7 +577,7 @@ public class DeadLetterRepositoryTests
         public async Task WithoutTake_ReturnsOnlyTheDefaultPageSizeNewestFirst()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Enumerable.Range(0, DeadLetterQuery.DefaultTake + 1).Select(i => Build($"m{i:D3}", i)).ToArray());
 
             var result = await repository.Query(new DeadLetterQuery { IncludeTotalCount = true });
@@ -554,7 +591,7 @@ public class DeadLetterRepositoryTests
         public async Task WithTakeAboveTheDefault_HonorsTheExplicitTake()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Enumerable.Range(0, DeadLetterQuery.DefaultTake + 5).Select(i => Build($"m{i:D3}", i)).ToArray());
 
             var result = await repository.Query(new DeadLetterQuery { Take = DeadLetterQuery.DefaultTake + 5 });
@@ -566,7 +603,7 @@ public class DeadLetterRepositoryTests
         public async Task WithSkipBeyondTheEnd_ReturnsEmptyPageButFullTotal()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("a"), Build("b"));
 
             var result = await repository.Query(new DeadLetterQuery { Skip = 10, Take = 5, IncludeTotalCount = true });
@@ -579,7 +616,7 @@ public class DeadLetterRepositoryTests
         public async Task WithTakeOne_ReturnsTheNewest()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("a", 1), Build("b", 2));
 
             var result = await repository.Query(new DeadLetterQuery { Take = 1 });
@@ -591,7 +628,7 @@ public class DeadLetterRepositoryTests
         public async Task WithTakeZeroAndTotalCount_ReturnsOnlyTheCount()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("a"), Build("b"));
 
             var result = await repository.Query(new DeadLetterQuery { Take = 0, IncludeTotalCount = true });
@@ -604,7 +641,7 @@ public class DeadLetterRepositoryTests
         public async Task WithTakeLargerThanTheData_ReturnsEverything()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, Build("a"), Build("b"));
 
             var result = await repository.Query(new DeadLetterQuery { Take = 1000 });
@@ -616,7 +653,7 @@ public class DeadLetterRepositoryTests
         public async Task TotalCountIgnoresSkipAndTake()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, BuildMany(30));
 
             var result = await repository.Query(new DeadLetterQuery { Skip = 5, Take = 10, IncludeTotalCount = true });
@@ -629,7 +666,7 @@ public class DeadLetterRepositoryTests
         public async Task MapsEveryColumn()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             var requeuedAt = Baseline.AddHours(1);
             await Seed(
                 factory,
@@ -668,7 +705,7 @@ public class DeadLetterRepositoryTests
         {
             var recordingCommandInterceptor = new RecordingCommandInterceptor();
             using var factory = new SqliteDbContextFactory(recordingCommandInterceptor);
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, BuildMany(300));
 
             var result = await repository.Query(new DeadLetterQuery { QueueName = "orders", Status = DeadLetterStatus.Pending, Skip = 20, Take = 5 });
@@ -686,7 +723,7 @@ public class DeadLetterRepositoryTests
         {
             var recordingCommandInterceptor = new RecordingCommandInterceptor();
             using var factory = new SqliteDbContextFactory(recordingCommandInterceptor);
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, BuildMany(10));
 
             await repository.Query(new DeadLetterQuery { Take = 3 });
@@ -699,7 +736,7 @@ public class DeadLetterRepositoryTests
         {
             var recordingCommandInterceptor = new RecordingCommandInterceptor();
             using var factory = new SqliteDbContextFactory(recordingCommandInterceptor);
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await Seed(factory, BuildMany(300));
 
             await repository.Query(new DeadLetterQuery { Take = 5, IncludeTotalCount = true });
@@ -715,7 +752,7 @@ public class DeadLetterRepositoryTests
         public async Task WithExistingMessageId_ReturnsDeadLetter()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders");
 
             var result = await repository.Get("msg-1");
@@ -728,7 +765,7 @@ public class DeadLetterRepositoryTests
         public async Task WithUnknownMessageId_ReturnsNull()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             var result = await repository.Get("nonexistent-id");
 
@@ -742,7 +779,7 @@ public class DeadLetterRepositoryTests
         public async Task UpdatesStatusAndRequeuedFields()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders");
 
             await repository.MarkAsRequeued("msg-1", "admin");
@@ -758,7 +795,7 @@ public class DeadLetterRepositoryTests
         public async Task WithNullRequeuedBy_StoresNull()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders");
 
             await repository.MarkAsRequeued("msg-1", null);
@@ -772,7 +809,7 @@ public class DeadLetterRepositoryTests
         public async Task WithReplacementMessageBody_StoresItAndKeepsTheOriginalBody()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1", RawBody = "original" }], "primary", "orders");
 
             await repository.MarkAsRequeued("msg-1", "admin", "corrected");
@@ -787,7 +824,7 @@ public class DeadLetterRepositoryTests
         public async Task WithoutReplacementMessageBody_LeavesItNull()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders");
 
             await repository.MarkAsRequeued("msg-1", "admin");
@@ -800,7 +837,7 @@ public class DeadLetterRepositoryTests
         public async Task WithPendingMessage_ReturnsTrue()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders");
 
             Assert.True(await repository.MarkAsRequeued("msg-1", "admin"));
@@ -810,7 +847,7 @@ public class DeadLetterRepositoryTests
         public async Task WithAlreadyRequeuedMessage_ReturnsFalseAndKeepsTheFirstRequeue()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders");
             await repository.MarkAsRequeued("msg-1", "first", "first-body");
 
@@ -827,7 +864,7 @@ public class DeadLetterRepositoryTests
         public async Task WithUnknownMessageId_ReturnsFalse()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             Assert.False(await repository.MarkAsRequeued("nonexistent-id", "admin"));
         }
@@ -839,7 +876,7 @@ public class DeadLetterRepositoryTests
         public async Task RestoresPendingStatusAndClearsRequeuedFields()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1", RawBody = "original" }], "primary", "orders");
             await repository.MarkAsRequeued("msg-1", "admin", "corrected");
 
@@ -858,7 +895,7 @@ public class DeadLetterRepositoryTests
         public async Task WithPendingMessage_LeavesItPending()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders");
 
             await repository.RevertRequeued("msg-1");
@@ -871,7 +908,7 @@ public class DeadLetterRepositoryTests
         public async Task WithUnknownMessageId_DoesNotThrow()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             await repository.RevertRequeued("nonexistent-id");
         }
@@ -883,7 +920,7 @@ public class DeadLetterRepositoryTests
         public async Task RemovesTheMessage()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders");
 
             Assert.True(await repository.DeletePending("msg-1"));
@@ -896,7 +933,7 @@ public class DeadLetterRepositoryTests
         public async Task WithUnknownMessageId_ReturnsFalse()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             Assert.False(await repository.DeletePending("nonexistent-id"));
         }
@@ -905,7 +942,7 @@ public class DeadLetterRepositoryTests
         public async Task WithRequeuedMessage_ReturnsFalseAndKeepsTheRecord()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders");
             await repository.MarkAsRequeued("msg-1", "admin");
 
@@ -922,7 +959,7 @@ public class DeadLetterRepositoryTests
         public async Task DeletesOnlyRequeuedMessagesOlderThanAge()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "old-requeued" }, new FakeDeadLetterMessage { MessageId = "new-requeued" }, new FakeDeadLetterMessage { MessageId = "still-pending" }], "primary", "orders");
             await using (var context = await factory.CreateDbContextAsync())
             {
@@ -947,7 +984,7 @@ public class DeadLetterRepositoryTests
         public async Task WithNothingToDelete_ReturnsZero()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             var deletedCount = await repository.DeleteRequeuedOlderThan(TimeSpan.FromDays(7));
 
@@ -961,7 +998,7 @@ public class DeadLetterRepositoryTests
         public async Task DeletesOnlyPendingMessagesOlderThanAge_AndReturnsThem()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([
                 new FakeDeadLetterMessage { MessageId = "old-1", EnqueuedTime = DateTimeOffset.UtcNow.AddDays(-40) },
                 new FakeDeadLetterMessage { MessageId = "new-1", EnqueuedTime = DateTimeOffset.UtcNow }
@@ -980,7 +1017,7 @@ public class DeadLetterRepositoryTests
         public async Task DoesNotDeleteRequeuedMessages()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             await repository.SaveBatch([new FakeDeadLetterMessage { MessageId = "old-requeued", EnqueuedTime = DateTimeOffset.UtcNow.AddDays(-40) }], "primary", "orders");
             await using (var context = await factory.CreateDbContextAsync())
                 await context.DeadLetters
@@ -996,7 +1033,7 @@ public class DeadLetterRepositoryTests
         public async Task WithNothingToDelete_ReturnsEmptyCollection()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
 
             var purged = await repository.DeletePendingOlderThan(TimeSpan.FromDays(30), 500);
 
@@ -1007,7 +1044,7 @@ public class DeadLetterRepositoryTests
         public async Task WithMoreCandidatesThanBatchSize_DeletesOnlyOneBatchPerCall()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             var messages = Enumerable.Range(0, 5)
                 .Select(i => new FakeDeadLetterMessage { MessageId = $"old-{i}", EnqueuedTime = DateTimeOffset.UtcNow.AddDays(-40) })
                 .ToArray();
@@ -1024,7 +1061,7 @@ public class DeadLetterRepositoryTests
         public async Task CalledRepeatedly_DeletesAllCandidatesAcrossBatches()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             var messages = Enumerable.Range(0, 501)
                 .Select(i => new FakeDeadLetterMessage { MessageId = $"old-{i}", EnqueuedTime = DateTimeOffset.UtcNow.AddDays(-40) })
                 .ToArray();
@@ -1044,7 +1081,7 @@ public class DeadLetterRepositoryTests
         public async Task PurgedRecordsCarryQueueNameAndMessageProperties()
         {
             using var factory = new SqliteDbContextFactory();
-            var repository = new DeadLetterRepository(factory);
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
             var message = new FakeDeadLetterMessage
             {
                 MessageId = "old-1",

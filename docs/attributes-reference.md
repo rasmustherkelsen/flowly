@@ -36,7 +36,7 @@ Namespace: `Flowly.Jobs`.
 
 | Attribute | Purpose | Applies to | Details |
 |---|---|---|---|
-| `[RecurringJob("description", "cron")]` | Human-readable description and CRON schedule (5 or 6 field syntax) for a scheduled job | `RecurringJobHandler` subclass | [Recurring Jobs](../README.md#recurring-jobs) |
+| `[RecurringJob("description", "cron")]` | Human-readable description and CRON schedule (5 or 6 field syntax) for a scheduled job. Optional `MaxRunMinutes` (default 30) and `StartGraceMinutes` (default 15): a run still running after the first, or not started that long after its trigger, is marked `Failed`; `0` keeps the default and a negative value throws at registration. `Configure` overrides both | `RecurringJobHandler` subclass | [Recurring Jobs](../README.md#recurring-jobs) |
 | `[JobStartTimeout("timespan")]` | How long a queued job may wait for its handler to start; a job not started by then is marked `Failed` and its message is not run. Default `1.00:00:00` (1 day); must be greater than zero and at most 3650 days, cannot be turned off | Job message contract (`IJobMessage`) | [Job lifecycle](../README.md#job-lifecycle) |
 
 ---

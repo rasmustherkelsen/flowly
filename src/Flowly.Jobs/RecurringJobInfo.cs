@@ -18,4 +18,11 @@ public record RecurringJobInfo(
     string CronExpression,
     DateTimeOffset Created,
     DateTimeOffset? LastStarted,
-    DateTimeOffset? LastCompleted);
+    DateTimeOffset? LastCompleted)
+{
+    /// <summary>
+    ///     Gets whether the recurring job is scheduled. A disabled recurring job is kept in the job database but never started,
+    ///     and is not checked for missed or overrunning scheduled runs.
+    /// </summary>
+    public bool Enabled { get; init; } = true;
+}

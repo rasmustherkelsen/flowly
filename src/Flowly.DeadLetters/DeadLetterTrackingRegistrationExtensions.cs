@@ -52,6 +52,7 @@ public static class DeadLetterTrackingRegistrationExtensions
         flowlyBuilder.Services.AddHostedService<DeadLetterCleanupBackgroundService>();
 
         flowlyBuilder.Services.AddSingleton<DeadLetterGaugeMetrics>();
+        flowlyBuilder.Services.TryAddSingleton<IDeadLetterEvents, DeadLetterEvents>();
         flowlyBuilder.Services.AddHostedService<DeadLetterMetricsBackgroundService>();
 
         flowlyBuilder.Services.TryAddSingleton<IDeadLetterOperationInstrumentation>(sp =>
@@ -178,6 +179,7 @@ public static class DeadLetterTrackingRegistrationExtensions
         Action<DbContextOptionsBuilder> dbContextOptions)
     {
         flowlyBuilder.Services.AddDbContextFactory<DeadLetterDataContext>(dbContextOptions);
+        flowlyBuilder.Services.TryAddSingleton<IDeadLetterEvents, DeadLetterEvents>();
         flowlyBuilder.Services.AddScoped<IDeadLetterRepository, DeadLetterRepository>();
         flowlyBuilder.Services.AddScoped<IDeadLetterService, DeadLetterService>();
 

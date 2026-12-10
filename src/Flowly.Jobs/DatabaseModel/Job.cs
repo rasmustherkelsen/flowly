@@ -47,6 +47,14 @@ internal class Job
 
     public DateTimeOffset? Triggered { get; set; }
 
+    public DateTimeOffset? FirstTriggered { get; set; }
+
+    public int? MaxRunDurationSeconds { get; set; }
+
+    public int? StartGracePeriodSeconds { get; set; }
+
+    public bool Enabled { get; set; } = true;
+
     [MaxLength(JobSubmitOptions.SubmittedByMaxLength)]
     public string? SubmittedBy { get; set; }
 

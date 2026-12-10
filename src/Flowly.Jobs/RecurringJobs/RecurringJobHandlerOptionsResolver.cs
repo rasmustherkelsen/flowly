@@ -1,18 +1,28 @@
 using System.ComponentModel;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Flowly.Jobs.RecurringJobs;
 
 internal static class RecurringJobHandlerOptionsResolver
 {
-    public static ResolvedRecurringJobHandlerOptions Resolve<TRecurringJobHandler>() where TRecurringJobHandler : RecurringJobHandler
+    public static ResolvedRecurringJobHandlerOptions Resolve<TRecurringJobHandler>()
+        where TRecurringJobHandler : RecurringJobHandler
+        => Resolve<TRecurringJobHandler>(null, null);
+
+    public static ResolvedRecurringJobHandlerOptions Resolve<TRecurringJobHandler>(
+        IServiceProvider? serviceProvider,
+        IConfiguration? configuration)
+        where TRecurringJobHandler : RecurringJobHandler
     {
         var handlerType = typeof(TRecurringJobHandler);
         var options = new RecurringJobHandlerOptions();
 
         ApplyAttributes(handlerType, options);
-        ApplyConfigure(handlerType, options);
+        ApplyConfigure(handlerType, options, serviceProvider, configuration);
 
         var resolvedDescription = string.IsNullOrWhiteSpace(options.JobDescription)
             ? DeriveDefaultDescription(handlerType)
@@ -22,7 +32,21 @@ internal static class RecurringJobHandlerOptionsResolver
             ? throw new InvalidOperationException($"Recurring job handler '{handlerType.Name}' must define a cron expression via {nameof(RecurringJobAttribute)} or {nameof(RecurringJobHandler.Configure)}.")
             : options.CronExpression!;
 
-        return new ResolvedRecurringJobHandlerOptions(resolvedDescription, resolvedCronExpression);
+        EnsurePositive(handlerType, nameof(RecurringJobHandlerOptions.MaxRunDuration), options.MaxRunDuration);
+        EnsurePositive(handlerType, nameof(RecurringJobHandlerOptions.StartGracePeriod), options.StartGracePeriod);
+
+        return new ResolvedRecurringJobHandlerOptions(
+            resolvedDescription,
+            resolvedCronExpression,
+            options.MaxRunDuration,
+            options.StartGracePeriod,
+            options.Enabled);
+    }
+
+    private static void EnsurePositive(Type handlerType, string optionName, TimeSpan? value)
+    {
+        if (value is { } duration && duration <= TimeSpan.Zero)
+            throw new InvalidOperationException($"Recurring job handler '{handlerType.Name}' must set {optionName} to a positive duration.");
     }
 
     private static void ApplyAttributes(Type handlerType, RecurringJobHandlerOptions options)
@@ -32,6 +56,8 @@ internal static class RecurringJobHandlerOptionsResolver
         {
             options.JobDescription = recurringJobAttribute.JobDescription;
             options.CronExpression = recurringJobAttribute.CronExpression;
+            options.MaxRunDuration = FromMinutes(handlerType, nameof(RecurringJobAttribute.MaxRunMinutes), recurringJobAttribute.MaxRunMinutes);
+            options.StartGracePeriod = FromMinutes(handlerType, nameof(RecurringJobAttribute.StartGraceMinutes), recurringJobAttribute.StartGraceMinutes);
         }
 
         if (string.IsNullOrWhiteSpace(options.JobDescription))
@@ -41,35 +67,103 @@ internal static class RecurringJobHandlerOptionsResolver
         }
     }
 
-    private static void ApplyConfigure(Type handlerType, RecurringJobHandlerOptions options)
+    private static TimeSpan? FromMinutes(Type handlerType, string propertyName, int minutes) => minutes switch
+    {
+        0 => null,
+        < 0 => throw new InvalidOperationException($"Recurring job handler '{handlerType.Name}' must set {nameof(RecurringJobAttribute)}.{propertyName} to zero or a positive number of minutes."),
+        _ => TimeSpan.FromMinutes(minutes)
+    };
+
+    private static void ApplyConfigure(
+        Type handlerType,
+        RecurringJobHandlerOptions options,
+        IServiceProvider? serviceProvider,
+        IConfiguration? configuration)
     {
         var configureMethod = handlerType.GetMethod(nameof(RecurringJobHandler.Configure), [typeof(RecurringJobHandlerOptions)]);
 
         if (configureMethod is null || configureMethod.DeclaringType == typeof(RecurringJobHandler)) return;
 
-        if (CreateHandlerInstanceForConfigure(handlerType) is not { } handlerInstance) return;
+        using var scope = serviceProvider?.CreateScope();
 
-        configureMethod.Invoke(handlerInstance, [options]);
-    }
+        var (handlerInstance, initialized) = CreateHandlerInstanceForConfigure(handlerType, scope?.ServiceProvider, configuration);
+        if (handlerInstance is null) return;
 
-    private static object? CreateHandlerInstanceForConfigure(Type handlerType)
-    {
         try
         {
-            return Activator.CreateInstance(handlerType);
+            configureMethod.Invoke(handlerInstance, [options]);
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Capture(exception.InnerException).Throw();
+        }
+        finally
+        {
+            if (initialized && handlerInstance is IDisposable disposable)
+                disposable.Dispose();
+        }
+    }
+
+    private static (object? Instance, bool Initialized) CreateHandlerInstanceForConfigure(
+        Type handlerType,
+        IServiceProvider? serviceProvider,
+        IConfiguration? configuration)
+    {
+        if (TryCreateWithServices(handlerType, serviceProvider, configuration) is { } resolved)
+            return (resolved, true);
+
+        try
+        {
+            return (Activator.CreateInstance(handlerType), true);
         }
         catch
         {
             try
             {
-                return RuntimeHelpers.GetUninitializedObject(handlerType);
+                return (RuntimeHelpers.GetUninitializedObject(handlerType), false);
             }
             catch
             {
-                return null;
+                return (null, false);
             }
         }
     }
+
+    private static object? TryCreateWithServices(Type handlerType, IServiceProvider? serviceProvider, IConfiguration? configuration)
+    {
+        if (serviceProvider is not null)
+        {
+            var passConfiguration = configuration is not null
+                                    && serviceProvider.GetService<IConfiguration>() is null
+                                    && AcceptsConfiguration(handlerType);
+
+            try
+            {
+                return passConfiguration
+                    ? ActivatorUtilities.CreateInstance(serviceProvider, handlerType, configuration!)
+                    : ActivatorUtilities.CreateInstance(serviceProvider, handlerType);
+            }
+            catch
+            {
+            }
+        }
+
+        if (configuration is not null && AcceptsConfiguration(handlerType))
+        {
+            try
+            {
+                return Activator.CreateInstance(handlerType, configuration);
+            }
+            catch
+            {
+            }
+        }
+
+        return null;
+    }
+
+    private static bool AcceptsConfiguration(Type handlerType)
+        => handlerType.GetConstructors().Any(constructor => constructor.GetParameters().Any(parameter => parameter.ParameterType.IsAssignableFrom(typeof(IConfiguration))));
 
     private static string DeriveDefaultDescription(Type handlerType)
     {

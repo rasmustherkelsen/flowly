@@ -8,6 +8,7 @@ using Flowly.Jobs.Services;
 using Flowly.Jobs.Telemetry;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Flowly.Jobs;
 
@@ -70,6 +71,7 @@ public static class JobStateTrackerRegistrationExtension
     internal static IFlowlyBuilder AddRepositories(this IFlowlyBuilder flowlyBuilder, Action<DbContextOptionsBuilder> dbContextOptions)
     {
         flowlyBuilder.Services.AddDbContextFactory<JobStateDataContext>(dbContextOptions);
+        flowlyBuilder.Services.TryAddSingleton<IJobFailureEvents, JobFailureEvents>();
         flowlyBuilder.Services.AddSingleton<IJobStateCountReader, JobStateCountReader>();
         flowlyBuilder.Services.AddSingleton<IJobQueryReader, JobQueryReader>();
         flowlyBuilder.Services.AddScoped<IJobStateRepository, JobStateRepository>();

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
 using Flowly.Jobs.Repositories;
+using Flowly.Jobs.Telemetry;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.MessageInfrastructure.SendSteps;
 using Flowly.MessageInfrastructure.Telemetry;
@@ -128,7 +129,8 @@ internal class JobSubmitter<TMessage>(
             jobId,
             $"{JobStateRepository.JobMessageNotSentFaultReason}: {exception.Message}",
             DateTime.UtcNow,
-            OnlyIfCreated: true);
+            OnlyIfCreated: true,
+            FailureKind: JobFailureKinds.SendFailed);
 
         try
         {

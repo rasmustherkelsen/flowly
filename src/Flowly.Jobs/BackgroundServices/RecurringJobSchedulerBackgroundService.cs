@@ -60,7 +60,7 @@ internal class RecurringJobSchedulerBackgroundService(
     {
         try
         {
-            if (recurringJob.IsDue() && !recurringJob.IsTriggerPending(TimeProvider.GetUtcNow()))
+            if (recurringJob.Enabled && recurringJob.IsDue() && !recurringJob.IsTriggerPending(TimeProvider.GetUtcNow()))
                 await Submit(recurringJob, jobStateRepository, recurringJobInvoker);
 
             if (_submissionFailureLogs.TryGetValue(recurringJob.JobId, out var submissionFailureLog))

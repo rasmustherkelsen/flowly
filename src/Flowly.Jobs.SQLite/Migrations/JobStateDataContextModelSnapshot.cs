@@ -61,12 +61,20 @@ namespace Flowly.Jobs.SQLite.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("TEXT");
 
+                    b.Property<bool>("Enabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(true);
+
                     b.Property<int?>("EndedAttempt")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("FaultReason")
                         .HasMaxLength(1024)
                         .HasColumnType("TEXT");
+
+                    b.Property<long?>("FirstTriggered")
+                        .HasColumnType("INTEGER");
 
                     b.Property<bool>("IsRecurringJob")
                         .HasColumnType("INTEGER");
@@ -79,10 +87,16 @@ namespace Flowly.Jobs.SQLite.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("MaxRunDurationSeconds")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("RetryAttempt")
                         .HasColumnType("INTEGER");
 
                     b.Property<long?>("StartBefore")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("StartGracePeriodSeconds")
                         .HasColumnType("INTEGER");
 
                     b.Property<long?>("Started")

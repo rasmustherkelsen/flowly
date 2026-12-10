@@ -1,4 +1,4 @@
-﻿using Flowly.Jobs.Messages;
+using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
 using Flowly.Jobs.Services;
 
@@ -27,4 +27,10 @@ internal interface IJobStateRepository
     Task FailHungJobs(TimeSpan threshold);
 
     Task FailJobsNotStartedBeforeDeadline();
+
+    Task FailOverranRecurringJobs(DateTimeOffset now, CancellationToken cancellationToken = default);
+
+    Task FailMissedRecurringJobs(DateTimeOffset now, CancellationToken cancellationToken = default);
+
+    Task<bool> RemoveRecurringJob(Guid jobIdentifier, CancellationToken cancellationToken = default);
 }

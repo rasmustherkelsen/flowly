@@ -27,14 +27,15 @@ public static class RecurringJobHandlerRegistrationExtensions
     /// <typeparam name="TRecurringJob">The recurring job handler type. Must inherit <see cref="RecurringJobHandler" />.</typeparam>
     /// <returns>The same <see cref="IFlowlyBuilder" /> instance for further configuration.</returns>
     /// <exception cref="InvalidOperationException">
-    ///     Thrown when the recurring job execution lane queue has the name of a message stream registered on the same provider in this service (by
-    ///     <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order, including through
-    ///     <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
+    ///     Thrown when the recurring job has no CRON expression, sets a negative <see cref="RecurringJobAttribute.MaxRunMinutes" /> or
+    ///     <see cref="RecurringJobAttribute.StartGraceMinutes" />, sets a non-positive <see cref="RecurringJobHandlerOptions.MaxRunDuration" />
+    ///     or <see cref="RecurringJobHandlerOptions.StartGracePeriod" />, or when its execution lane queue has the name of a message stream
+    ///     registered on the same provider in this service (by <c>AddMessageRecorder</c> or <c>AddMessageStreamHandler</c>, in either order,
+    ///     including through <see cref="QueueNameAttribute" />): a stream and a queue cannot share a name on one provider. The message names both
     ///     registrations and the provider.
     /// </exception>
     public static IFlowlyBuilder AddRecurringJob<TRecurringJob>(this IFlowlyBuilder flowlyBuilder) where TRecurringJob : RecurringJobHandler
     {
-        var resolvedOptions = RecurringJobHandlerOptionsResolver.Resolve<TRecurringJob>();
         var clientRegistry = ProviderNameResolver.GetRegistry(flowlyBuilder.Services);
         var primaryProviderName = clientRegistry.PrimaryProviderName;
         clientRegistry.GetClient<IMessageBusClient>(primaryProviderName);
@@ -44,6 +45,7 @@ public static class RecurringJobHandlerRegistrationExtensions
             .AddQueue(primaryProviderName, executionLaneQueueName, $"AddRecurringJob<{typeof(TRecurringJob).Name}>() (execution lane)");
 
         using var serviceProvider = flowlyBuilder.Services.BuildServiceProvider();
+        var resolvedOptions = RecurringJobHandlerOptionsResolver.Resolve<TRecurringJob>(serviceProvider, flowlyBuilder.Configuration);
         var queueRegistrar = serviceProvider.GetRequiredService<IQueueRegistrar>();
         
         queueRegistrar.Register(
@@ -56,7 +58,12 @@ public static class RecurringJobHandlerRegistrationExtensions
             .AddSingleton(new RecurringJobHandlerBackgroundService<TRecurringJob>.RecurringJobSettings(
                 resolvedOptions.JobDescription,
                 typeof(TRecurringJob).Name,
-                resolvedOptions.CronExpression))
+                resolvedOptions.CronExpression)
+            {
+                MaxRunDuration = resolvedOptions.MaxRunDuration,
+                StartGracePeriod = resolvedOptions.StartGracePeriod,
+                Enabled = resolvedOptions.Enabled
+            })
             .AddHostedService<RecurringJobHandlerBackgroundService<TRecurringJob>>()
             .AddScoped<TRecurringJob>();
 

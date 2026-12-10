@@ -128,12 +128,42 @@ public class RecurringJobHandlerRegistrationExtensionsTests
 
             Assert.Contains(manifest.Queues, q => q.QueueName == "flowlysys-recurring-jobs" && q.RequiresSession);
         }
+
+        [Fact]
+        public void WithConfigurationInjectedConfigure_WiresResolvedSettings()
+        {
+            var services = new ServiceCollection();
+            var registry = new FakeMessageBusClientRegistry(new FakeMessageBusClient(), "primary");
+            services.AddSingleton<IMessageBusClientRegistry>(registry);
+            services.AddSingleton(new ProviderQueueManifest("primary", true, "Fake"));
+            services.AddSingleton<IQueueRegistrar, QueueRegistrar>();
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Jobs:Configured:Cron"] = "*/10 * * * *",
+                    ["Jobs:Configured:Enabled"] = "false"
+                })
+                .Build();
+            var builder = new StubFlowlyBuilder(services, configuration);
+
+            builder.AddRecurringJob<ConfiguredRecurringJob>();
+
+            var settings = builder.Services
+                .Where(s => s.ServiceType == typeof(RecurringJobHandlerBackgroundService<ConfiguredRecurringJob>.RecurringJobSettings))
+                .Select(s => (RecurringJobHandlerBackgroundService<ConfiguredRecurringJob>.RecurringJobSettings)s.ImplementationInstance!)
+                .Single();
+
+            Assert.Equal("*/10 * * * *", settings.CronExpression);
+            Assert.Equal(TimeSpan.FromMinutes(45), settings.MaxRunDuration);
+            Assert.Equal(TimeSpan.FromMinutes(20), settings.StartGracePeriod);
+            Assert.False(settings.Enabled);
+        }
     }
 
-    private sealed class StubFlowlyBuilder(IServiceCollection services) : IFlowlyBuilder
+    private sealed class StubFlowlyBuilder(IServiceCollection services, IConfiguration? configuration = null) : IFlowlyBuilder
     {
         public IServiceCollection Services => services;
-        public IConfiguration Configuration => new ConfigurationBuilder().Build();
+        public IConfiguration Configuration => configuration ?? new ConfigurationBuilder().Build();
         public ITopologyNameResolver TopologyNameResolver => new KebabCaseTopologyNameResolver();
     }
 
@@ -144,6 +174,19 @@ public class RecurringJobHandlerRegistrationExtensionsTests
         {
             return Task.CompletedTask;
         }
+    }
+
+    private class ConfiguredRecurringJob(IConfiguration configuration) : RecurringJobHandler
+    {
+        public override void Configure(RecurringJobHandlerOptions options)
+        {
+            options.CronExpression = configuration["Jobs:Configured:Cron"] ?? "0 * * * *";
+            options.MaxRunDuration = TimeSpan.FromMinutes(45);
+            options.StartGracePeriod = TimeSpan.FromMinutes(20);
+            options.Enabled = !string.Equals(configuration["Jobs:Configured:Enabled"], "false", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public override Task Handle(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     [QueueName("flowlysys-recurring-jobs")]

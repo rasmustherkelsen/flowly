@@ -31,6 +31,7 @@ export interface RecurringJobInfo {
   created: string;
   lastStarted: string | null;
   lastCompleted: string | null;
+  enabled: boolean;
 }
 
 export interface DeadLetter {

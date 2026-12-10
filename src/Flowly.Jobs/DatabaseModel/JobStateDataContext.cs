@@ -14,6 +14,12 @@ internal class JobStateDataContext(DbContextOptions<JobStateDataContext> options
             .HasConversion<EnumToStringConverter<JobState>>()
             .HasMaxLength(50);
 
+        // Existing recurring jobs stay enabled; the sentinel makes EF send false explicitly instead of the database default.
+        modelBuilder.Entity<Job>()
+            .Property(x => x.Enabled)
+            .HasDefaultValue(true)
+            .HasSentinel(true);
+
         if (Database.ProviderName == "Microsoft.EntityFrameworkCore.Sqlite")
         {
             var converter = new DateTimeOffsetToBinaryConverter();

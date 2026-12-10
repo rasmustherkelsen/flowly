@@ -8,7 +8,7 @@ Flowly is a queue-based messaging abstraction for .NET. It sits between your app
 
 ## Dashboard
 
-Flowly ships an embedded management dashboard at `/flowly` — inspect job history, browse dead letters, trigger recurring jobs, and submit messages, events, calls and jobs directly from the browser (message stream submitters registered with `AddMessageRecorder<T>()` are not offered on the submit page). OAuth2/OIDC authentication (Azure Entra ID, Google, or any OpenID Connect provider) is opt-in via `AddFlowlyDashboard(options => options.Authentication = new OAuthAuthenticationOptions(...))`, with optional role and policy restrictions to separate read-only viewers from users who can submit messages. See the [Dashboard Authentication guide](docs/dashboard-authentication.md) for step-by-step Azure Entra ID and Google setup.
+Flowly ships an embedded management dashboard at `/flowly` — inspect job history, browse dead letters, trigger and remove recurring jobs, and submit messages, events, calls and jobs directly from the browser (message stream submitters registered with `AddMessageRecorder<T>()` are not offered on the submit page). OAuth2/OIDC authentication (Azure Entra ID, Google, or any OpenID Connect provider) is opt-in via `AddFlowlyDashboard(options => options.Authentication = new OAuthAuthenticationOptions(...))`, with optional role and policy restrictions to separate read-only viewers from users who can submit messages. See the [Dashboard Authentication guide](docs/dashboard-authentication.md) for step-by-step Azure Entra ID and Google setup.
 
 The jobs page filters by submitter (with suggestions from the submitters of tracked jobs), correlation id, job type and state, and pages through the results; filtering and paging run in the database. Its Groups view lists the job groups (one row per correlation id and job type) with a progress bar and a count per state ("40 of 100 done"); clicking a group shows its jobs. Everyone allowed into the Dashboard sees every job and submitter: per-user job views belong in the host application (see [Query jobs, groups and submitters](#query-jobs-groups-and-submitters)). A job queued from the submit page gets its submitter from the registered `IJobSubmitterIdentityProvider` (for example `AddJobSubmitterIdentity(...)`), the same value the application stores for its own jobs, and has no submitter when none is registered; the Dashboard never sets a correlation id.
 
@@ -1581,9 +1581,41 @@ A database or broker that becomes unavailable while the host runs does not stop 
 
 Job state changes that the tracking service receives while the database is unavailable are retried: the internal state handlers (create, start, completion, failure, custom state and alive signals) retry a failed message every 10 seconds, up to 60 times (about 10 minutes), before it ends up in the dead letter queue of Flowly's internal queues. Retried messages can arrive after later ones; the tracking applies them in the right order, also for recurring jobs, where a delayed start or completion of an earlier run does not overwrite a later run. A database outage longer than about 10 minutes still dead-letters the messages received during it, and the affected records stay as they were.
 
+### Failure detection
+
+With job state tracking, a run of a recurring job ends `Failed` in three ways, each reported as a [failure event](#failure-events):
+
+- **The handler throws.** The run is `Failed` with the exception message (failure kind `handler`).
+- **The run takes too long.** The job maintenance service (once a minute) fails a run that is still `Started` after its maximum run duration, with the fault reason `The scheduled run exceeded its maximum run duration` (failure kind `hung`). The default is 30 minutes. Marking it only changes the record: the handler keeps running, and when it completes the run is recorded `Completed` and a recovery event is reported. A later run is triggered by the next CRON tick as usual and waits on the execution lane until the overrunning run has returned.
+- **The run does not start.** A run whose first trigger was sent more than the start grace period ago and that has still not started (the service with the handler is down, the trigger queue is not consumed) is failed with the fault reason `The scheduled run did not start` (failure kind `missed`). The default is 15 minutes. The run's trigger record is cleared, so the next CRON tick triggers it again; re-sent triggers of the same run do not restart the grace period.
+
+Set the limits per job, in whole minutes on the attribute or as a `TimeSpan` in `Configure` (which wins over the attribute). Zero minutes on the attribute keeps the default; a negative value, or a `TimeSpan` that is not positive, throws at registration.
+
+```csharp
+[RecurringJob("Nightly Report", "0 2 * * *", MaxRunMinutes = 120, StartGraceMinutes = 30)]
+public class NightlyReportJob : RecurringJobHandler { ... }
+
+public class ImportJob(IConfiguration configuration) : RecurringJobHandler
+{
+    public override void Configure(RecurringJobHandlerOptions options)
+    {
+        options.CronExpression = "*/15 * * * *";
+        options.MaxRunDuration = TimeSpan.FromMinutes(10);
+        options.Enabled = configuration.GetValue("Jobs:Import:Enabled", true);
+    }
+    ...
+}
+```
+
+**Disabling a job.** `options.Enabled = false` keeps the job registered but stops scheduling it: the service records the job as disabled, does not consume its execution lane, and the scheduler and failure detection skip it, so a disabled job never raises an alert. The dashboard shows it with a *Disabled* chip and does not offer *Run now*. Set it back to `true` and restart the service to schedule it again.
+
+**Removing a job.** A recurring job stays in the database after its handler is deleted from the code, and its runs would keep being triggered and reported as missed. Remove it on the dashboard's Recurring Jobs page, with `DELETE {pathPrefix}/api/recurring-jobs/{jobId}`, or with `IJobTrackingService.RemoveRecurringJob(jobId)`; this deletes the job and its history. A service that still registers the job adds it again when it starts, so remove the handler first.
+
+Upgrading adds a database migration (`RecurringJobFailureDetection`: the columns `FirstTriggered`, `MaxRunDurationSeconds`, `StartGracePeriodSeconds` and `Enabled` on `Jobs`), applied at startup unless `enableMigrations: false`. Existing recurring jobs get the defaults and are enabled; the settings are stored again each time the service with the handler starts.
+
 ### Job state integration
 
-If `AddJobStateTracking` is configured, recurring jobs are tracked in the database alongside regular jobs. Recurring jobs do not support retry or dead letter tracking — if a run fails, the next CRON tick triggers a new attempt.
+If `AddJobStateTracking` is configured, recurring jobs are tracked in the database alongside regular jobs. Recurring jobs do not support retry or dead letter tracking — if a run fails, the next CRON tick triggers a new attempt. A failed run is reported as a [failure event](#failure-events) like any other job.
 
 ---
 
@@ -2244,8 +2276,35 @@ All metrics use the meter name `"Flowly"` and follow the `messaging.*` semantic 
 | `flowly.deadletter.discarded` | Counter | Dead letters discarded |
 | `flowly.deadletter.cleanup.pending_purged` | Counter | Pending dead letters purged by retention cleanup (each purged message also gets its own `flowly.deadletter.discard` span, linked to the original trace, and increments `flowly.deadletter.discarded`) |
 | `flowly.deadletter.cleanup.requeued_purged` | Counter | Stale Requeued audit rows purged by retention cleanup |
+| `flowly.deadletter.recorded` | Counter | Dead letters newly stored by dead letter tracking, tagged `messaging.destination.name` (the queue, or `topic/subscription`). See [Failure events](#failure-events) |
 | `flowly.job.failed` | Gauge | Jobs in the Failed state |
 | `flowly.job.running` | Gauge | Jobs in the Started state |
+| `flowly.job.failure_recorded` | Counter | Jobs and recurring job runs that entered the `Failed` state, tagged `flowly.job.type` and `flowly.failure.kind`. See [Failure events](#failure-events) |
+| `flowly.job.hung_recovered` | Counter | Jobs marked failed as hung, and recurring runs marked failed for exceeding their maximum run duration, that later showed they were still working, tagged `flowly.job.type` |
+
+### Failure events
+
+The service that runs job state tracking or dead letter tracking reports every new failure once, as a structured log event and a counter, so an alert can fire on the event instead of polling the database. The log events are written whether or not telemetry is enabled; the counters need `EnableTelemetry` and the `"Flowly"` meter.
+
+| Event (`FlowlyEvent`) | Level | Log category | When | Properties |
+|---|---|---|---|---|
+| `flowly.job.failure_recorded` | Warning | `Flowly.Jobs.Telemetry.JobFailureEvents` | A job, or a run of a recurring job, enters the `Failed` state. A failure reported again for a job that is already `Failed` is not reported twice | `FlowlyJobId`, `FlowlyJobType`, `FlowlyFailureKind`, `FlowlyRecurring`, `FlowlyEndedAttempt` |
+| `flowly.job.hung_recovered` | Information | `Flowly.Jobs.Telemetry.JobFailureEvents` | A job failed as hung returns to `Started` on a later alive signal or completes, or an overrunning recurring run completes | `FlowlyJobId`, `FlowlyJobType`, `FlowlyRecurring` |
+| `flowly.deadletter.recorded` | Warning | `Flowly.DeadLetters.Telemetry.DeadLetterEvents` | A dead letter is stored for the first time (a message read again from the dead letter queue is not reported twice) | `FlowlyMessageId`, `FlowlyProvider`, `FlowlyDestination` |
+
+The failure kind (`FlowlyFailureKind` on the log event, `flowly.failure.kind` on the counter) says why the job failed:
+
+| Kind | Cause |
+|---|---|
+| `handler` | The handler threw on its last attempt (a job after its retries, a recurring run at once) |
+| `deserialization` | The job message body could not be read |
+| `start_deadline` | The job did not start before its [start deadline](#job-lifecycle) |
+| `send_failed` | `QueueJob` could not send the job message |
+| `hung` | No sign of life for 30 minutes, or a recurring run exceeded its maximum run duration |
+| `missed` | A recurring run did not start within its start grace period |
+| `unknown` | Reported by a job service of an older Flowly version |
+
+The events carry identifiers only, never the fault reason, the dead-letter reason or the message body, which can hold exception text or personal data; look those up on the dashboard. Each event is reported by the tracking service that records the change; with several tracking instances each change is still reported once. Alert on the events of the tracking host, for example with an Application Insights log alert on `customDimensions.FlowlyEvent`, and throttle notifications in the alert rule: a job type that keeps failing reports every failed job.
 
 ### Traces
 
