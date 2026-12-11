@@ -73,6 +73,21 @@ public class DeadLetterReceivedMessageTests
             Assert.Null(deadLetterReceivedMessage.DeadLetterReason);
             Assert.Null(deadLetterReceivedMessage.DeadLetterErrorDescription);
         }
+
+        [Fact]
+        public void WithEmptyOrWhitespaceMessageId_GeneratesDistinctGuidMessageIds()
+        {
+            var firstMessage = new DeadLetterReceivedMessage(ServiceBusModelFactory.ServiceBusReceivedMessage(
+                body: BinaryData.FromString("body-1"),
+                messageId: string.Empty));
+            var secondMessage = new DeadLetterReceivedMessage(ServiceBusModelFactory.ServiceBusReceivedMessage(
+                body: BinaryData.FromString("body-2"),
+                messageId: "   "));
+
+            Assert.True(Guid.TryParse(firstMessage.MessageId, out _));
+            Assert.True(Guid.TryParse(secondMessage.MessageId, out _));
+            Assert.NotEqual(firstMessage.MessageId, secondMessage.MessageId);
+        }
     }
 
     public class RawBody

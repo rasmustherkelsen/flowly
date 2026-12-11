@@ -138,6 +138,48 @@ public class DeadLetterRepositoryTests
         }
 
         [Fact]
+        public async Task WithBlankMessageIdsInSameBatch_PersistsEachMessageUnderDistinctGeneratedIds()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var deadLetterEvents = new FakeDeadLetterEvents();
+            var deadLetterRepository = new DeadLetterRepository(factory, deadLetterEvents);
+
+            await deadLetterRepository.SaveBatch(
+                [
+                    new FakeDeadLetterMessage { MessageId = string.Empty, RawBody = "first" },
+                    new FakeDeadLetterMessage { MessageId = "   ", RawBody = "second" }
+                ],
+                "primary",
+                "orders");
+
+            await using var context = await factory.CreateDbContextAsync();
+            var deadLetters = await context.DeadLetters.ToListAsync();
+            Assert.Equal(2, deadLetters.Count);
+            Assert.All(deadLetters, d => Assert.True(Guid.TryParse(d.MessageId, out _)));
+            Assert.Equal(2, deadLetters.Select(d => d.MessageId).Distinct().Count());
+            Assert.Equal(["first", "second"], deadLetters.Select(d => d.MessageBody).Order());
+            Assert.Equal(2, deadLetterEvents.Recorded.Count);
+        }
+
+        [Fact]
+        public async Task WithBlankMessageIdsAcrossBatches_PersistsEachMessageWithoutColliding()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var deadLetterEvents = new FakeDeadLetterEvents();
+            var deadLetterRepository = new DeadLetterRepository(factory, deadLetterEvents);
+
+            await deadLetterRepository.SaveBatch([new FakeDeadLetterMessage { MessageId = string.Empty, RawBody = "first" }], "primary", "orders");
+            await deadLetterRepository.SaveBatch([new FakeDeadLetterMessage { MessageId = string.Empty, RawBody = "second" }], "primary", "orders");
+
+            await using var context = await factory.CreateDbContextAsync();
+            var deadLetters = await context.DeadLetters.ToListAsync();
+            Assert.Equal(2, deadLetters.Count);
+            Assert.All(deadLetters, d => Assert.True(Guid.TryParse(d.MessageId, out _)));
+            Assert.Equal(["first", "second"], deadLetters.Select(d => d.MessageBody).Order());
+            Assert.Equal(2, deadLetterEvents.Recorded.Count);
+        }
+
+        [Fact]
         public async Task StoresApplicationPropertiesAsJson()
         {
             using var factory = new SqliteDbContextFactory();

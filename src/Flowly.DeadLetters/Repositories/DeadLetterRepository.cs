@@ -223,26 +223,31 @@ internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> con
     {
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
 
-        var incomingIds = messages.Select(m => m.MessageId).ToHashSet();
+        var resolvedMessages = messages
+            .Select(m => (MessageId: ResolveMessageId(m.MessageId), Message: m))
+            .ToList();
+
+        var incomingIds = resolvedMessages.Select(m => m.MessageId).ToHashSet();
         var existingIds = await context.DeadLetters
+            .AsNoTracking()
             .Where(d => incomingIds.Contains(d.MessageId))
             .Select(d => d.MessageId)
             .ToHashSetAsync(cancellationToken);
 
-        var newDeadLetters = messages
+        var newDeadLetters = resolvedMessages
             .DistinctBy(m => m.MessageId)
             .Where(m => !existingIds.Contains(m.MessageId))
-            .Select(message => new DeadLetter
+            .Select(entry => new DeadLetter
             {
-                MessageId = message.MessageId,
+                MessageId = entry.MessageId,
                 ProviderName = providerName,
                 QueueName = queueName,
                 SubscriptionName = subscriptionName,
-                MessageBody = message.RawBody,
-                MessageProperties = JsonSerializer.Serialize(message.ApplicationProperties),
-                DeadLetteredAt = message.EnqueuedTime,
-                DeadLetterReason = message.DeadLetterReason,
-                DeadLetterErrorDescription = message.DeadLetterErrorDescription
+                MessageBody = entry.Message.RawBody,
+                MessageProperties = JsonSerializer.Serialize(entry.Message.ApplicationProperties),
+                DeadLetteredAt = entry.Message.EnqueuedTime,
+                DeadLetterReason = entry.Message.DeadLetterReason,
+                DeadLetterErrorDescription = entry.Message.DeadLetterErrorDescription
             })
             .ToList();
 
@@ -257,4 +262,7 @@ internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> con
             }
         }
     }
+
+    private static string ResolveMessageId(string? messageId)
+        => string.IsNullOrWhiteSpace(messageId) ? Guid.NewGuid().ToString() : messageId;
 }

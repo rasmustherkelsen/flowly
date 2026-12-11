@@ -9,7 +9,9 @@ internal class RabbitMqDeadLetterReceivedMessage : IDeadLetterMessage
     public RabbitMqDeadLetterReceivedMessage(ulong deliveryTag, ReadOnlyMemory<byte> body, IReadOnlyBasicProperties properties)
     {
         DeliveryTag = deliveryTag;
-        MessageId = properties.MessageId ?? string.Empty;
+        MessageId = string.IsNullOrWhiteSpace(properties.MessageId)
+            ? Guid.NewGuid().ToString()
+            : properties.MessageId;
         RawBody = Encoding.UTF8.GetString(body.Span);
 
         var appProps = new Dictionary<string, object>();
