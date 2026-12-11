@@ -10,7 +10,7 @@ internal sealed record QueueDiscoveryQueue(
 
 internal sealed record QueueDiscoveryEvent(
     string TopicName,
-    string SubscriptionName,
+    string? SubscriptionName,
     string ProviderName,
     TimeSpan DefaultMessageTimeToLive,
     bool DeadLetterOnMessageExpiration);

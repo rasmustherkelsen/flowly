@@ -37,6 +37,10 @@ namespace Flowly.AzureServiceBus;
 /// </remarks>
 internal sealed class AzureServiceBusHealthCheck(string host, int port) : IHealthCheck
 {
+    internal string Host => host;
+
+    internal int Port => port;
+
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
         try

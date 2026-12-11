@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 using Azure.Messaging.ServiceBus;
 using Flowly.Transport;
 
@@ -7,8 +8,8 @@ namespace Flowly.AzureServiceBus;
 internal static class ServiceBusReceivedMessagePropertiesMapper
 {
     public static MessageProperties Map(ServiceBusReceivedMessage message) => new(
-        message.MessageId,
-        message.CorrelationId,
+        message.MessageId ?? string.Empty,
+        message.CorrelationId ?? string.Empty,
         SessionId: message.SessionId,
         RetryCount: GetRetryCount(message.ApplicationProperties),
         Traceparent: GetStringProperty(message.ApplicationProperties, "traceparent"),
@@ -43,6 +44,8 @@ internal static class ServiceBusReceivedMessagePropertiesMapper
         {
             long l => DateTimeOffset.FromUnixTimeMilliseconds(l),
             int i => DateTimeOffset.FromUnixTimeMilliseconds(i),
+            byte[] b when long.TryParse(Encoding.UTF8.GetString(b), out var parsed) => DateTimeOffset.FromUnixTimeMilliseconds(parsed),
+            string s when long.TryParse(s, out var parsed) => DateTimeOffset.FromUnixTimeMilliseconds(parsed),
             _ => null
         };
     }

@@ -74,7 +74,7 @@ internal static class HostBasedQueueDiscovery
         }
     }
 
-    private static (IReadOnlyList<QueueDiscoveryQueue> Queues, IReadOnlyList<QueueDiscoveryEvent> Events) ParseOutput(string outputFile, string? providerNameFilter)
+    internal static (IReadOnlyList<QueueDiscoveryQueue> Queues, IReadOnlyList<QueueDiscoveryEvent> Events) ParseOutput(string outputFile, string? providerNameFilter)
     {
         var json = File.ReadAllText(outputFile);
         var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
@@ -138,7 +138,7 @@ internal static class HostBasedQueueDiscovery
 
         return filtered
             .GroupBy(
-                e => $"{e.TopicName.ToLowerInvariant()}|{e.SubscriptionName.ToLowerInvariant()}",
+                e => $"{e.TopicName.ToLowerInvariant()}|{e.SubscriptionName?.ToLowerInvariant() ?? string.Empty}",
                 StringComparer.OrdinalIgnoreCase)
             .Select(group =>
             {
@@ -201,7 +201,7 @@ internal static class HostBasedQueueDiscovery
 
     private sealed record HostDiscoveredEvent(
         string TopicName,
-        string SubscriptionName,
+        string? SubscriptionName,
         string ProviderName,
         bool IsPrimary,
         string? DefaultMessageTimeToLive,

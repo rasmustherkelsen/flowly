@@ -24,7 +24,31 @@ internal class MessageBusSender(ServiceBusSender serviceBusSender, long? maxMess
             MessageId = Guid.NewGuid().ToString()
         };
 
-        foreach (var (key, value) in applicationProperties) message.ApplicationProperties[key] = value;
+        foreach (var (key, value) in applicationProperties)
+        {
+            if (!DeadLetterReceivedMessage.IsBrokerDeadLetterProperty(key))
+            {
+                message.ApplicationProperties[key] = value;
+            }
+        }
+
+        if (Activity.Current?.Id is { } traceparent)
+        {
+            message.ApplicationProperties["traceparent"] = traceparent;
+
+            if (Activity.Current.TraceStateString is { Length: > 0 } tracestate)
+                message.ApplicationProperties["tracestate"] = tracestate;
+            else
+                message.ApplicationProperties.Remove("tracestate");
+        }
+
+        if (extraApplicationProperties is not null)
+        {
+            foreach (var (key, value) in extraApplicationProperties)
+            {
+                message.ApplicationProperties[key] = value;
+            }
+        }
 
         ValidateMessageSize(message);
 

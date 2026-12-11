@@ -116,7 +116,16 @@ public static class AzureServiceBusRegistration
         var serviceBusClient = new ServiceBusClient(fullyQualifiedNamespace, credential);
         var adminClient = new ServiceBusAdministrationClient(fullyQualifiedNamespace, credential);
 
-        return flowlyBuilder.RegisterAzureServiceBusClients(serviceBusClient, adminClient, name, createTopology, enableHealthCheck, fullyQualifiedNamespace, ProductionPort, maxMessageSizeBytes);
+        return flowlyBuilder.RegisterAzureServiceBusClients(
+            serviceBusClient,
+            adminClient,
+            name,
+            createTopology,
+            enableHealthCheck,
+            serviceBusClient.FullyQualifiedNamespace,
+            ProductionPort,
+            maxMessageSizeBytes,
+            isEmulator: false);
     }
 
     private static IFlowlyBuilder RegisterAzureServiceBus(
@@ -134,9 +143,19 @@ public static class AzureServiceBusRegistration
         var adminClient = new ServiceBusAdministrationClient(connectionString);
 
         var isEmulator = connectionString.Contains("UseDevelopmentEmulator=true", StringComparison.OrdinalIgnoreCase);
-        var port = isEmulator ? EmulatorPort : ProductionPort;
+        var endpointPort = ServiceBusConnectionStringProperties.Parse(connectionString).Endpoint.Port;
+        var port = endpointPort > 0 ? endpointPort : (isEmulator ? EmulatorPort : ProductionPort);
 
-        return flowlyBuilder.RegisterAzureServiceBusClients(serviceBusClient, adminClient, name, createTopology, enableHealthCheck, serviceBusClient.FullyQualifiedNamespace, port, maxMessageSizeBytes);
+        return flowlyBuilder.RegisterAzureServiceBusClients(
+            serviceBusClient,
+            adminClient,
+            name,
+            createTopology,
+            enableHealthCheck,
+            serviceBusClient.FullyQualifiedNamespace,
+            port,
+            maxMessageSizeBytes,
+            isEmulator);
     }
 
     private static bool IsDiscoveryMode() =>
@@ -178,7 +197,8 @@ public static class AzureServiceBusRegistration
         bool enableHealthCheck,
         string host,
         int port,
-        long? maxMessageSizeBytes)
+        long? maxMessageSizeBytes,
+        bool isEmulator)
     {
         var services = flowlyBuilder.Services;
         var clientRegistry = ProviderNameResolver.GetRegistry(services);
@@ -190,7 +210,7 @@ public static class AzureServiceBusRegistration
             "Secondary Azure Service Bus providers must have an explicit name. Pass name: \"...\" to UseAzureServiceBus().");
 
         var messageBusClient = new MessageBusClient(serviceBusClient, adminClient, maxMessageSizeBytes);
-        var topologyCreator = new MessagingTopologyCreator(serviceBusClient, adminClient);
+        var topologyCreator = new MessagingTopologyCreator(serviceBusClient, adminClient, isEmulator);
 
         clientRegistry.Register(effectiveName, messageBusClient, createTopology);
         services.AddSingleton<IHostedService>(new AzureServiceBusConnectionLifetime(messageBusClient));

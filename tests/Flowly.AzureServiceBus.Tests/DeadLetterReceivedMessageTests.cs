@@ -33,6 +33,36 @@ public class DeadLetterReceivedMessageTests
         }
 
         [Fact]
+        public void ExcludesBrokerDeadLetterPropertiesFromApplicationPropertiesCaseInsensitively()
+        {
+            var applicationProperties = new Dictionary<string, object>
+            {
+                ["custom"] = "value",
+                ["flowly-retry-count"] = 3,
+                ["DeadLetterReason"] = "max-delivery-count-exceeded",
+                ["DeadLetterErrorDescription"] = "handler kept throwing",
+                ["deadletterreason"] = "lowercase-reason",
+                ["DEADLETTERERRORDESCRIPTION"] = "uppercase-description"
+            };
+            var serviceBusReceivedMessage = ServiceBusModelFactory.ServiceBusReceivedMessage(
+                body: BinaryData.FromString("raw-body-contents"),
+                messageId: "msg-123",
+                properties: applicationProperties);
+
+            var deadLetterReceivedMessage = new DeadLetterReceivedMessage(serviceBusReceivedMessage);
+
+            Assert.Equal("max-delivery-count-exceeded", deadLetterReceivedMessage.DeadLetterReason);
+            Assert.Equal("handler kept throwing", deadLetterReceivedMessage.DeadLetterErrorDescription);
+            Assert.Equal(2, deadLetterReceivedMessage.ApplicationProperties.Count);
+            Assert.Equal("value", deadLetterReceivedMessage.ApplicationProperties["custom"]);
+            Assert.Equal(3, deadLetterReceivedMessage.ApplicationProperties["flowly-retry-count"]);
+            Assert.False(deadLetterReceivedMessage.ApplicationProperties.ContainsKey("DeadLetterReason"));
+            Assert.False(deadLetterReceivedMessage.ApplicationProperties.ContainsKey("DeadLetterErrorDescription"));
+            Assert.False(deadLetterReceivedMessage.ApplicationProperties.ContainsKey("deadletterreason"));
+            Assert.False(deadLetterReceivedMessage.ApplicationProperties.ContainsKey("DEADLETTERERRORDESCRIPTION"));
+        }
+
+        [Fact]
         public void WithNoDeadLetterReason_PropertiesAreNull()
         {
             var serviceBusReceivedMessage = ServiceBusModelFactory.ServiceBusReceivedMessage(

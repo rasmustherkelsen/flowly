@@ -117,6 +117,20 @@ public class ReceivedMessageTests
 
             await Assert.ThrowsAsync<ServiceBusException>(() => receivedMessage.Complete());
         }
+
+        [Fact]
+        public async Task WhenIsReceiveAndDeleteIsTrue_DoesNotCallReceiverCompleteMessage()
+        {
+            var serviceBusReceivedMessage = ServiceBusModelFactory.ServiceBusReceivedMessage();
+            var fakeServiceBusReceiver = new FakeServiceBusReceiver();
+            var receivedMessage = new ReceivedMessage<OrderPlaced>(
+                new ProcessMessageEventArgs(serviceBusReceivedMessage, fakeServiceBusReceiver, CancellationToken.None),
+                isReceiveAndDelete: true);
+
+            await receivedMessage.Complete();
+
+            Assert.Equal(0, fakeServiceBusReceiver.CompleteMessageCallCount);
+        }
     }
 
     public class DeadLetter
@@ -157,6 +171,20 @@ public class ReceivedMessageTests
             var receivedMessage = new ReceivedMessage<OrderPlaced>(new ProcessMessageEventArgs(serviceBusReceivedMessage, fakeServiceBusReceiver, CancellationToken.None));
 
             await Assert.ThrowsAsync<ServiceBusException>(() => receivedMessage.DeadLetter("bad-message"));
+        }
+
+        [Fact]
+        public async Task WhenIsReceiveAndDeleteIsTrue_DoesNotCallReceiverDeadLetterMessage()
+        {
+            var serviceBusReceivedMessage = ServiceBusModelFactory.ServiceBusReceivedMessage();
+            var fakeServiceBusReceiver = new FakeServiceBusReceiver();
+            var receivedMessage = new ReceivedMessage<OrderPlaced>(
+                new ProcessMessageEventArgs(serviceBusReceivedMessage, fakeServiceBusReceiver, CancellationToken.None),
+                isReceiveAndDelete: true);
+
+            await receivedMessage.DeadLetter("bad-message");
+
+            Assert.Equal(0, fakeServiceBusReceiver.DeadLetterMessageCallCount);
         }
     }
 

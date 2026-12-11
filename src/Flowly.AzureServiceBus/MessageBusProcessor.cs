@@ -11,7 +11,7 @@ internal class MessageBusProcessor<TMessage>(ServiceBusProcessor processor) : IM
     private readonly EventHandlerAdapterRegistry<Func<IReceivedMessage<TMessage>, CancellationToken, Task>, ProcessMessageEventArgs> _processMessageAdapters =
         new(handler => async args =>
         {
-            var received = new ReceivedMessage<TMessage>(args);
+            var received = new ReceivedMessage<TMessage>(args, processor.ReceiveMode == ServiceBusReceiveMode.ReceiveAndDelete);
             await handler(received, args.CancellationToken).ConfigureAwait(false);
         });
 

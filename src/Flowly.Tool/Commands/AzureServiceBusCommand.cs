@@ -65,12 +65,17 @@ internal static class AzureServiceBusCommand
 
             foreach (var @event in eventDefinitions)
             {
-                Console.WriteLine($"[topic] {@event.TopicName} / {@event.SubscriptionName}");
+                Console.WriteLine(FormatEventLine(@event));
             }
         }));
 
         return command;
     }
+
+    internal static string FormatEventLine(QueueDiscoveryEvent @event) =>
+        string.IsNullOrWhiteSpace(@event.SubscriptionName)
+            ? $"[topic] {@event.TopicName}"
+            : $"[topic] {@event.TopicName} / {@event.SubscriptionName}";
 
     private static Command BuildEmulatorConfigCommand(SharedOptions shared)
     {

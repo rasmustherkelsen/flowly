@@ -41,7 +41,7 @@ internal class CommandLineParserHostedService(IEnumerable<ProviderQueueManifest>
         var eventEntries = manifests
             .SelectMany(m => m.Events.Select(e => new EventDiscoveryEntry(
                 e.TopicName,
-                e.SubscriptionName!,
+                e.SubscriptionName,
                 m.ProviderName,
                 m.IsPrimary,
                 e.DefaultMessageTimeToLive?.ToString("c"),
@@ -81,7 +81,7 @@ internal class CommandLineParserHostedService(IEnumerable<ProviderQueueManifest>
 
     private sealed record EventDiscoveryEntry(
         string TopicName,
-        string SubscriptionName,
+        string? SubscriptionName,
         string ProviderName,
         bool IsPrimary,
         string? DefaultMessageTimeToLive,

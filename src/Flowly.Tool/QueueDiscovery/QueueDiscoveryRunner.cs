@@ -77,7 +77,7 @@ internal static class QueueDiscoveryRunner
 
             foreach (var eventDefinition in result.EventDefinitions)
             {
-                var key = $"{eventDefinition.TopicName.ToLowerInvariant()}|{eventDefinition.SubscriptionName.ToLowerInvariant()}";
+                var key = $"{eventDefinition.TopicName.ToLowerInvariant()}|{eventDefinition.SubscriptionName?.ToLowerInvariant() ?? string.Empty}";
                 eventDefinitions.TryAdd(key, eventDefinition);
             }
         }

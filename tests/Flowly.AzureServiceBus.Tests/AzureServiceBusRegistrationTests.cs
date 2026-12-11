@@ -1,10 +1,14 @@
+using System.Net;
+using System.Net.Sockets;
 using Azure.Core;
 using Flowly.MessageInfrastructure;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 
 namespace Flowly.AzureServiceBus.Tests;
 
@@ -25,6 +29,21 @@ public class AzureServiceBusRegistrationTests
 
         return (builder, registry);
     }
+
+    private static AzureServiceBusHealthCheck GetRegisteredHealthCheck(IServiceCollection services)
+    {
+        using var serviceProvider = services.BuildServiceProvider();
+        var registration = Assert.Single(serviceProvider.GetRequiredService<IOptions<HealthCheckServiceOptions>>().Value.Registrations);
+
+        return Assert.IsType<AzureServiceBusHealthCheck>(registration.Factory(serviceProvider));
+    }
+
+    private static IMessagingTopologyCreator GetRegisteredTopologyCreator(IServiceCollection services)
+        => services
+            .Select(descriptor => descriptor.ImplementationInstance)
+            .OfType<FakeMessagingTopologyCreatorRegistry>()
+            .Single()
+            .Creators["azure-service-bus"];
 
     public class UseAzureServiceBusWithTokenCredential
     {
@@ -108,6 +127,119 @@ public class AzureServiceBusRegistrationTests
             builder.UseAzureServiceBus("testnamespace.servicebus.windows.net", new FakeTokenCredential());
 
             Assert.Single(builder.Services, s => s.ServiceType == typeof(IHostedService) && s.ImplementationInstance is AzureServiceBusConnectionLifetime);
+        }
+
+        [Fact]
+        public void WithHealthCheckEnabled_RegistersHealthCheckWithClientFullyQualifiedNamespaceAndProductionPort()
+        {
+            var (builder, _) = CreateBuilder();
+
+            builder.UseAzureServiceBus(
+                "sb://testnamespace.servicebus.windows.net/",
+                new FakeTokenCredential(),
+                enableHealthCheck: true);
+
+            var healthCheck = GetRegisteredHealthCheck(builder.Services);
+            Assert.Equal("testnamespace.servicebus.windows.net", healthCheck.Host);
+            Assert.Equal(443, healthCheck.Port);
+        }
+
+        [Fact]
+        public async Task WithNamespaceStartingWithLocalhost_DoesNotTreatTopologyCreatorAsEmulator()
+        {
+            var (builder, _) = CreateBuilder();
+
+            builder.UseAzureServiceBus("localhost-prod.servicebus.windows.net", new FakeTokenCredential());
+
+            await GetRegisteredTopologyCreator(builder.Services).CreateTopology([], CancellationToken.None);
+        }
+    }
+
+    public class UseAzureServiceBusWithConnectionString
+    {
+        [Fact]
+        public async Task WithEmulatorAndExplicitPort_ProbesConfiguredPortAndReportsHealthy()
+        {
+            using var tcpListener = TcpListener.Create(0);
+            tcpListener.Start();
+            var ephemeralPort = ((IPEndPoint)tcpListener.LocalEndpoint).Port;
+            var (builder, _) = CreateBuilder();
+
+            builder.UseAzureServiceBus(
+                $"Endpoint=sb://localhost:{ephemeralPort};SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+                enableHealthCheck: true);
+
+            var healthCheck = GetRegisteredHealthCheck(builder.Services);
+            var healthCheckResult = await healthCheck.CheckHealthAsync(new HealthCheckContext());
+
+            Assert.Equal("localhost", healthCheck.Host);
+            Assert.Equal(ephemeralPort, healthCheck.Port);
+            Assert.Equal(HealthStatus.Healthy, healthCheckResult.Status);
+        }
+
+        [Fact]
+        public void WithEmulatorAndNoExplicitPort_RegistersHealthCheckWithDefaultEmulatorPort()
+        {
+            var (builder, _) = CreateBuilder();
+
+            builder.UseAzureServiceBus(
+                "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;",
+                enableHealthCheck: true);
+
+            var healthCheck = GetRegisteredHealthCheck(builder.Services);
+            Assert.Equal("localhost", healthCheck.Host);
+            Assert.Equal(5672, healthCheck.Port);
+        }
+
+        [Fact]
+        public void WithProductionConnectionStringAndNoExplicitPort_RegistersHealthCheckWithDefaultProductionPort()
+        {
+            var (builder, _) = CreateBuilder();
+
+            builder.UseAzureServiceBus(
+                "Endpoint=sb://testnamespace.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP1=",
+                enableHealthCheck: true);
+
+            var healthCheck = GetRegisteredHealthCheck(builder.Services);
+            Assert.Equal("testnamespace.servicebus.windows.net", healthCheck.Host);
+            Assert.Equal(443, healthCheck.Port);
+        }
+
+        [Fact]
+        public void WithProductionConnectionStringAndExplicitPort_RegistersHealthCheckWithExplicitPort()
+        {
+            var (builder, _) = CreateBuilder();
+
+            builder.UseAzureServiceBus(
+                "Endpoint=sb://testnamespace.servicebus.windows.net:5671/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP1=",
+                enableHealthCheck: true);
+
+            var healthCheck = GetRegisteredHealthCheck(builder.Services);
+            Assert.Equal("testnamespace.servicebus.windows.net", healthCheck.Host);
+            Assert.Equal(5671, healthCheck.Port);
+        }
+
+        [Fact]
+        public async Task WithEmulatorOnNonLoopbackHost_RegistersTopologyCreatorAsEmulator()
+        {
+            var (builder, _) = CreateBuilder();
+
+            builder.UseAzureServiceBus(
+                "Endpoint=sb://servicebus-emulator;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;");
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                GetRegisteredTopologyCreator(builder.Services).CreateTopology([], CancellationToken.None));
+        }
+
+        [Fact]
+        public async Task WithProductionNamespaceStartingWithLocalhost_DoesNotTreatTopologyCreatorAsEmulator()
+        {
+            var (builder, _) = CreateBuilder();
+
+            builder.UseAzureServiceBus(
+                "Endpoint=sb://localhost-prod.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP1=");
+
+            await GetRegisteredTopologyCreator(builder.Services).CreateTopology([], CancellationToken.None);
         }
     }
 

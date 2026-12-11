@@ -94,5 +94,19 @@ public class FlowlyQueueDiscoveryResultTests
             Assert.Equal(TimeSpan.FromDays(1), queueDiscoveryEvent.DefaultMessageTimeToLive);
             Assert.False(queueDiscoveryEvent.DeadLetterOnMessageExpiration);
         }
+
+        [Fact]
+        public void WithNullSubscriptionName_PopulatesNullSubscriptionName()
+        {
+            var queueDiscoveryEvent = new QueueDiscoveryEvent(
+                TopicName: "order-events",
+                SubscriptionName: null,
+                ProviderName: "azure-service-bus",
+                DefaultMessageTimeToLive: TimeSpan.FromDays(1),
+                DeadLetterOnMessageExpiration: true);
+
+            Assert.Equal("order-events", queueDiscoveryEvent.TopicName);
+            Assert.Null(queueDiscoveryEvent.SubscriptionName);
+        }
     }
 }

@@ -84,6 +84,7 @@ internal class MessageBusClient(ServiceBusClient serviceBusClient, ServiceBusAdm
     {
         var serviceBusSessionProcessorOptions = new ServiceBusSessionProcessorOptions
         {
+            MaxConcurrentCallsPerSession = Math.Max(1, options.MaxConcurrentCalls),
             ReceiveMode = options.ReceiveMode == MessageBusReceiveMode.PeekLock ? ServiceBusReceiveMode.PeekLock : ServiceBusReceiveMode.ReceiveAndDelete,
             MaxAutoLockRenewalDuration = TimeSpan.FromHours(6),
             AutoCompleteMessages = false

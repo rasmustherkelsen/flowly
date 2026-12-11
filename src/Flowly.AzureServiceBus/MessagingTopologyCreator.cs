@@ -4,9 +4,12 @@ using Flowly.Transport;
 
 namespace Flowly.AzureServiceBus;
 
-internal class MessagingTopologyCreator(ServiceBusClient serviceBusClient, ServiceBusAdministrationClient adminClient) : IMessagingTopologyCreator, IEventTopologyCreator
+internal class MessagingTopologyCreator(
+    ServiceBusClient serviceBusClient,
+    ServiceBusAdministrationClient adminClient,
+    bool isEmulator = false) : IMessagingTopologyCreator, IEventTopologyCreator
 {
-    private static readonly string[] EmulatorHostPrefixes = ["localhost", "127.0.0.1", "::1", "[::1]", "host.docker.internal"];
+    private static readonly string[] EmulatorHosts = ["localhost", "127.0.0.1", "::1", "[::1]", "host.docker.internal"];
 
     public async Task CreateEventTopology(IReadOnlyCollection<IEventDescription> eventDescriptions, CancellationToken cancellationToken)
     {
@@ -115,6 +118,12 @@ internal class MessagingTopologyCreator(ServiceBusClient serviceBusClient, Servi
         SqlRuleFilter targetedFilter,
         CancellationToken cancellationToken)
     {
+        await CreateIgnoringAlreadyExists(() => adminClient.CreateRuleAsync(
+            topicName,
+            subscriptionName,
+            new CreateRuleOptions("flowly-targeted", targetedFilter),
+            cancellationToken));
+
         try
         {
             await adminClient.DeleteRuleAsync(topicName, subscriptionName, "$Default", cancellationToken);
@@ -122,12 +131,6 @@ internal class MessagingTopologyCreator(ServiceBusClient serviceBusClient, Servi
         catch (ServiceBusException e) when (e.Reason == ServiceBusFailureReason.MessagingEntityNotFound)
         {
         }
-
-        await CreateIgnoringAlreadyExists(() => adminClient.CreateRuleAsync(
-            topicName,
-            subscriptionName,
-            new CreateRuleOptions("flowly-targeted", targetedFilter),
-            cancellationToken));
     }
 
     private static async Task CreateIfNotExistsAsync(Func<Task<bool>> existsCheck, Func<Task> create)
@@ -154,10 +157,12 @@ internal class MessagingTopologyCreator(ServiceBusClient serviceBusClient, Servi
         return new SqlRuleFilter($"(NOT EXISTS([{FlowlyMessageProperties.TargetSubscription}])) OR [{FlowlyMessageProperties.TargetSubscription}] = '{subscriptionName}'");
     }
 
-    private bool IsEmulator() => IsEmulatorHost(serviceBusClient.FullyQualifiedNamespace);
+    private bool IsEmulator() => isEmulator || IsEmulatorHost(serviceBusClient.FullyQualifiedNamespace);
 
     internal static bool IsEmulatorHost(string fullyQualifiedNamespace)
-    {
-        return EmulatorHostPrefixes.Any(prefix => fullyQualifiedNamespace.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-    }
+        => EmulatorHosts.Any(host => IsHostOrHostWithPort(fullyQualifiedNamespace, host));
+
+    private static bool IsHostOrHostWithPort(string fullyQualifiedNamespace, string host)
+        => fullyQualifiedNamespace.StartsWith(host, StringComparison.OrdinalIgnoreCase)
+            && (fullyQualifiedNamespace.Length == host.Length || fullyQualifiedNamespace[host.Length] == ':');
 }

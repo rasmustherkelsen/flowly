@@ -16,6 +16,7 @@ public class MessagingTopologyCreatorTests
         [InlineData("127.0.0.1")]
         [InlineData("127.0.0.1:5671")]
         [InlineData("::1")]
+        [InlineData("[::1]")]
         [InlineData("[::1]:5671")]
         [InlineData("host.docker.internal")]
         [InlineData("HOST.DOCKER.INTERNAL:5671")]
@@ -27,6 +28,11 @@ public class MessagingTopologyCreatorTests
         [Theory]
         [InlineData("mybus.servicebus.windows.net")]
         [InlineData("sb-flowly.servicebus.windows.net")]
+        [InlineData("localhost-prod.servicebus.windows.net")]
+        [InlineData("localhost.servicebus.windows.net")]
+        [InlineData("host.docker.internal.servicebus.windows.net")]
+        [InlineData("127.0.0.10")]
+        [InlineData("::12")]
         public void WithRealNamespace_ReturnsFalse(string fullyQualifiedNamespace)
         {
             Assert.False(MessagingTopologyCreator.IsEmulatorHost(fullyQualifiedNamespace));
@@ -40,6 +46,18 @@ public class MessagingTopologyCreatorTests
         {
             var adminClient = new FakeServiceBusAdministrationClient();
             var messagingTopologyCreator = new MessagingTopologyCreator(CreateServiceBusClient("localhost"), adminClient);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                messagingTopologyCreator.CreateTopology([new FakeQueueDescription("queue")], CancellationToken.None));
+        }
+
+        [Fact]
+        public async Task WhenUsingEmulatorOnNonLoopbackHost_ThrowsInvalidOperationException()
+        {
+            var messagingTopologyCreator = new MessagingTopologyCreator(
+                CreateServiceBusClient("servicebus-emulator"),
+                new FakeServiceBusAdministrationClient(),
+                isEmulator: true);
 
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 messagingTopologyCreator.CreateTopology([new FakeQueueDescription("queue")], CancellationToken.None));
@@ -142,6 +160,18 @@ public class MessagingTopologyCreatorTests
         }
 
         [Fact]
+        public async Task WhenUsingEmulatorOnNonLoopbackHost_ThrowsInvalidOperationException()
+        {
+            var messagingTopologyCreator = new MessagingTopologyCreator(
+                CreateServiceBusClient("servicebus-emulator"),
+                new FakeServiceBusAdministrationClient(),
+                isEmulator: true);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                messagingTopologyCreator.CreateEventTopology([new FakeEventDescription("topic")], CancellationToken.None));
+        }
+
+        [Fact]
         public async Task WhenTopicDoesNotExist_CreatesTopic()
         {
             var adminClient = new FakeServiceBusAdministrationClient { TopicExists = false };
@@ -204,6 +234,68 @@ public class MessagingTopologyCreatorTests
         }
 
         [Fact]
+        public async Task WhenSubscriptionAlreadyExists_CreatesTargetedRuleBeforeDeletingDefaultRule()
+        {
+            var adminClient = new FakeServiceBusAdministrationClient { TopicExists = true, SubscriptionExists = true };
+            var messagingTopologyCreator = new MessagingTopologyCreator(CreateServiceBusClient("real.servicebus.windows.net"), adminClient);
+
+            await messagingTopologyCreator.CreateEventTopology([new FakeEventSubscriptionDescription("topic", "subscription")], CancellationToken.None);
+
+            Assert.Equal(["create:flowly-targeted", "delete:$Default"], adminClient.RuleOperations);
+        }
+
+        [Fact]
+        public async Task WhenSubscriptionAlreadyExistsAndTargetedRuleAlreadyExists_StillDeletesDefaultRule()
+        {
+            var adminClient = new FakeServiceBusAdministrationClient
+            {
+                TopicExists = true,
+                SubscriptionExists = true,
+                ThrowOnCreateRule = new ServiceBusException("already exists", ServiceBusFailureReason.MessagingEntityAlreadyExists)
+            };
+            var messagingTopologyCreator = new MessagingTopologyCreator(CreateServiceBusClient("real.servicebus.windows.net"), adminClient);
+
+            await messagingTopologyCreator.CreateEventTopology([new FakeEventSubscriptionDescription("topic", "subscription")], CancellationToken.None);
+
+            Assert.Equal(["create:flowly-targeted", "delete:$Default"], adminClient.RuleOperations);
+        }
+
+        [Fact]
+        public async Task WhenSubscriptionAlreadyExistsAndDefaultRuleWasAlreadyDeleted_SwallowsMessagingEntityNotFound()
+        {
+            var adminClient = new FakeServiceBusAdministrationClient
+            {
+                TopicExists = true,
+                SubscriptionExists = true,
+                ThrowOnDeleteRule = new ServiceBusException("not found", ServiceBusFailureReason.MessagingEntityNotFound)
+            };
+            var messagingTopologyCreator = new MessagingTopologyCreator(CreateServiceBusClient("real.servicebus.windows.net"), adminClient);
+
+            await messagingTopologyCreator.CreateEventTopology([new FakeEventSubscriptionDescription("topic", "subscription")], CancellationToken.None);
+
+            Assert.Equal(["create:flowly-targeted", "delete:$Default"], adminClient.RuleOperations);
+        }
+
+        [Fact]
+        public async Task WhenSubscriptionAlreadyExistsAndCreateRuleFails_PropagatesWithoutDeletingDefaultRule()
+        {
+            var adminClient = new FakeServiceBusAdministrationClient
+            {
+                TopicExists = true,
+                SubscriptionExists = true,
+                ThrowOnCreateRule = new ServiceBusException("service busy", ServiceBusFailureReason.ServiceBusy)
+            };
+            var messagingTopologyCreator = new MessagingTopologyCreator(CreateServiceBusClient("real.servicebus.windows.net"), adminClient);
+
+            var exception = await Assert.ThrowsAsync<ServiceBusException>(() =>
+                messagingTopologyCreator.CreateEventTopology([new FakeEventSubscriptionDescription("topic", "subscription")], CancellationToken.None));
+
+            Assert.Equal(ServiceBusFailureReason.ServiceBusy, exception.Reason);
+            Assert.Equal(0, adminClient.DeleteRuleCallCount);
+            Assert.Equal(["create:flowly-targeted"], adminClient.RuleOperations);
+        }
+
+        [Fact]
         public async Task WhenConcurrentCreatorWinsSubscriptionRace_SwallowsMessagingEntityAlreadyExists()
         {
             var adminClient = new FakeServiceBusAdministrationClient
@@ -263,8 +355,10 @@ public class MessagingTopologyCreatorTests
         public Exception? ThrowOnCreateTopic { get; set; }
         public Exception? ThrowOnCreateSubscription { get; set; }
         public Exception? ThrowOnCreateRule { get; set; }
+        public Exception? ThrowOnDeleteRule { get; set; }
         public int CreateQueueCallCount => CreatedQueues.Count;
         public List<CreateQueueOptions> CreatedQueues { get; } = [];
+        public List<string> RuleOperations { get; } = [];
         public int CreateTopicCallCount { get; private set; }
         public int CreateSubscriptionCallCount { get; private set; }
         public int CreateRuleCallCount { get; private set; }
@@ -319,6 +413,7 @@ public class MessagingTopologyCreatorTests
             CancellationToken cancellationToken = default)
         {
             CreateRuleCallCount++;
+            RuleOperations.Add($"create:{options.Name}");
 
             if (ThrowOnCreateRule is not null)
                 throw ThrowOnCreateRule;
@@ -329,8 +424,12 @@ public class MessagingTopologyCreatorTests
         public override Task<Response> DeleteRuleAsync(string topicName, string subscriptionName, string ruleName, CancellationToken cancellationToken = default)
         {
             DeleteRuleCallCount++;
+            RuleOperations.Add($"delete:{ruleName}");
 
-            throw new ServiceBusException("not found", ServiceBusFailureReason.MessagingEntityNotFound);
+            if (ThrowOnDeleteRule is not null)
+                throw ThrowOnDeleteRule;
+
+            return Task.FromResult<Response>(null!);
         }
     }
 }

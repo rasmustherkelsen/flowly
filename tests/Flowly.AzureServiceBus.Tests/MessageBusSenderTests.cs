@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Azure.Messaging.ServiceBus;
 using Flowly.Transport;
 
@@ -200,6 +201,116 @@ public class MessageBusSenderTests
             Assert.Equal("warehouse", sentMessage.ApplicationProperties[FlowlyMessageProperties.TargetSubscription]);
             Assert.Equal("value", sentMessage.ApplicationProperties["custom-property"]);
             Assert.False(sentMessage.ApplicationProperties.ContainsKey(FlowlyMessageProperties.RetryCount));
+        }
+
+        [Fact]
+        public async Task StripsBrokerDeadLetterPropertiesCaseInsensitively()
+        {
+            var serviceBusSender = new FakeServiceBusSender();
+            var messageBusSender = new MessageBusSender(serviceBusSender, null);
+            var applicationProperties = new Dictionary<string, object>
+            {
+                ["custom-property"] = "value",
+                ["DeadLetterReason"] = "max-delivery-count-exceeded",
+                ["DeadLetterErrorDescription"] = "handler threw",
+                ["deadletterreason"] = "lowercase-reason",
+                ["DEADLETTERERRORDESCRIPTION"] = "uppercase-description"
+            };
+
+            await messageBusSender.SendRawMessage("hello", applicationProperties);
+
+            var sentMessage = serviceBusSender.LastSentMessage!;
+            Assert.Equal("value", sentMessage.ApplicationProperties["custom-property"]);
+            Assert.False(sentMessage.ApplicationProperties.ContainsKey("DeadLetterReason"));
+            Assert.False(sentMessage.ApplicationProperties.ContainsKey("DeadLetterErrorDescription"));
+            Assert.False(sentMessage.ApplicationProperties.ContainsKey("deadletterreason"));
+            Assert.False(sentMessage.ApplicationProperties.ContainsKey("DEADLETTERERRORDESCRIPTION"));
+        }
+
+        [Fact]
+        public async Task WithExtraApplicationProperties_SetsThemOnTheOutgoingMessage()
+        {
+            var serviceBusSender = new FakeServiceBusSender();
+            var messageBusSender = new MessageBusSender(
+                serviceBusSender,
+                null,
+                new Dictionary<string, object> { [FlowlyMessageProperties.TargetSubscription] = "my-subscription" });
+            var applicationProperties = new Dictionary<string, object>
+            {
+                ["custom-property"] = "value"
+            };
+
+            await messageBusSender.SendRawMessage("hello", applicationProperties);
+
+            var sentMessage = serviceBusSender.LastSentMessage!;
+            Assert.Equal("value", sentMessage.ApplicationProperties["custom-property"]);
+            Assert.Equal("my-subscription", sentMessage.ApplicationProperties[FlowlyMessageProperties.TargetSubscription]);
+        }
+
+        [Fact]
+        public async Task WhenActivityCurrentIsActive_OverwritesTraceparentAndSetsTracestateWhenNonEmpty()
+        {
+            var serviceBusSender = new FakeServiceBusSender();
+            var messageBusSender = new MessageBusSender(serviceBusSender, null);
+            var applicationProperties = new Dictionary<string, object>
+            {
+                ["traceparent"] = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+                ["tracestate"] = "vendor=stale"
+            };
+
+            using var activity = new Activity("requeue");
+            activity.SetIdFormat(ActivityIdFormat.W3C);
+            activity.TraceStateString = "vendor=requeue";
+            activity.Start();
+
+            await messageBusSender.SendRawMessage("hello", applicationProperties);
+
+            var sentMessage = serviceBusSender.LastSentMessage!;
+            Assert.Equal(activity.Id, sentMessage.ApplicationProperties["traceparent"]);
+            Assert.Equal("vendor=requeue", sentMessage.ApplicationProperties["tracestate"]);
+        }
+
+        [Fact]
+        public async Task WhenActivityCurrentHasEmptyTraceState_OverwritesTraceparentWithoutSettingTracestate()
+        {
+            var serviceBusSender = new FakeServiceBusSender();
+            var messageBusSender = new MessageBusSender(serviceBusSender, null);
+            var applicationProperties = new Dictionary<string, object>
+            {
+                ["traceparent"] = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+            };
+
+            using var activity = new Activity("requeue");
+            activity.SetIdFormat(ActivityIdFormat.W3C);
+            activity.Start();
+
+            await messageBusSender.SendRawMessage("hello", applicationProperties);
+
+            var sentMessage = serviceBusSender.LastSentMessage!;
+            Assert.Equal(activity.Id, sentMessage.ApplicationProperties["traceparent"]);
+            Assert.False(sentMessage.ApplicationProperties.ContainsKey("tracestate"));
+        }
+
+        [Fact]
+        public async Task WhenActivityCurrentHasEmptyTraceState_RemovesStaleTracestate()
+        {
+            var serviceBusSender = new FakeServiceBusSender();
+            var messageBusSender = new MessageBusSender(serviceBusSender, null);
+            var applicationProperties = new Dictionary<string, object>
+            {
+                ["traceparent"] = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+                ["tracestate"] = "vendor=stale"
+            };
+
+            using var activity = new Activity("requeue");
+            activity.SetIdFormat(ActivityIdFormat.W3C);
+            activity.Start();
+
+            await messageBusSender.SendRawMessage("hello", applicationProperties);
+
+            var sentMessage = serviceBusSender.LastSentMessage!;
+            Assert.Equal(activity.Id, sentMessage.ApplicationProperties["traceparent"]);
+            Assert.False(sentMessage.ApplicationProperties.ContainsKey("tracestate"));
         }
     }
 
