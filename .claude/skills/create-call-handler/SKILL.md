@@ -217,15 +217,11 @@ azureServiceBus.AddFlowly(dashboard); // for each Dashboard project with a call 
 // azureServiceBus.AddFlowly(otherDashboard); — repeat for every additional Dashboard project
 ```
 
-Without `InstanceName` overridden on the sender's `FlowlyConfiguration`, the design-time discovery cannot form the correct reply queue names and calls will fail at runtime.
+Without `InstanceName` overridden on the sender's `FlowlyConfiguration`, the design-time discovery cannot form the correct reply queue names and `AddCallSubmitter` throws `InvalidOperationException` at AppHost startup.
 
-The sender's `Program.cs` must set `CreateTopology = false` (Aspire creates queues) and `InstanceName`:
+The sender's `Program.cs` must set `CreateTopology = false` (Aspire creates queues); `InstanceName` comes from the configuration class override, and setting it again in the delegate would hide a mismatch from the AppHost:
 ```csharp
-builder.AddFlowly<FlowlyConfiguration>(options =>
-{
-    options.CreateTopology = false;
-    options.InstanceName = "sender";
-});
+builder.AddFlowly<FlowlyConfiguration>(options => options.CreateTopology = false);
 ```
 
 ### RabbitMQ

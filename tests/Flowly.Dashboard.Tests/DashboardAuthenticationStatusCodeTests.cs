@@ -183,6 +183,19 @@ public class DashboardAuthenticationStatusCodeTests
 
             Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         }
+
+        [Fact]
+        public async Task ToRemoveRecurringJobEndpoint_Returns403()
+        {
+            using var client = CreateClient();
+            var cookie = await SignIn(client, role: "viewer");
+
+            var request = new HttpRequestMessage(HttpMethod.Delete, $"/flowly/api/recurring-jobs/{Guid.NewGuid()}");
+            request.Headers.Add("Cookie", cookie);
+            var response = await client.SendAsync(request);
+
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        }
     }
 
     private static HttpClient CreateClient(OAuthAuthenticationOptions? authOptions = null)

@@ -1,5 +1,6 @@
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
+using Flowly.Transport;
 
 namespace Flowly.AzureServiceBus.Tests;
 
@@ -87,6 +88,37 @@ public class MessageBusClientTests
             var retrySender = await messageBusClient.CreateEventRetrySender("topic-a", "subscription-a");
 
             Assert.NotSame(publisher, retrySender);
+        }
+    }
+
+    public class CreateExecutionLaneProcessor
+    {
+        [Fact]
+        public async Task WithZeroMaxConcurrentCalls_ClampsToAtLeastOneWithoutThrowing()
+        {
+            await using var messageBusClient = CreateMessageBusClient();
+
+            await using var executionLaneProcessor = await messageBusClient.CreateExecutionLaneProcessor(
+                "queue-a",
+                "lane-1",
+                new MessageBusProcessorOptions(0, MessageBusReceiveMode.PeekLock));
+
+            var serviceBusExecutionLaneProcessor = Assert.IsType<ExecutionLaneProcessor>(executionLaneProcessor);
+            Assert.Equal(1, serviceBusExecutionLaneProcessor.MaxConcurrentCallsPerSession);
+        }
+
+        [Fact]
+        public async Task WithPositiveMaxConcurrentCalls_ConfiguresSessionProcessorWithoutThrowing()
+        {
+            await using var messageBusClient = CreateMessageBusClient();
+
+            await using var executionLaneProcessor = await messageBusClient.CreateExecutionLaneProcessor(
+                "queue-a",
+                "lane-1",
+                new MessageBusProcessorOptions(4, MessageBusReceiveMode.PeekLock));
+
+            var serviceBusExecutionLaneProcessor = Assert.IsType<ExecutionLaneProcessor>(executionLaneProcessor);
+            Assert.Equal(4, serviceBusExecutionLaneProcessor.MaxConcurrentCallsPerSession);
         }
     }
 

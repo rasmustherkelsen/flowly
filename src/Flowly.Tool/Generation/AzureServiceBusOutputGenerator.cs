@@ -44,14 +44,18 @@ internal static class AzureServiceBusOutputGenerator
         });
     }
 
-    public static string CreateBicepTemplate(string namespaceResourceName, string serviceBusNamespaceName, IReadOnlyList<QueueDiscoveryQueue> queueDefinitions, IReadOnlyList<QueueDiscoveryEvent> eventDefinitions)
+    public static string CreateBicepTemplate(string? namespaceResourceName, string serviceBusNamespaceName, IReadOnlyList<QueueDiscoveryQueue> queueDefinitions, IReadOnlyList<QueueDiscoveryEvent> eventDefinitions)
     {
+        var namespaceIdentifier = string.IsNullOrWhiteSpace(namespaceResourceName)
+            ? "serviceBusNamespace"
+            : ToIdentifier(namespaceResourceName);
+
         var sb = new StringBuilder();
 
         sb.AppendLine("@description('Name of the Azure Service Bus namespace.')");
         sb.AppendLine($"param serviceBusNamespaceName string = '{serviceBusNamespaceName}'");
         sb.AppendLine();
-        sb.AppendLine("resource serviceBusNamespace 'Microsoft.ServiceBus/namespaces@2024-01-01' = {");
+        sb.AppendLine($"resource {namespaceIdentifier} 'Microsoft.ServiceBus/namespaces@2024-01-01' = {{");
         sb.AppendLine("  name: serviceBusNamespaceName");
         sb.AppendLine("  location: resourceGroup().location");
         sb.AppendLine("  sku: {");
@@ -66,7 +70,7 @@ internal static class AzureServiceBusOutputGenerator
         {
             var queueName = queueDefinition.Name;
             sb.AppendLine($"resource queue_{ToIdentifier(queueName)} 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = {{");
-            sb.AppendLine($"  name: '${{serviceBusNamespace.name}}/{queueName}'");
+            sb.AppendLine($"  name: '${{{namespaceIdentifier}.name}}/{queueName}'");
             sb.AppendLine("  properties: {");
             sb.AppendLine("    maxDeliveryCount: 10");
             sb.AppendLine($"    deadLetteringOnMessageExpiration: {queueDefinition.DeadLetterOnMessageExpiration.ToString().ToLowerInvariant()}");
@@ -83,16 +87,16 @@ internal static class AzureServiceBusOutputGenerator
             var topicName = topicGroup.Key;
             var firstEvent = topicGroup.First();
             sb.AppendLine($"resource topic_{ToIdentifier(topicName)} 'Microsoft.ServiceBus/namespaces/topics@2024-01-01' = {{");
-            sb.AppendLine($"  name: '${{serviceBusNamespace.name}}/{topicName}'");
+            sb.AppendLine($"  name: '${{{namespaceIdentifier}.name}}/{topicName}'");
             sb.AppendLine("  properties: {");
             sb.AppendLine($"    defaultMessageTimeToLive: '{ToIso8601Duration(firstEvent.DefaultMessageTimeToLive)}'");
             sb.AppendLine("  }");
             sb.AppendLine("}");
             sb.AppendLine();
 
-            foreach (var sub in topicGroup)
+            foreach (var sub in topicGroup.Where(sub => !string.IsNullOrWhiteSpace(sub.SubscriptionName)))
             {
-                var subId = $"{ToIdentifier(topicName)}_{ToIdentifier(sub.SubscriptionName)}";
+                var subId = $"{ToIdentifier(topicName)}_{ToIdentifier(sub.SubscriptionName!)}";
                 sb.AppendLine($"resource subscription_{subId} 'Microsoft.ServiceBus/namespaces/topics/subscriptions@2024-01-01' = {{");
                 sb.AppendLine($"  name: '${{topic_{ToIdentifier(topicName)}.name}}/{sub.SubscriptionName}'");
                 sb.AppendLine("  properties: {");
@@ -127,7 +131,10 @@ internal static class AzureServiceBusOutputGenerator
         sb.AppendLine($"var {namespaceVariableName} = {builderVariableName}.AddAzureServiceBus(\"{connectionName}\");");
         sb.AppendLine();
 
-        foreach (var queueName in queueNames) sb.AppendLine($"var {ToQueueVariableName(queueName)} = {namespaceVariableName}.AddServiceBusQueue(\"{queueName}\");");
+        foreach (var queueName in queueNames)
+        {
+            sb.AppendLine($"var {ToQueueVariableName(queueName)} = {namespaceVariableName}.AddServiceBusQueue(\"{queueName}\");");
+        }
 
         foreach (var topicGroup in eventDefinitions.GroupBy(e => e.TopicName, StringComparer.OrdinalIgnoreCase))
         {
@@ -135,7 +142,11 @@ internal static class AzureServiceBusOutputGenerator
             var topicName = topicGroup.Key;
             var topicVariable = ToQueueVariableName(topicName).Replace("Queue", "Topic");
             sb.AppendLine($"var {topicVariable} = {namespaceVariableName}.AddServiceBusTopic(\"{topicName}\");");
-            foreach (var sub in topicGroup) sb.AppendLine($"{topicVariable}.AddServiceBusSubscription(\"{sub.SubscriptionName}\");");
+
+            foreach (var sub in topicGroup.Where(sub => !string.IsNullOrWhiteSpace(sub.SubscriptionName)))
+            {
+                sb.AppendLine($"{topicVariable}.AddServiceBusSubscription(\"{sub.SubscriptionName}\");");
+            }
         }
 
         return sb.ToString();
@@ -178,34 +189,36 @@ internal static class AzureServiceBusOutputGenerator
                 DuplicateDetectionHistoryTimeWindow = ToIso8601Duration(EmulatorMaxDuplicateDetectionHistoryTimeWindow),
                 RequiresDuplicateDetection = false
             },
-            Subscriptions = subscriptions.Select(s => new
-            {
-                Name = s.SubscriptionName,
-                Properties = new
+            Subscriptions = subscriptions
+                .Where(s => !string.IsNullOrWhiteSpace(s.SubscriptionName))
+                .Select(s => new
                 {
-                    DeadLetteringOnMessageExpiration = s.DeadLetterOnMessageExpiration,
-                    DefaultMessageTimeToLive = ToIso8601Duration(
-                        s.DefaultMessageTimeToLive > EmulatorMaxMessageTimeToLive
-                            ? EmulatorMaxMessageTimeToLive
-                            : s.DefaultMessageTimeToLive),
-                    MaxDeliveryCount = 10
-                },
-                Rules = new[]
-                {
-                    new
+                    Name = s.SubscriptionName,
+                    Properties = new
                     {
-                        Name = "$Default",
-                        Properties = new
+                        DeadLetteringOnMessageExpiration = s.DeadLetterOnMessageExpiration,
+                        DefaultMessageTimeToLive = ToIso8601Duration(
+                            s.DefaultMessageTimeToLive > EmulatorMaxMessageTimeToLive
+                                ? EmulatorMaxMessageTimeToLive
+                                : s.DefaultMessageTimeToLive),
+                        MaxDeliveryCount = 10
+                    },
+                    Rules = new[]
+                    {
+                        new
                         {
-                            FilterType = "Sql",
-                            SqlFilter = new
+                            Name = "$Default",
+                            Properties = new
                             {
-                                SqlExpression = $"(NOT EXISTS([{FlowlyMessageProperties.TargetSubscription}])) OR [{FlowlyMessageProperties.TargetSubscription}] = '{s.SubscriptionName}'"
+                                FilterType = "Sql",
+                                SqlFilter = new
+                                {
+                                    SqlExpression = $"(NOT EXISTS([{FlowlyMessageProperties.TargetSubscription}])) OR [{FlowlyMessageProperties.TargetSubscription}] = '{s.SubscriptionName}'"
+                                }
                             }
                         }
                     }
-                }
-            }).ToArray()
+                }).ToArray()
         };
     }
 

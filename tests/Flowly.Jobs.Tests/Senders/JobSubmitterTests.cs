@@ -11,6 +11,7 @@ using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
 using Flowly.Tests.Fakes;
+using Flowly.Jobs.Telemetry;
 
 namespace Flowly.Jobs.Tests.Senders;
 
@@ -457,6 +458,7 @@ public class JobSubmitterTests
             var failed = Assert.IsType<FlowlysysJobFailedMessage>(fakeMessageSender.SentMessages[1]);
             Assert.Equal(createJobState.JobId, failed.JobId);
             Assert.Equal($"{JobStateRepository.JobMessageNotSentFaultReason}: boom", failed.FaultReason);
+            Assert.Equal(JobFailureKinds.SendFailed, failed.FailureKind);
             Assert.True(failed.OnlyIfCreated);
         }
 

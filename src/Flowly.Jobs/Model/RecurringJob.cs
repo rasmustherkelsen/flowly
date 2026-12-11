@@ -1,4 +1,4 @@
-﻿using Cronos;
+using Cronos;
 
 namespace Flowly.Jobs.Model;
 
@@ -12,7 +12,8 @@ internal class RecurringJob
         DateTimeOffset created,
         DateTimeOffset? started,
         DateTimeOffset? completed,
-        DateTimeOffset? triggered = null)
+        DateTimeOffset? triggered = null,
+        bool enabled = true)
     {
         JobId = jobId;
         JobTypeName = jobTypeName;
@@ -22,9 +23,14 @@ internal class RecurringJob
         Started = started;
         Completed = completed;
         Triggered = triggered;
+        Enabled = enabled;
     }
 
     public static readonly TimeSpan TriggerExpiry = TimeSpan.FromMinutes(5);
+
+    public static readonly TimeSpan DefaultMaxRunDuration = TimeSpan.FromMinutes(30);
+
+    public static readonly TimeSpan DefaultStartGracePeriod = TimeSpan.FromMinutes(15);
 
     public Guid JobId { get; }
 
@@ -41,6 +47,14 @@ internal class RecurringJob
     public DateTimeOffset? Completed { get; }
 
     public DateTimeOffset? Triggered { get; }
+
+    public bool Enabled { get; }
+
+    public static TimeSpan MaxRunDurationOrDefault(int? maxRunDurationSeconds)
+        => maxRunDurationSeconds is { } seconds and > 0 ? TimeSpan.FromSeconds(seconds) : DefaultMaxRunDuration;
+
+    public static TimeSpan StartGracePeriodOrDefault(int? startGracePeriodSeconds)
+        => startGracePeriodSeconds is { } seconds and > 0 ? TimeSpan.FromSeconds(seconds) : DefaultStartGracePeriod;
 
     public bool IsTriggerPending(DateTimeOffset now)
         => Triggered is { } triggered && now - triggered < TriggerExpiry;

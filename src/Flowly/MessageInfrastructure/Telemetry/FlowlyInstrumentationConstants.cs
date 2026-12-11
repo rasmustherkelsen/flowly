@@ -104,6 +104,13 @@ public static class FlowlyInstrumentationConstants
     /// <summary>Counter: number of dead-lettered messages that were discarded.</summary>
     public const string DeadLettersDiscarded = "flowly.deadletter.discarded";
 
+    /// <summary>
+    ///     Counter: number of dead letters newly persisted by dead letter tracking, tagged with the source queue or
+    ///     <c>topic/subscription</c> (<see cref="MessagingDestinationName"/>). Each one is also logged as a <c>flowly.deadletter.recorded</c>
+    ///     warning in the <c>Flowly.DeadLetters.Telemetry.DeadLetterEvents</c> log category, whether or not telemetry is enabled.
+    /// </summary>
+    public const string DeadLettersRecorded = "flowly.deadletter.recorded";
+
     /// <summary>Counter: number of Pending dead letters purged by the cleanup service for exceeding retention.</summary>
     public const string DeadLetterCleanupPendingPurged = "flowly.deadletter.cleanup.pending_purged";
 
@@ -115,6 +122,30 @@ public static class FlowlyInstrumentationConstants
 
     /// <summary>Gauge: current number of jobs in the <c>Started</c> state.</summary>
     public const string JobsRunning = "flowly.job.running";
+
+    /// <summary>
+    ///     Counter: number of times a job, or a run of a recurring job, entered the <c>Failed</c> state, tagged with the job type
+    ///     (<see cref="JobType"/>) and the failure kind (<see cref="FailureKind"/>). A job that is reported failed again while it is already
+    ///     failed is not counted twice. Each transition is also logged as a <c>flowly.job.failure_recorded</c> warning in the
+    ///     <c>Flowly.Jobs.Telemetry.JobFailureEvents</c> log category, whether or not telemetry is enabled.
+    /// </summary>
+    public const string JobFailuresRecorded = "flowly.job.failure_recorded";
+
+    /// <summary>
+    ///     Counter: number of jobs that were marked failed as hung (or a recurring run marked failed for exceeding its maximum duration) and
+    ///     then reported progress or completion, tagged with the job type (<see cref="JobType"/>). Each recovery is also logged as a
+    ///     <c>flowly.job.hung_recovered</c> information event in the <c>Flowly.Jobs.Telemetry.JobFailureEvents</c> log category.
+    /// </summary>
+    public const string JobHungRecovered = "flowly.job.hung_recovered";
+
+    /// <summary>Attribute: the job type name of a job metric.</summary>
+    public const string JobType = "flowly.job.type";
+
+    /// <summary>
+    ///     Attribute: why a job failed: <c>handler</c>, <c>deserialization</c>, <c>start_deadline</c>, <c>send_failed</c>, <c>hung</c>,
+    ///     <c>missed</c> or <c>unknown</c>.
+    /// </summary>
+    public const string FailureKind = "flowly.failure.kind";
 
     /// <summary>Counter: number of events received by event handlers.</summary>
     public const string EventHandlerMessagesReceived = "flowly.event.handler.received";

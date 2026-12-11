@@ -9,9 +9,12 @@ internal class JobTrackingService(IJobStateRepository jobStateRepository, IJobQu
         var jobs = await jobStateRepository.GetRecurringJobs();
 
         return jobs
-            .Select(j => new RecurringJobInfo(j.JobId, j.JobTypeName, j.Description, j.CronExpression, j.Created, j.Started, j.Completed))
+            .Select(j => new RecurringJobInfo(j.JobId, j.JobTypeName, j.Description, j.CronExpression, j.Created, j.Started, j.Completed) { Enabled = j.Enabled })
             .ToList();
     }
+
+    public Task<bool> RemoveRecurringJob(Guid jobId, CancellationToken cancellationToken = default)
+        => jobStateRepository.RemoveRecurringJob(jobId, cancellationToken);
 
     public Task<IReadOnlyCollection<JobInfo>> GetJobs(CancellationToken cancellationToken = default)
         => jobQueryReader.GetJobs(cancellationToken);

@@ -5,6 +5,7 @@ using Flowly.MessageInfrastructure.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Flowly.DeadLetters.Tests.Registration;
 
@@ -97,11 +98,22 @@ public class AddDeadLetterSourceTests
 
             flowlyBuilder.AddDeadLetterSource<OrderMessage>();
 
-            var descriptor = flowlyBuilder.Services.FirstOrDefault(s =>
-                s.ImplementationType == typeof(DeadLetterIngestionBackgroundService));
+            var ingestionService = Assert.Single(ResolveHostedServices<DeadLetterIngestionBackgroundService>(flowlyBuilder.Services));
 
-            Assert.NotNull(descriptor);
-            Assert.Equal(ServiceLifetime.Singleton, descriptor.Lifetime);
+            Assert.Equal("order", ingestionService.Settings.QueueName);
+        }
+
+        [Fact]
+        public void TwoDistinctMessages_RegistersOneIngestionServicePerQueue()
+        {
+            var flowlyBuilder = BuildFlowlyBuilderWithDeadLetterTracking();
+
+            flowlyBuilder.AddDeadLetterSource<OrderMessage>();
+            flowlyBuilder.AddDeadLetterSource<PaymentMessage>();
+
+            var queueNames = ResolveHostedServices<DeadLetterIngestionBackgroundService>(flowlyBuilder.Services).Select(s => s.Settings.QueueName).Order();
+
+            Assert.Equal(["order", "payment"], queueNames);
         }
 
         [Fact]
@@ -116,6 +128,36 @@ public class AddDeadLetterSourceTests
                 .Count(s => s.ServiceType == typeof(DeadLetterIngestionSettings));
 
             Assert.Equal(1, count);
+            Assert.Single(ResolveHostedServices<DeadLetterIngestionBackgroundService>(flowlyBuilder.Services));
+        }
+
+        [Fact]
+        public void SameQueueNameOnTwoProviders_RegistersAnIngestionServiceForEach()
+        {
+            var services = new ServiceCollection();
+            var registry = new MessageBusClientRegistry();
+            registry.Register("primary", new FakeMessageBusClient(), null);
+            registry.Register("Secondary", new FakeMessageBusClient(), null);
+            services.AddSingleton<IMessageBusClientRegistry>(registry);
+            var flowlyBuilder = new StubFlowlyBuilder(services);
+            flowlyBuilder.AddDeadLetterTracking(_ => { });
+
+            flowlyBuilder.AddDeadLetterSource<SharedPrimaryMessage>();
+            flowlyBuilder.AddDeadLetterSource<SharedSecondaryMessage>();
+
+            var providers = ResolveHostedServices<DeadLetterIngestionBackgroundService>(flowlyBuilder.Services).Select(s => (s.Settings.ProviderName, s.Settings.QueueName)).Order();
+            Assert.Equal([("primary", "shared"), ("Secondary", "shared")], providers);
+        }
+
+        [Fact]
+        public void SameQueueNameOnTheSameProviderDifferingInCase_RegistersOneIngestionService()
+        {
+            var flowlyBuilder = BuildFlowlyBuilderWithDeadLetterTracking();
+
+            flowlyBuilder.AddDeadLetterSource<SharedPrimaryMessage>();
+            flowlyBuilder.AddDeadLetterSource<SharedUpperCasePrimaryMessage>();
+
+            Assert.Single(ResolveHostedServices<DeadLetterIngestionBackgroundService>(flowlyBuilder.Services));
         }
 
         [Theory]
@@ -169,6 +211,16 @@ public class AddDeadLetterSourceTests
         }
     }
 
+    private static List<THostedService> ResolveHostedServices<THostedService>(IServiceCollection services)
+    {
+        services.AddLogging();
+        services.AddSingleton(new FlowlyOptions { EnableTelemetry = false });
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        return serviceProvider.GetServices<IHostedService>().OfType<THostedService>().ToList();
+    }
+
     private sealed class StubFlowlyBuilder(IServiceCollection services) : IFlowlyBuilder
     {
         public IServiceCollection Services => services;
@@ -194,4 +246,14 @@ public class AddDeadLetterSourceTests
 
     [QueueName("custom-queue")]
     private record CustomQueueMessage;
+
+    [QueueName("shared")]
+    private record SharedPrimaryMessage;
+
+    [QueueName("SHARED")]
+    private record SharedUpperCasePrimaryMessage;
+
+    [QueueName("shared")]
+    [ProviderAffinity("Secondary")]
+    private record SharedSecondaryMessage;
 }

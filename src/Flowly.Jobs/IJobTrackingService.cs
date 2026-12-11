@@ -19,6 +19,23 @@ public interface IJobTrackingService
     Task<IReadOnlyCollection<RecurringJobInfo>> GetRecurringJobs(CancellationToken cancellationToken = default);
 
     /// <summary>
+    ///     Removes a recurring job from the job database, together with its saved state. Use it for a recurring job whose
+    ///     handler has been deleted from the code: its row is otherwise kept, and with it the history of its last run.
+    /// </summary>
+    /// <remarks>
+    ///     A host that still registers the handler creates the row again when it starts. Disable the handler instead
+    ///     (<see cref="RecurringJobHandlerOptions.Enabled" />) to stop a job that is still in the code. The default
+    ///     implementation of this member throws <see cref="NotSupportedException" />, so custom
+    ///     <see cref="IJobTrackingService" /> implementations keep compiling.
+    /// </remarks>
+    /// <param name="jobId">The <see cref="RecurringJobInfo.JobId" /> of the recurring job.</param>
+    /// <param name="cancellationToken">A cancellation token that can be used to cancel the operation.</param>
+    /// <returns><see langword="true" /> when the recurring job was removed; <see langword="false" /> when no recurring job has that id.</returns>
+    /// <exception cref="NotSupportedException">The implementation cannot remove recurring jobs.</exception>
+    Task<bool> RemoveRecurringJob(Guid jobId, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This job tracking service cannot remove recurring jobs.");
+
+    /// <summary>
     ///     Gets a list of all one-time jobs, including their current status and scheduled run time.
     /// </summary>
     /// <param name="cancellationToken">A cancellation token that can be used to cancel the operation.</param>

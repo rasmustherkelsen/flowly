@@ -1,5 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Flowly.DeadLetters.DatabaseModel;
+using Flowly.DeadLetters.Repositories;
+using Flowly.DeadLetters.BackgroundServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -17,6 +19,27 @@ internal class MigrationHostedService(IServiceScopeFactory scopeFactory, ILogger
         await using var scope = scopeFactory.CreateAsyncScope();
         var context = scope.ServiceProvider.GetRequiredService<DeadLetterDataContext>();
         await context.Database.MigrateAsync(cancellationToken);
+
+        await BackfillProviderName(scope.ServiceProvider, cancellationToken);
+    }
+
+    private async Task BackfillProviderName(IServiceProvider services, CancellationToken cancellationToken)
+    {
+        var repository = services.GetService<IDeadLetterRepository>();
+
+        if (repository is null)
+            return;
+
+        var total = 0;
+
+        foreach (var settings in services.GetServices<DeadLetterIngestionSettings>())
+            total += await repository.BackfillProviderName(settings.ProviderName, settings.QueueName, null, cancellationToken);
+
+        foreach (var settings in services.GetServices<EventSubscriptionDeadLetterIngestionSettings>())
+            total += await repository.BackfillProviderName(settings.ProviderName, settings.TopicName, settings.SubscriptionName, cancellationToken);
+
+        if (total > 0)
+            logger.LogInformation("Assigned a provider to {Count} dead letters recorded before the provider was tracked", total);
     }
 
     public Task StartAsync(CancellationToken _) => Task.CompletedTask;

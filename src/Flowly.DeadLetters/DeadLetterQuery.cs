@@ -21,6 +21,13 @@ public sealed record DeadLetterQuery
     private readonly int? _take;
 
     /// <summary>
+    ///     Only return dead letters from this transport provider, matching <see cref="IDeadLetter.ProviderName"/>. Use it to tell apart
+    ///     the dead letters of a queue or topic that has the same name on two providers. <see langword="null"/> (the default) does not
+    ///     filter on the provider.
+    /// </summary>
+    public string? ProviderName { get; init; }
+
+    /// <summary>
     ///     Only return dead letters from this queue. For an event subscription dead letter this is the topic name.
     ///     <see langword="null"/> (the default) does not filter on the queue.
     /// </summary>

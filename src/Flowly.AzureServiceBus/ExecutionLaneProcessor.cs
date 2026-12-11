@@ -12,8 +12,27 @@ internal class ExecutionLaneProcessor(ServiceBusSessionProcessor serviceBusSessi
         new(handler => async args =>
         {
             var received = new ReceivedMessage(args.Message);
-            await handler(received, args.CancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                await handler(received, args.CancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (serviceBusSessionProcessor.ReceiveMode == ServiceBusReceiveMode.PeekLock)
+                {
+                    try
+                    {
+                        await args.CompleteMessageAsync(args.Message, args.CancellationToken).ConfigureAwait(false);
+                    }
+                    catch (ServiceBusException ex) when (ex.Reason is ServiceBusFailureReason.MessageLockLost or ServiceBusFailureReason.SessionLockLost)
+                    {
+                    }
+                }
+            }
         });
+
+    internal int MaxConcurrentCallsPerSession => serviceBusSessionProcessor.MaxConcurrentCallsPerSession;
 
     public event Func<IReceivedMessage, CancellationToken, Task>? ProcessMessage
     {

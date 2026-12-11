@@ -14,6 +14,7 @@ namespace Flowly.PowerShell.Http;
 /// <param name="RequeuedBy">Who requeued the message, or <see langword="null" /> when it has not been requeued or no requester was supplied.</param>
 /// <param name="BodyReplaced"><see langword="true" /> when the message was requeued with a replacement body instead of the stored <paramref name="MessageBody" />, which is kept unchanged.</param>
 /// <param name="ReplacementMessageBody">The replacement body that was republished, or <see langword="null" /> when the message has not been requeued or was requeued with the stored body.</param>
+/// <param name="ProviderName">The transport provider the message was dead-lettered on, as registered; a requeue publishes to it. <see langword="null" /> for a record written before the provider was tracked and not backfilled yet.</param>
 public sealed record DeadLetterDto(
     string MessageId,
     string QueueName,
@@ -27,4 +28,5 @@ public sealed record DeadLetterDto(
     DateTimeOffset? RequeuedAtUtc,
     string? RequeuedBy,
     bool BodyReplaced = false,
-    string? ReplacementMessageBody = null);
+    string? ReplacementMessageBody = null,
+    string? ProviderName = null);

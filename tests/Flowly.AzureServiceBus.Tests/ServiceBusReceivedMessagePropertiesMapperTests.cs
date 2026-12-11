@@ -1,3 +1,4 @@
+using System.Text;
 using Flowly.Transport;
 using Azure.Messaging.ServiceBus;
 
@@ -16,6 +17,19 @@ public class ServiceBusReceivedMessagePropertiesMapperTests
 
             Assert.Equal("m-abc", messageProperties.MessageId);
             Assert.Equal("c-xyz", messageProperties.CorrelationId);
+        }
+
+        [Fact]
+        public void WithoutMessageIdOrCorrelationId_DefaultsBothToEmptyString()
+        {
+            var serviceBusReceivedMessage = ServiceBusModelFactory.ServiceBusReceivedMessage();
+
+            var messageProperties = ServiceBusReceivedMessagePropertiesMapper.Map(serviceBusReceivedMessage);
+
+            Assert.NotNull(messageProperties.MessageId);
+            Assert.NotNull(messageProperties.CorrelationId);
+            Assert.Equal(string.Empty, messageProperties.MessageId);
+            Assert.Equal(string.Empty, messageProperties.CorrelationId);
         }
 
         [Fact]
@@ -62,6 +76,54 @@ public class ServiceBusReceivedMessagePropertiesMapperTests
 
             Assert.Equal(startBefore, messageProperties.StartBefore);
             Assert.Empty(messageProperties.CustomProperties);
+        }
+
+        [Fact]
+        public void WithIntStartBeforeApplicationProperty_PopulatesStartBefore()
+        {
+            var serviceBusReceivedMessage = ServiceBusModelFactory.ServiceBusReceivedMessage(
+                properties: new Dictionary<string, object> { [FlowlyMessageProperties.StartBefore] = 1_700_000_000 });
+
+            var messageProperties = ServiceBusReceivedMessagePropertiesMapper.Map(serviceBusReceivedMessage);
+
+            Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000), messageProperties.StartBefore);
+        }
+
+        [Fact]
+        public void WithStringStartBeforeApplicationProperty_PopulatesStartBeforeAndLeavesItOutOfCustomProperties()
+        {
+            var startBefore = new DateTimeOffset(2025, 1, 2, 3, 4, 5, TimeSpan.Zero);
+            var serviceBusReceivedMessage = ServiceBusModelFactory.ServiceBusReceivedMessage(
+                properties: new Dictionary<string, object> { [FlowlyMessageProperties.StartBefore] = startBefore.ToUnixTimeMilliseconds().ToString() });
+
+            var messageProperties = ServiceBusReceivedMessagePropertiesMapper.Map(serviceBusReceivedMessage);
+
+            Assert.Equal(startBefore, messageProperties.StartBefore);
+            Assert.Empty(messageProperties.CustomProperties);
+        }
+
+        [Fact]
+        public void WithUtf8BytesStartBeforeApplicationProperty_PopulatesStartBefore()
+        {
+            var startBefore = new DateTimeOffset(2025, 1, 2, 3, 4, 5, TimeSpan.Zero);
+            var bytes = Encoding.UTF8.GetBytes(startBefore.ToUnixTimeMilliseconds().ToString());
+            var serviceBusReceivedMessage = ServiceBusModelFactory.ServiceBusReceivedMessage(
+                properties: new Dictionary<string, object> { [FlowlyMessageProperties.StartBefore] = bytes });
+
+            var messageProperties = ServiceBusReceivedMessagePropertiesMapper.Map(serviceBusReceivedMessage);
+
+            Assert.Equal(startBefore, messageProperties.StartBefore);
+        }
+
+        [Fact]
+        public void WithUnparseableStartBeforeApplicationProperty_StartBeforeIsNull()
+        {
+            var serviceBusReceivedMessage = ServiceBusModelFactory.ServiceBusReceivedMessage(
+                properties: new Dictionary<string, object> { [FlowlyMessageProperties.StartBefore] = "not-a-timestamp" });
+
+            var messageProperties = ServiceBusReceivedMessagePropertiesMapper.Map(serviceBusReceivedMessage);
+
+            Assert.Null(messageProperties.StartBefore);
         }
 
         [Fact]

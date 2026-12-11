@@ -1,13 +1,14 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using Flowly.Jobs.DatabaseModel;
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
 using Flowly.Jobs.Senders;
+using Flowly.Jobs.Telemetry;
 using Microsoft.EntityFrameworkCore;
 
 namespace Flowly.Jobs.Repositories;
 
-internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStateDataContextFactory) : IJobStateRepository
+internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStateDataContextFactory, IJobFailureEvents jobFailureEvents) : IJobStateRepository
 {
     internal const string HungJobFaultReason = "Hung job";
 
@@ -15,9 +16,15 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
 
     internal const string JobMessageNotSentFaultReason = "The job message could not be sent";
 
+    internal const string RecurringRunOverranFaultReason = "The scheduled run exceeded its maximum run duration";
+
+    internal const string RecurringRunMissedFaultReason = "The scheduled run did not start";
+
     internal static readonly TimeSpan StartDeadlineGracePeriod = TimeSpan.FromMinutes(5);
 
     private const int RemoveJobsBatchSize = 1000;
+
+    private const int FailJobsBatchSize = 1000;
 
     private static readonly ConcurrentDictionary<string, long> JobTypeCache = new();
 
@@ -56,10 +63,13 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
             .Select(x => (Guid?)x.JobIdentifier)
             .FirstOrDefaultAsync();
 
+        var cronExpression = flowlysysCreateRecurringJobStateMessage.CronExpression;
+        var maxRunDurationSeconds = flowlysysCreateRecurringJobStateMessage.MaxRunDurationSeconds;
+        var startGracePeriodSeconds = flowlysysCreateRecurringJobStateMessage.StartGracePeriodSeconds;
+        var enabled = flowlysysCreateRecurringJobStateMessage.Enabled;
+
         if (existingJobIdentifier.HasValue)
         {
-            var cronExpression = flowlysysCreateRecurringJobStateMessage.CronExpression;
-
             await context.Jobs
                 .Where(x => x.JobType!.Name == flowlysysCreateRecurringJobStateMessage.JobTypeName)
                 .ExecuteUpdateAsync(x => x
@@ -67,6 +77,10 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
                     .SetProperty(p => p.Completed, _ => null)
                     .SetProperty(p => p.Started, _ => null)
                     .SetProperty(p => p.Triggered, _ => null)
+                    .SetProperty(p => p.FirstTriggered, _ => null)
+                    .SetProperty(p => p.MaxRunDurationSeconds, _ => maxRunDurationSeconds)
+                    .SetProperty(p => p.StartGracePeriodSeconds, _ => startGracePeriodSeconds)
+                    .SetProperty(p => p.Enabled, _ => enabled)
                     .SetProperty(p => p.CurrentState, _ => JobState.Created));
 
             return new JobId(existingJobIdentifier.Value);
@@ -80,7 +94,10 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
             JobTypeName =  flowlysysCreateRecurringJobStateMessage.JobTypeName,
             Description = flowlysysCreateRecurringJobStateMessage.Description,
             IsRecurringJob = true,
-            CronExpression = flowlysysCreateRecurringJobStateMessage.CronExpression
+            CronExpression = cronExpression,
+            MaxRunDurationSeconds = maxRunDurationSeconds,
+            StartGracePeriodSeconds = startGracePeriodSeconds,
+            Enabled = enabled
         };
 
         await context.Jobs.AddAsync(job);
@@ -106,17 +123,43 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
         DateTimeOffset? completed = flowlysysJobFailedMessage.TimeStamp;
         var endedAttempt = flowlysysJobFailedMessage.EndedAttempt;
 
-        var job = await GetExistingJob(context, flowlysysJobFailedMessage.JobId);
+        var (existingJob, jobTypeName, isRecurringJob) = await GetExistingJobMetadata(context, flowlysysJobFailedMessage.JobId);
+        var job = flowlysysJobFailedMessage.OnlyIfCreated
+            ? existingJob.Where(x => x.IsRecurringJob == false && x.CurrentState == JobState.Created)
+            : existingJob;
 
-        if (flowlysysJobFailedMessage.OnlyIfCreated)
-            job = job.Where(x => x.IsRecurringJob == false && x.CurrentState == JobState.Created);
+        var mayFail = ThatMayFail(job, endedAttempt, completed);
 
-        await ThatMayFail(job, endedAttempt, completed)
+        var transitioned = await mayFail
+            .Where(x => x.CurrentState != JobState.Failed)
             .ExecuteUpdateAsync(x => x
                 .SetProperty(p => p.CurrentState, _ => JobState.Failed)
                 .SetProperty(p => p.FaultReason, _ => faultReason)
                 .SetProperty(p => p.Completed, _ => completed)
                 .SetProperty(p => p.EndedAttempt, p => endedAttempt ?? p.EndedAttempt));
+
+        if (transitioned == 0)
+        {
+            if (!flowlysysJobFailedMessage.OnlyIfCreated)
+            {
+                await mayFail
+                    .Where(x => x.CurrentState == JobState.Failed)
+                    .ExecuteUpdateAsync(x => x
+                        .SetProperty(p => p.CurrentState, _ => JobState.Failed)
+                        .SetProperty(p => p.FaultReason, _ => faultReason)
+                        .SetProperty(p => p.Completed, _ => completed)
+                        .SetProperty(p => p.EndedAttempt, p => endedAttempt ?? p.EndedAttempt));
+            }
+
+            return;
+        }
+
+        jobFailureEvents.FailureRecorded(
+            flowlysysJobFailedMessage.JobId.InnerId,
+            jobTypeName,
+            flowlysysJobFailedMessage.FailureKind ?? JobFailureKinds.Unknown,
+            isRecurringJob,
+            endedAttempt);
     }
 
     public Task RemoveCompletedJobsOlderThan(TimeSpan age)
@@ -132,7 +175,7 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
         return await context.Jobs
             .AsNoTracking()
             .Where(x => x.IsRecurringJob == true)
-            .Select(j => new RecurringJob(j.JobIdentifier, j.JobType!.Name, j.Description, j.CronExpression!, j.Created, j.Started, j.Completed, j.Triggered))
+            .Select(j => new RecurringJob(j.JobIdentifier, j.JobType!.Name, j.Description, j.CronExpression!, j.Created, j.Started, j.Completed, j.Triggered, j.Enabled))
             .ToListAsync();
     }
 
@@ -146,9 +189,34 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
                         x.Started == recurringJob.Started &&
                         x.Completed == recurringJob.Completed &&
                         x.Triggered == recurringJob.Triggered)
-            .ExecuteUpdateAsync(x => x.SetProperty(p => p.Triggered, _ => triggered));
+            .ExecuteUpdateAsync(x => x
+                .SetProperty(p => p.Triggered, _ => triggered)
+                .SetProperty(p => p.FirstTriggered, p => p.FirstTriggered ?? triggered));
 
         return recorded == 1;
+    }
+
+    public async Task<bool> RemoveRecurringJob(Guid jobIdentifier, CancellationToken cancellationToken = default)
+    {
+        await using var context = await jobStateDataContextFactory.CreateDbContextAsync(cancellationToken);
+
+        return await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+
+            var removed = await context.Jobs
+                .Where(x => x.JobIdentifier == jobIdentifier && x.IsRecurringJob)
+                .ExecuteDeleteAsync(cancellationToken);
+
+            if (removed == 0)
+                return false;
+
+            await RemoveRowsOfDeletedJobs(context, [jobIdentifier], cancellationToken);
+
+            await transaction.CommitAsync(cancellationToken);
+
+            return true;
+        });
     }
 
     public async Task FailHungJobs(TimeSpan threshold)
@@ -158,15 +226,13 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
         DateTimeOffset? now = DateTimeOffset.UtcNow;
         var cutoffTime = now.Value - threshold;
 
-        await context.Jobs
+        var hungJobs = context.Jobs
             .Where(x => x.IsRecurringJob == false &&
                         x.CurrentState == JobState.Started &&
                         x.Started < cutoffTime &&
-                        context.JobAliveStatuses.Any(y => y.JobIdentifier == x.JobIdentifier && y.LastAliveTimestamp >= cutoffTime) == false)
-            .ExecuteUpdateAsync(x => x
-                .SetProperty(p => p.Completed, _ => now)
-                .SetProperty(p => p.FaultReason, _ => HungJobFaultReason)
-                .SetProperty(p => p.CurrentState, _ => JobState.Failed));
+                        context.JobAliveStatuses.Any(y => y.JobIdentifier == x.JobIdentifier && y.LastAliveTimestamp >= cutoffTime) == false);
+
+        await FailEach(hungJobs, now, HungJobFaultReason, JobFailureKinds.Hung);
     }
 
     public async Task FailJobsNotStartedBeforeDeadline()
@@ -176,14 +242,112 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
         DateTimeOffset? now = DateTimeOffset.UtcNow;
         var cutoffTime = now.Value - StartDeadlineGracePeriod;
 
-        await context.Jobs
+        var lateJobs = context.Jobs
             .Where(x => x.IsRecurringJob == false &&
                         x.CurrentState == JobState.Created &&
-                        x.StartBefore < cutoffTime)
-            .ExecuteUpdateAsync(x => x
-                .SetProperty(p => p.Completed, _ => now)
-                .SetProperty(p => p.FaultReason, _ => StartDeadlineMissedFaultReason)
-                .SetProperty(p => p.CurrentState, _ => JobState.Failed));
+                        x.StartBefore < cutoffTime);
+
+        await FailEach(lateJobs, now, StartDeadlineMissedFaultReason, JobFailureKinds.StartDeadline);
+    }
+
+    public async Task FailOverranRecurringJobs(DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        await using var context = await jobStateDataContextFactory.CreateDbContextAsync(cancellationToken);
+
+        var runningJobs = await context.Jobs
+            .AsNoTracking()
+            .Where(x => x.IsRecurringJob && x.Enabled && x.CurrentState == JobState.Started && x.Started != null)
+            .Select(x => new { x.JobIdentifier, x.JobTypeName, x.Started, x.MaxRunDurationSeconds })
+            .ToListAsync(cancellationToken);
+
+        DateTimeOffset? completed = now;
+
+        foreach (var runningJob in runningJobs)
+        {
+            if (runningJob.Started is not { } started || now - started < RecurringJob.MaxRunDurationOrDefault(runningJob.MaxRunDurationSeconds))
+                continue;
+
+            var failed = await context.Jobs
+                .Where(x => x.JobIdentifier == runningJob.JobIdentifier &&
+                            x.Enabled &&
+                            x.CurrentState == JobState.Started &&
+                            x.Started == started)
+                .ExecuteUpdateAsync(
+                    x => x
+                        .SetProperty(p => p.CurrentState, _ => JobState.Failed)
+                        .SetProperty(p => p.FaultReason, _ => RecurringRunOverranFaultReason)
+                        .SetProperty(p => p.Completed, _ => completed),
+                    cancellationToken);
+
+            if (failed > 0)
+                jobFailureEvents.FailureRecorded(runningJob.JobIdentifier, runningJob.JobTypeName, JobFailureKinds.Hung, true, null);
+        }
+    }
+
+    public async Task FailMissedRecurringJobs(DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        await using var context = await jobStateDataContextFactory.CreateDbContextAsync(cancellationToken);
+
+        var triggeredJobs = await context.Jobs
+            .AsNoTracking()
+            .Where(x => x.IsRecurringJob && x.Enabled && x.FirstTriggered != null)
+            .Select(x => new { x.JobIdentifier, x.JobTypeName, x.FirstTriggered, x.StartGracePeriodSeconds })
+            .ToListAsync(cancellationToken);
+
+        DateTimeOffset? completed = now;
+
+        foreach (var triggeredJob in triggeredJobs)
+        {
+            if (triggeredJob.FirstTriggered is not { } firstTriggered || now - firstTriggered < RecurringJob.StartGracePeriodOrDefault(triggeredJob.StartGracePeriodSeconds))
+                continue;
+
+            var failed = await context.Jobs
+                .Where(x => x.JobIdentifier == triggeredJob.JobIdentifier &&
+                            x.Enabled &&
+                            x.FirstTriggered == firstTriggered)
+                .ExecuteUpdateAsync(
+                    x => x
+                        .SetProperty(p => p.CurrentState, _ => JobState.Failed)
+                        .SetProperty(p => p.FaultReason, _ => RecurringRunMissedFaultReason)
+                        .SetProperty(p => p.Completed, _ => completed)
+                        .SetProperty(p => p.Triggered, _ => null)
+                        .SetProperty(p => p.FirstTriggered, _ => null),
+                    cancellationToken);
+
+            if (failed > 0)
+                jobFailureEvents.FailureRecorded(triggeredJob.JobIdentifier, triggeredJob.JobTypeName, JobFailureKinds.Missed, true, null);
+        }
+    }
+
+    private async Task FailEach(IQueryable<Job> jobs, DateTimeOffset? now, string faultReason, string failureKind)
+    {
+        while (true)
+        {
+            var candidates = await jobs
+                .AsNoTracking()
+                .Select(x => new { x.JobIdentifier, x.JobTypeName })
+                .Take(FailJobsBatchSize)
+                .ToListAsync();
+
+            if (candidates.Count == 0)
+                return;
+
+            foreach (var candidate in candidates)
+            {
+                var failed = await jobs
+                    .Where(x => x.JobIdentifier == candidate.JobIdentifier)
+                    .ExecuteUpdateAsync(x => x
+                        .SetProperty(p => p.Completed, _ => now)
+                        .SetProperty(p => p.FaultReason, _ => faultReason)
+                        .SetProperty(p => p.CurrentState, _ => JobState.Failed));
+
+                if (failed > 0)
+                    jobFailureEvents.FailureRecorded(candidate.JobIdentifier, candidate.JobTypeName, failureKind, false, null);
+            }
+
+            if (candidates.Count < FailJobsBatchSize)
+                return;
+        }
     }
 
     public async Task RemoveOrphanedJobAliveStatusesOlderThan(TimeSpan age)
@@ -234,15 +398,15 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
         }
     }
 
-    private static async Task RemoveRowsOfDeletedJobs(JobStateDataContext context, List<Guid> jobIdentifiers)
+    private static async Task RemoveRowsOfDeletedJobs(JobStateDataContext context, List<Guid> jobIdentifiers, CancellationToken cancellationToken = default)
     {
         await context.CustomJobStates
             .Where(x => jobIdentifiers.Contains(x.JobIdentifier) && context.Jobs.Any(y => y.JobIdentifier == x.JobIdentifier) == false)
-            .ExecuteDeleteAsync();
+            .ExecuteDeleteAsync(cancellationToken);
 
         await context.JobAliveStatuses
             .Where(x => jobIdentifiers.Contains(x.JobIdentifier) && context.Jobs.Any(y => y.JobIdentifier == x.JobIdentifier) == false)
-            .ExecuteDeleteAsync();
+            .ExecuteDeleteAsync(cancellationToken);
     }
 
     private async Task UpdateJobStarted(FlowlysysUpdateJobStateMessage flowlysysUpdateJobStateMessage)
@@ -259,9 +423,12 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
                 .SetProperty(p => p.CurrentState, _ => JobState.Started)
                 .SetProperty(p => p.Started, _ => started)
                 .SetProperty(p => p.Triggered, _ => null)
+                .SetProperty(p => p.FirstTriggered, _ => null)
                 .SetProperty(p => p.Completed, _ => null)
                 .SetProperty(p => p.FaultReason, p => p.FaultReason == HungJobFaultReason ||
                                                      p.FaultReason == StartDeadlineMissedFaultReason ||
+                                                     p.FaultReason == RecurringRunOverranFaultReason ||
+                                                     p.FaultReason == RecurringRunMissedFaultReason ||
                                                      p.FaultReason!.StartsWith(JobMessageNotSentFaultReason) ||
                                                      p.EndedAttempt != null
                     ? null
@@ -286,14 +453,31 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
         DateTimeOffset? completed = flowlysysUpdateJobStateMessage.TimeStamp;
         var endedAttempt = flowlysysUpdateJobStateMessage.EndedAttempt;
 
-        var job = await GetExistingJob(context, flowlysysUpdateJobStateMessage.JobId);
+        var (existingJob, jobTypeName, isRecurringJob) = await GetExistingJobMetadata(context, flowlysysUpdateJobStateMessage.JobId);
+        var mayComplete = ThatMayComplete(existingJob, endedAttempt, completed);
+        var hungFaultReason = isRecurringJob ? RecurringRunOverranFaultReason : HungJobFaultReason;
 
-        await ThatMayComplete(job, endedAttempt, completed)
+        var completedNormally = await mayComplete
+            .Where(x => x.CurrentState != JobState.Failed || x.FaultReason != hungFaultReason)
             .ExecuteUpdateAsync(x => x
                 .SetProperty(p => p.CurrentState, _ => JobState.Completed)
                 .SetProperty(p => p.Completed, _ => completed)
                 .SetProperty(p => p.FaultReason, _ => null)
                 .SetProperty(p => p.EndedAttempt, p => endedAttempt ?? p.EndedAttempt));
+
+        if (completedNormally > 0)
+            return;
+
+        var recovered = await mayComplete
+            .Where(x => x.CurrentState == JobState.Failed && x.FaultReason == hungFaultReason)
+            .ExecuteUpdateAsync(x => x
+                .SetProperty(p => p.CurrentState, _ => JobState.Completed)
+                .SetProperty(p => p.Completed, _ => completed)
+                .SetProperty(p => p.FaultReason, _ => null)
+                .SetProperty(p => p.EndedAttempt, p => endedAttempt ?? p.EndedAttempt));
+
+        if (recovered > 0)
+            jobFailureEvents.HungJobRecovered(flowlysysUpdateJobStateMessage.JobId.InnerId, jobTypeName, isRecurringJob);
     }
 
     private static IQueryable<Job> ThatMayStart(IQueryable<Job> job, int retryAttempt, DateTimeOffset? started)
@@ -317,6 +501,19 @@ internal class JobStateRepository(IDbContextFactory<JobStateDataContext> jobStat
             throw new InvalidOperationException("Unable to get job for state update");
 
         return job;
+    }
+
+    private static async Task<(IQueryable<Job> Job, string JobTypeName, bool IsRecurringJob)> GetExistingJobMetadata(JobStateDataContext context, JobId jobId)
+    {
+        var job = context.Jobs.Where(x => x.JobIdentifier == jobId.InnerId);
+
+        var metadata = await job
+            .AsNoTracking()
+            .Select(x => new { x.JobTypeName, x.IsRecurringJob })
+            .FirstOrDefaultAsync()
+            ?? throw new InvalidOperationException("Unable to get job for state update");
+
+        return (job, metadata.JobTypeName, metadata.IsRecurringJob);
     }
 
     private static string? Truncate(string? value, int maxLength)

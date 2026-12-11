@@ -45,7 +45,7 @@ builder.Services.AddFlowlyDashboard(options =>
 Access is split into two tiers:
 
 - **Viewer** — gates the entire dashboard: the UI itself and all read APIs (jobs, recurring jobs, dead letters). An authenticated user who does not satisfy the viewer restriction gets a plain `403` and sees nothing.
-- **Submitter** — gates every mutating action as one unit: submitting messages, triggering recurring jobs, requeuing/discarding dead letters, and even listing the available message types to submit. Message stream submitters (`AddMessageRecorder<T>()`) are never listed and cannot be submitted; a type that also has an event submitter is listed as an event. A call or job submitter for a type that also has a recorder on the same provider shares the stream's queue name and does not work (the job never runs, the call is never answered), so it needs a different provider. The messages Flowly sends internally (for example to record job state) can be neither listed nor submitted.
+- **Submitter** — gates every mutating action as one unit: submitting messages, triggering and removing recurring jobs, requeuing/discarding dead letters, and even listing the available message types to submit. Message stream submitters (`AddMessageRecorder<T>()`) are never listed and cannot be submitted; a type that also has an event submitter is listed as an event. A call or job submitter for a type that also has a recorder on the same provider shares the stream's queue name and does not work (the job never runs, the call is never answered), so it needs a different provider. The messages Flowly sends internally (for example to record job state) can be neither listed nor submitted.
 
 Rules that follow from this model:
 

@@ -557,6 +557,44 @@ public class DashboardEndpointsTests
         }
     }
 
+    public class RemoveRecurringJob
+    {
+        private static readonly Guid JobId = Guid.Parse("8b0c8a4e-1d55-4f5a-9d1b-2f8f0e5b6c01");
+
+        [Fact]
+        public async Task WithoutJobTracking_Returns404()
+        {
+            using var client = CreateClient(null);
+
+            var response = await client.DeleteAsync($"/flowly/api/recurring-jobs/{JobId}");
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+
+        [Fact]
+        public async Task ForAKnownJob_RemovesItAndReturns200()
+        {
+            var jobTrackingService = new RecordingJobTrackingService();
+            using var client = CreateJobsClient(jobTrackingService);
+
+            var response = await client.DeleteAsync($"/flowly/api/recurring-jobs/{JobId}");
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(JobId, Assert.Single(jobTrackingService.RemovedRecurringJobs));
+        }
+
+        [Fact]
+        public async Task ForAnUnknownJob_Returns404()
+        {
+            var jobTrackingService = new RecordingJobTrackingService { RecurringJobExists = false };
+            using var client = CreateJobsClient(jobTrackingService);
+
+            var response = await client.DeleteAsync($"/flowly/api/recurring-jobs/{JobId}");
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+    }
+
     public class GetDeadLettersReplacementBody
     {
         [Fact]

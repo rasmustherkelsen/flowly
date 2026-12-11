@@ -129,7 +129,7 @@ internal sealed class RabbitMqPartitionedStreamConsumer<TMessage> : IPartitioned
         try
         {
             _started = true;
-            await CreateConsumer();
+            await CreateConsumer(cancellationToken);
         }
         finally
         {
@@ -147,10 +147,11 @@ internal sealed class RabbitMqPartitionedStreamConsumer<TMessage> : IPartitioned
 
     internal Task OnMessage(string sourceStream, long offset, Message message) => OnMessage(sourceStream, offset, message, _generation);
 
-    private async Task CreateConsumer()
+    private async Task CreateConsumer(CancellationToken cancellationToken = default)
     {
         var generation = new Generation();
         _generation = generation;
+        using var cancellationRegistration = cancellationToken.Register(generation.Cancel);
         _handle = await _consumerFactory.Create(
             (sourceStream, offset, message) => OnMessage(sourceStream, offset, message, generation),
             (sourceStream, isActive) => OnConsumerUpdate(sourceStream, isActive, generation));

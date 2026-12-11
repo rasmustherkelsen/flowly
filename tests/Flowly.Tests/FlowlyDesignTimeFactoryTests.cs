@@ -111,16 +111,6 @@ public class FlowlyDesignTimeFactoryTests
         }
 
         [Fact]
-        public void WithConfigOverridingInstanceName_ExplicitOptionsInstanceNameTakesPriority()
-        {
-            var options = new FlowlyOptions { InstanceName = "explicit-instance" };
-
-            FlowlyDesignTimeFactory.DiscoverQueues(typeof(CapturingOptionsConfig), options);
-
-            Assert.Equal("explicit-instance", CapturingOptionsConfig.CapturedInstanceName);
-        }
-
-        [Fact]
         public void WithConfigNotOverridingInstanceName_DiscoveryContainerHasNullInstanceName()
         {
             FlowlyDesignTimeFactory.DiscoverQueues(typeof(SingleQueueConfig));

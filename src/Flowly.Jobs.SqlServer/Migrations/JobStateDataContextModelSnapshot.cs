@@ -66,12 +66,20 @@ namespace Flowly.Jobs.SqlServer.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<bool>("Enabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
+
                     b.Property<int?>("EndedAttempt")
                         .HasColumnType("int");
 
                     b.Property<string>("FaultReason")
                         .HasMaxLength(1024)
                         .HasColumnType("nvarchar(1024)");
+
+                    b.Property<DateTimeOffset?>("FirstTriggered")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<bool>("IsRecurringJob")
                         .HasColumnType("bit");
@@ -84,11 +92,17 @@ namespace Flowly.Jobs.SqlServer.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<int?>("MaxRunDurationSeconds")
+                        .HasColumnType("int");
+
                     b.Property<int>("RetryAttempt")
                         .HasColumnType("int");
 
                     b.Property<DateTimeOffset?>("StartBefore")
                         .HasColumnType("datetimeoffset");
+
+                    b.Property<int?>("StartGracePeriodSeconds")
+                        .HasColumnType("int");
 
                     b.Property<DateTimeOffset?>("Started")
                         .HasColumnType("datetimeoffset");

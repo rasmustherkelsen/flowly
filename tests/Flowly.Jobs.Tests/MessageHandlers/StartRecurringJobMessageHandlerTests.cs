@@ -84,6 +84,27 @@ public class StartRecurringJobMessageHandlerTests
         }
 
         [Fact]
+        public async Task WithDisabledJob_DoesNotSendAnyMessage()
+        {
+            var jobStateRepository = new FakeJobStateRepository();
+            var fakeMessageBusClient = new FakeMessageBusClient();
+            var fakeMessageBusClientRegistry = new FakeMessageBusClientRegistry(fakeMessageBusClient);
+            var disabledJobId = Guid.NewGuid();
+            jobStateRepository.RecurringJobsToReturn =
+            [
+                new RecurringJob(disabledJobId, "DisabledJob", "desc", "* * * * *", DateTimeOffset.UtcNow, null, null, enabled: false)
+            ];
+            var startRecurringJobMessageHandler = new StartRecurringJobMessageHandler(
+                jobStateRepository,
+                new RecurringJobInvoker(fakeMessageBusClientRegistry, new KebabCaseTopologyNameResolver()),
+                NullLogger<StartRecurringJobMessageHandler>.Instance);
+
+            await startRecurringJobMessageHandler.Handle(new TestMessageContext<FlowlysysStartRecurringJobMessage>(new FlowlysysStartRecurringJobMessage(disabledJobId)));
+
+            Assert.Empty(fakeMessageBusClient.CreatedSenders);
+        }
+
+        [Fact]
         public async Task WithUnknownJobId_DoesNotSendAnyMessage()
         {
             var jobStateRepository = new FakeJobStateRepository();

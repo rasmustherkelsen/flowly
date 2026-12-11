@@ -20,6 +20,8 @@ internal sealed record RabbitMqChannelRecoverySettings(
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
     public TimeSpan MaxRetryDelay { get; init; } = DefaultMaxRetryDelay;
+
+    public bool ResumeAfterConnectionLoss { get; init; }
 }
 
 internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string queueName, RabbitMqChannelRecoverySettings? settings) : IAsyncDisposable
@@ -159,7 +161,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         if (settings is null || _stopped.IsCancellationRequested || IsClosedByApplication(shutdownEventArgs))
             return Task.CompletedTask;
 
-        if (!settings.IsConnectionOpen())
+        if (!settings.IsConnectionOpen() && !settings.ResumeAfterConnectionLoss)
         {
             settings.Logger().LogWarning(
                 "The channel consuming queue {QueueName} was closed with its connection ({ReplyCode} {ReplyText}); " +
@@ -175,7 +177,16 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
         {
             if (_stopped.IsCancellationRequested) return Task.CompletedTask;
 
-            if (IsRecovering)
+            if (!settings.IsConnectionOpen())
+            {
+                settings.Logger().LogWarning(
+                    "The channel consuming queue {QueueName} was closed with its connection ({ReplyCode} {ReplyText}); " +
+                    "consuming resumes on a new channel once the connection is open again",
+                    queueName,
+                    shutdownEventArgs.ReplyCode,
+                    shutdownEventArgs.ReplyText);
+            }
+            else if (IsRecovering)
             {
                 settings.Logger().LogError(
                     "The broker closed the channel consuming queue {QueueName} ({ReplyCode} {ReplyText}) while consumption was being resumed; resuming goes on with a new channel",
@@ -296,7 +307,7 @@ internal sealed class RabbitMqConsumerChannelRecovery(IChannel channel, string q
 
     private bool WasConsumptionLostDuringRecovery(RabbitMqChannelRecoverySettings recoverySettings)
         => !_stopped.IsCancellationRequested
-           && (Volatile.Read(ref _consumer) is { IsCancelledByBroker: true } || (Channel is { IsClosed: true } && recoverySettings.IsConnectionOpen()));
+           && (Volatile.Read(ref _consumer) is { IsCancelledByBroker: true } || (Channel is { IsClosed: true } && (recoverySettings.IsConnectionOpen() || recoverySettings.ResumeAfterConnectionLoss)));
 
     private async Task DiscardCurrentChannel(RabbitMqChannelRecoverySettings recoverySettings)
     {

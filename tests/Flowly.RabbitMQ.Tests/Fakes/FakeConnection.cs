@@ -36,6 +36,10 @@ internal class FakeConnection(IChannel channel) : IConnection
         }
     }
 
+    public Task RaiseConnectionShutdown(ShutdownEventArgs args) => ConnectionShutdownAsync?.Invoke(this, args) ?? Task.CompletedTask;
+
+    public Task RaiseRecoverySucceeded() => RecoverySucceededAsync?.Invoke(this, new AsyncEventArgs(CancellationToken.None)) ?? Task.CompletedTask;
+
     public bool IsOpen => true;
     public int LocalPort => 0;
     public int RemotePort => 0;
@@ -54,8 +58,8 @@ internal class FakeConnection(IChannel channel) : IConnection
     public Task CloseAsync(ushort reasonCode, string reasonText, TimeSpan timeout, bool abort, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     public event AsyncEventHandler<CallbackExceptionEventArgs>? CallbackExceptionAsync { add { } remove { } }
-    public event AsyncEventHandler<ShutdownEventArgs>? ConnectionShutdownAsync { add { } remove { } }
-    public event AsyncEventHandler<AsyncEventArgs>? RecoverySucceededAsync { add { } remove { } }
+    public event AsyncEventHandler<ShutdownEventArgs>? ConnectionShutdownAsync;
+    public event AsyncEventHandler<AsyncEventArgs>? RecoverySucceededAsync;
     public event AsyncEventHandler<ConnectionRecoveryErrorEventArgs>? ConnectionRecoveryErrorAsync { add { } remove { } }
     public event AsyncEventHandler<ConsumerTagChangedAfterRecoveryEventArgs>? ConsumerTagChangeAfterRecoveryAsync { add { } remove { } }
     public event AsyncEventHandler<QueueNameChangedAfterRecoveryEventArgs>? QueueNameChangedAfterRecoveryAsync { add { } remove { } }

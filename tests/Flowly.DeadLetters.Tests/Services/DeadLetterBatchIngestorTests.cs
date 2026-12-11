@@ -18,7 +18,7 @@ public class DeadLetterBatchIngestorTests
             var ingestor = BuildIngestor(repository);
             var messages = new FakeDeadLetterMessage[] { new() { MessageId = "msg-1" }, new() { MessageId = "msg-2" } };
 
-            await ingestor.IngestForQueue(receiver, messages, "orders", CancellationToken.None);
+            await ingestor.IngestForQueue(receiver, messages, "primary", "orders", CancellationToken.None);
 
             Assert.Equal(2, receiver.CompletedMessages.Count);
             Assert.Empty(receiver.AbandonedMessages);
@@ -32,7 +32,7 @@ public class DeadLetterBatchIngestorTests
             var ingestor = BuildIngestor(repository);
             var messages = new FakeDeadLetterMessage[] { new() { MessageId = "msg-1" } };
 
-            await ingestor.IngestForQueue(receiver, messages, "orders", CancellationToken.None);
+            await ingestor.IngestForQueue(receiver, messages, "primary", "orders", CancellationToken.None);
 
             Assert.Equal("orders", repository.SavedQueueName);
             Assert.Single(repository.SavedMessages);
@@ -46,7 +46,7 @@ public class DeadLetterBatchIngestorTests
             var ingestor = BuildIngestor(repository);
             var messages = new FakeDeadLetterMessage[] { new() { MessageId = "msg-1" }, new() { MessageId = "msg-2" } };
 
-            await ingestor.IngestForQueue(receiver, messages, "orders", CancellationToken.None);
+            await ingestor.IngestForQueue(receiver, messages, "primary", "orders", CancellationToken.None);
 
             Assert.Equal(2, receiver.AbandonedMessages.Count);
             Assert.Empty(receiver.CompletedMessages);
@@ -59,7 +59,7 @@ public class DeadLetterBatchIngestorTests
             var receiver = new FakeDeadLetterReceiver();
             var ingestor = BuildIngestor(repository);
 
-            await ingestor.IngestForQueue(receiver, [new FakeDeadLetterMessage { MessageId = "msg-1" }], "orders", CancellationToken.None);
+            await ingestor.IngestForQueue(receiver, [new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "orders", CancellationToken.None);
         }
 
         [Fact]
@@ -70,7 +70,7 @@ public class DeadLetterBatchIngestorTests
             var ingestor = BuildIngestor(repository);
             var messages = new FakeDeadLetterMessage[] { new() { MessageId = "msg-1" }, new() { MessageId = "msg-2" }, new() { MessageId = "msg-3" } };
 
-            await ingestor.IngestForQueue(receiver, messages, "orders", CancellationToken.None);
+            await ingestor.IngestForQueue(receiver, messages, "primary", "orders", CancellationToken.None);
 
             Assert.Equal(["msg-1"], receiver.CompletedMessages.Select(m => m.MessageId));
             Assert.Equal(["msg-2", "msg-3"], receiver.AbandonedMessages.Select(m => m.MessageId));
@@ -87,7 +87,7 @@ public class DeadLetterBatchIngestorTests
             var ingestor = BuildIngestor(repository);
             var messages = new FakeDeadLetterMessage[] { new() { MessageId = "msg-1" }, new() { MessageId = "msg-2" } };
 
-            await ingestor.IngestForEventSubscription(receiver, messages, "order-placed", "notification-handler", "order-placed/notification-handler", CancellationToken.None);
+            await ingestor.IngestForEventSubscription(receiver, messages, "primary", "order-placed", "notification-handler", "order-placed/notification-handler", CancellationToken.None);
 
             Assert.Equal(2, receiver.CompletedMessages.Count);
             Assert.Empty(receiver.AbandonedMessages);
@@ -101,8 +101,9 @@ public class DeadLetterBatchIngestorTests
             var ingestor = BuildIngestor(repository);
             var messages = new FakeDeadLetterMessage[] { new() { MessageId = "msg-1" } };
 
-            await ingestor.IngestForEventSubscription(receiver, messages, "order-placed", "notification-handler", "order-placed/notification-handler", CancellationToken.None);
+            await ingestor.IngestForEventSubscription(receiver, messages, "primary", "order-placed", "notification-handler", "order-placed/notification-handler", CancellationToken.None);
 
+            Assert.Equal("primary", repository.SavedProviderName);
             Assert.Equal("order-placed", repository.SavedQueueName);
             Assert.Equal("notification-handler", repository.SavedSubscriptionName);
             Assert.Single(repository.SavedMessages);
@@ -116,7 +117,7 @@ public class DeadLetterBatchIngestorTests
             var ingestor = BuildIngestor(repository);
             var messages = new FakeDeadLetterMessage[] { new() { MessageId = "msg-1" }, new() { MessageId = "msg-2" } };
 
-            await ingestor.IngestForEventSubscription(receiver, messages, "order-placed", "notification-handler", "order-placed/notification-handler", CancellationToken.None);
+            await ingestor.IngestForEventSubscription(receiver, messages, "primary", "order-placed", "notification-handler", "order-placed/notification-handler", CancellationToken.None);
 
             Assert.Equal(2, receiver.AbandonedMessages.Count);
             Assert.Empty(receiver.CompletedMessages);
@@ -129,7 +130,7 @@ public class DeadLetterBatchIngestorTests
             var receiver = new FakeDeadLetterReceiver();
             var ingestor = BuildIngestor(repository);
 
-            await ingestor.IngestForEventSubscription(receiver, [new FakeDeadLetterMessage { MessageId = "msg-1" }], "order-placed", "notification-handler", "order-placed/notification-handler", CancellationToken.None);
+            await ingestor.IngestForEventSubscription(receiver, [new FakeDeadLetterMessage { MessageId = "msg-1" }], "primary", "order-placed", "notification-handler", "order-placed/notification-handler", CancellationToken.None);
         }
     }
 

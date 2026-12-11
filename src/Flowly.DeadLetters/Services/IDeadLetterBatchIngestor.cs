@@ -4,7 +4,7 @@ namespace Flowly.DeadLetters.Services;
 
 internal interface IDeadLetterBatchIngestor
 {
-    Task IngestForQueue(IDeadLetterReceiver receiver, IReadOnlyCollection<IDeadLetterMessage> messages, string queueName, CancellationToken cancellationToken);
+    Task IngestForQueue(IDeadLetterReceiver receiver, IReadOnlyCollection<IDeadLetterMessage> messages, string providerName, string queueName, CancellationToken cancellationToken);
 
-    Task IngestForEventSubscription(IDeadLetterReceiver receiver, IReadOnlyCollection<IDeadLetterMessage> messages, string topicName, string subscriptionName, string displayName, CancellationToken cancellationToken);
+    Task IngestForEventSubscription(IDeadLetterReceiver receiver, IReadOnlyCollection<IDeadLetterMessage> messages, string providerName, string topicName, string subscriptionName, string displayName, CancellationToken cancellationToken);
 }

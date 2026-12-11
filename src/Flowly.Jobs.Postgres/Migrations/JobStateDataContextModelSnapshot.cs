@@ -66,12 +66,20 @@ namespace Flowly.Jobs.Postgres.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<bool>("Enabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
                     b.Property<int?>("EndedAttempt")
                         .HasColumnType("integer");
 
                     b.Property<string>("FaultReason")
                         .HasMaxLength(1024)
                         .HasColumnType("character varying(1024)");
+
+                    b.Property<DateTimeOffset?>("FirstTriggered")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<bool>("IsRecurringJob")
                         .HasColumnType("boolean");
@@ -84,11 +92,17 @@ namespace Flowly.Jobs.Postgres.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<int?>("MaxRunDurationSeconds")
+                        .HasColumnType("integer");
+
                     b.Property<int>("RetryAttempt")
                         .HasColumnType("integer");
 
                     b.Property<DateTimeOffset?>("StartBefore")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("StartGracePeriodSeconds")
+                        .HasColumnType("integer");
 
                     b.Property<DateTimeOffset?>("Started")
                         .HasColumnType("timestamp with time zone");

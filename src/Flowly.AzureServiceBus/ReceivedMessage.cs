@@ -3,7 +3,7 @@ using Flowly.Transport;
 
 namespace Flowly.AzureServiceBus;
 
-internal class ReceivedMessage<TMessage>(ProcessMessageEventArgs args) : IReceivedMessage<TMessage>
+internal class ReceivedMessage<TMessage>(ProcessMessageEventArgs args, bool isReceiveAndDelete = false) : IReceivedMessage<TMessage>
 {
     public TMessage Body
     {
@@ -14,6 +14,8 @@ internal class ReceivedMessage<TMessage>(ProcessMessageEventArgs args) : IReceiv
 
     public async Task Complete(CancellationToken cancellationToken = default)
     {
+        if (isReceiveAndDelete) return;
+
         try
         {
             await args.CompleteMessageAsync(args.Message, cancellationToken);
@@ -27,6 +29,8 @@ internal class ReceivedMessage<TMessage>(ProcessMessageEventArgs args) : IReceiv
 
     public async Task DeadLetter(string? reason = null, CancellationToken cancellationToken = default)
     {
+        if (isReceiveAndDelete) return;
+
         try
         {
             await args.DeadLetterMessageAsync(args.Message, reason, cancellationToken: cancellationToken);

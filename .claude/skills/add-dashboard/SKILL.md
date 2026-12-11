@@ -98,7 +98,7 @@ internal class FlowlyConfiguration : Configuration
             // Not for message stream contracts (consumed by a MessageStreamHandler<T>): the dashboard cannot record onto a stream.
             .AddMessageSubmitter<MyMessage>();
             // .AddJobSubmitter<ProcessJobMessage>()      — if job tracking is enabled
-            // .AddCallSubmitter<MyCallMessage>()         — if a CallHandler is registered in the Receiver (see InstanceName note below)
+            // .AddCallSubmitter<MyCallMessage>()         — if a CallHandler is registered in the Receiver (also override InstanceName, see note below)
     }
 }
 ```
@@ -108,7 +108,7 @@ Rules:
 - Use the same transport connection name and the same message types as the Receiver.
 - **Job/dead letter infrastructure must be registered here** — the Jobs and Dead Letters tabs are feature-detected from DI. Use `AddJobStateTrackingClient` / `AddDeadLetterTrackingClient` (not the full `AddXxxJobStateTracking` / `AddXxxDeadLetterTracking` methods) — the Dashboard only reads state and must not run ingestion, maintenance, scheduler, or metrics background services. If the client method is not called the tab will not appear.
 - **Azure Service Bus only:** set `CreateTopology = false` in `Program.cs` — the Receiver owns the topology and the ASB emulator does not support dynamic queue creation. For RabbitMQ, leave `CreateTopology` at its default (`true`); queue declaration is idempotent.
-- **Call submitters require `InstanceName`:** if you add `.AddCallSubmitter<T>()`, you **must** also set `FlowlyOptions.InstanceName` in `Program.cs` — Flowly uses it to create the reply queues for RPC responses. Without it the call will fail at startup. See Step 4a.
+- **Call submitters require `InstanceName`:** if you add `.AddCallSubmitter<T>()`, you **must** also override `InstanceName` on the `FlowlyConfiguration` class (`public override string? InstanceName => "dashboard";`) — Flowly uses it to create the reply queues for RPC responses. Both `AddFlowly<T>` and the Aspire AppHost discovery read it from the class; setting it in the `Program.cs` options delegate breaks AppHost discovery. Without it the call will fail at startup.
 
 ### Step 4a — Wire in Program.cs
 
@@ -127,7 +127,6 @@ builder.Services.AddFlowlyDashboard(options => options.PathPrefix = string.Empty
 builder.AddFlowly<FlowlyConfiguration>(options =>
 {
     options.CreateTopology = false;        // ASB: Receiver owns the topology
-    // options.InstanceName = "dashboard"; // REQUIRED when FlowlyConfiguration uses AddCallSubmitter<T>()
 });
 
 var app = builder.Build();
@@ -147,7 +146,7 @@ using <DashboardNamespace>;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddFlowlyDashboard(options => options.PathPrefix = string.Empty);
-builder.AddFlowly<FlowlyConfiguration>(/* options => options.InstanceName = "dashboard" — REQUIRED when using AddCallSubmitter<T>() */);
+builder.AddFlowly<FlowlyConfiguration>();
 
 var app = builder.Build();
 
@@ -168,7 +167,6 @@ builder.Services.AddFlowlyDashboard(options => options.PathPrefix = string.Empty
 builder.AddFlowly<FlowlyConfiguration>(options =>
 {
     options.CreateTopology = false;
-    // options.InstanceName = "dashboard";  // REQUIRED when FlowlyConfiguration uses AddCallSubmitter<T>()
 });
 
 var app = builder.Build();
@@ -186,7 +184,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
 builder.Services.AddFlowlyDashboard(options => options.PathPrefix = string.Empty);
-builder.AddFlowly<FlowlyConfiguration>(/* options => options.InstanceName = "dashboard" — REQUIRED when using AddCallSubmitter<T>() */);
+builder.AddFlowly<FlowlyConfiguration>();
 
 var app = builder.Build();
 
@@ -285,10 +283,10 @@ builder.AddMessageSubmitter<MyMessage>();
 // builder.AddCallSubmitter<MyCallMessage>();     — if a CallHandler is registered (see InstanceName note)
 ```
 
-> **Call submitters require `InstanceName`:** if you add `.AddCallSubmitter<T>()`, you **must** set `FlowlyOptions.InstanceName` on the `AddFlowly<>()` call — Flowly uses it to create the reply queues for RPC responses. Without it the application will fail at startup:
+> **Call submitters require `InstanceName`:** if you add `.AddCallSubmitter<T>()`, you **must** override `InstanceName` on the `FlowlyConfiguration` class — Flowly uses it to create the reply queues for RPC responses. Without it the application will fail at startup. Do not set it in the `AddFlowly<>()` options delegate: the Aspire AppHost discovery only reads the class override.
 >
 > ```csharp
-> builder.AddFlowly<FlowlyConfiguration>(options => options.InstanceName = "my-app");
+> public override string? InstanceName => "my-app"; // unique among every FlowlyConfiguration in the solution
 > ```
 
 > **OpenTelemetry + call submitters:** If this project has `Flowly.OpenTelemetry` enabled and registers `AddCallSubmitter<T>()`, add `OpenTelemetry.Instrumentation.AspNetCore` to the project's `.csproj` and chain `AddAspNetCoreInstrumentation()` into `.WithTracing(...)`. Without it, `flowly.call` spans appear `(incomplete)` in Jaeger — the ASP.NET Core HTTP request span that triggered the call is never exported. Aspire solutions using `AddServiceDefaults()` are already covered.
@@ -405,7 +403,7 @@ Fix any errors before reporting the task as complete.
 - [ ] `app.UseFlowlyDashboard()` called after `app.Build()`
 - [ ] (Standalone) `PathPrefix = string.Empty` set in `AddFlowlyDashboard()` — the project has no other routes
 - [ ] (Standalone) `FlowlyConfiguration` in Dashboard project registers submitters for relevant message types
-- [ ] (Call submitters) `FlowlyOptions.InstanceName` is set on `AddFlowly<>()` whenever `AddCallSubmitter<T>()` is used
+- [ ] (Call submitters) `InstanceName` is overridden on the `FlowlyConfiguration` class (not in the `AddFlowly<>()` options delegate) whenever `AddCallSubmitter<T>()` is used
 - [ ] (Standalone, non-Aspire) Transport and DB connection strings copied from Receiver's `appsettings.json`
 - [ ] (Standalone, Aspire) Dashboard project registered in AppHost with transport and DB references
 - [ ] (Standalone, Aspire) `AddServiceDefaults()` and `MapDefaultEndpoints()` called in Dashboard's `Program.cs`

@@ -48,11 +48,13 @@ public class DeadLetterServiceTests
         string queueName = "test-queue",
         string? subscriptionName = null,
         string body = "{}",
-        string properties = "{}")
+        string properties = "{}",
+        string? providerName = null)
     {
         return new DeadLetter
         {
             MessageId = messageId,
+            ProviderName = providerName,
             QueueName = queueName,
             SubscriptionName = subscriptionName,
             MessageBody = body,
@@ -65,6 +67,42 @@ public class DeadLetterServiceTests
     [Collection(TelemetryTestCollection.Name)]
     public class Requeue
     {
+        [Fact]
+        public async Task PublishesThroughTheProviderTheDeadLetterBelongsTo()
+        {
+            var repository = new FakeDeadLetterRepository();
+            repository.Add(BuildDeadLetter("msg-1", queueName: "test-queue", providerName: "secondary"));
+            var registry = new FakeMessageBusClientRegistry(new FakeMessageBusClient());
+            var deadLetterService = new DeadLetterService(
+                repository,
+                registry,
+                [new DeadLetterIngestionSettings("test-queue", "primary"), new DeadLetterIngestionSettings("test-queue", "secondary")],
+                [],
+                new NullDeadLetterOperationInstrumentation());
+
+            await deadLetterService.Requeue("msg-1");
+
+            Assert.Equal(["secondary"], registry.RequestedProviderNames);
+        }
+
+        [Fact]
+        public async Task ForARecordWithoutProvider_FallsBackToTheProviderRegisteredForTheQueue()
+        {
+            var repository = new FakeDeadLetterRepository();
+            repository.Add(BuildDeadLetter("msg-1", queueName: "test-queue", providerName: null));
+            var registry = new FakeMessageBusClientRegistry(new FakeMessageBusClient());
+            var deadLetterService = new DeadLetterService(
+                repository,
+                registry,
+                [new DeadLetterIngestionSettings("test-queue", "secondary")],
+                [],
+                new NullDeadLetterOperationInstrumentation());
+
+            await deadLetterService.Requeue("msg-1");
+
+            Assert.Equal(["secondary"], registry.RequestedProviderNames);
+        }
+
         [Fact]
         public async Task ThrowsKeyNotFound_WhenMessageIdDoesNotExist()
         {
@@ -217,7 +255,7 @@ public class DeadLetterServiceTests
             using var factory = new SqliteDbContextFactory();
             await Seed(factory, BuildDeadLetter("msg-1"));
             var messageBusClient = new FakeMessageBusClient();
-            var deadLetterService = BuildService(new DeadLetterRepository(factory), messageBusClient);
+            var deadLetterService = BuildService(new DeadLetterRepository(factory, new FakeDeadLetterEvents()), messageBusClient);
 
             await deadLetterService.Requeue("msg-1", "first");
             await Assert.ThrowsAsync<DeadLetterStatusConflictException>(() => deadLetterService.Requeue("msg-1", "second"));
@@ -487,7 +525,7 @@ public class DeadLetterServiceTests
             using var factory = new SqliteDbContextFactory();
             await Seed(factory, BuildDeadLetter("msg-1", body: """{"amount":"abc"}"""));
             var messageBusClient = new FakeMessageBusClient();
-            var deadLetterService = BuildService(new DeadLetterRepository(factory), messageBusClient);
+            var deadLetterService = BuildService(new DeadLetterRepository(factory, new FakeDeadLetterEvents()), messageBusClient);
 
             await deadLetterService.Requeue("msg-1", "ops", """{"amount":12}""");
 
@@ -499,7 +537,7 @@ public class DeadLetterServiceTests
         {
             using var factory = new SqliteDbContextFactory();
             await Seed(factory, BuildDeadLetter("msg-1", body: """{"amount":"abc"}"""));
-            var deadLetterService = BuildService(new DeadLetterRepository(factory), new FakeMessageBusClient());
+            var deadLetterService = BuildService(new DeadLetterRepository(factory, new FakeDeadLetterEvents()), new FakeMessageBusClient());
 
             await deadLetterService.Requeue("msg-1", "ops", """{"amount":12}""");
 
@@ -518,7 +556,7 @@ public class DeadLetterServiceTests
             using var factory = new SqliteDbContextFactory();
             await Seed(factory, BuildDeadLetter("msg-1", body: """{"amount":"abc"}"""));
             var messageBusClient = new FakeMessageBusClient();
-            var deadLetterService = BuildService(new DeadLetterRepository(factory), messageBusClient);
+            var deadLetterService = BuildService(new DeadLetterRepository(factory, new FakeDeadLetterEvents()), messageBusClient);
 
             await deadLetterService.Requeue("msg-1", "ops", null);
 
@@ -532,7 +570,7 @@ public class DeadLetterServiceTests
         {
             using var factory = new SqliteDbContextFactory();
             await Seed(factory, BuildDeadLetter("msg-1"));
-            var deadLetterService = BuildService(new DeadLetterRepository(factory), new FakeMessageBusClient());
+            var deadLetterService = BuildService(new DeadLetterRepository(factory, new FakeDeadLetterEvents()), new FakeMessageBusClient());
 
             await deadLetterService.Requeue("msg-1", "ops");
 
@@ -548,7 +586,7 @@ public class DeadLetterServiceTests
             using var factory = new SqliteDbContextFactory();
             await Seed(factory, BuildDeadLetter("msg-1"));
             var messageBusClient = new FakeMessageBusClient { FailureToThrowOnSendRawMessage = new InvalidOperationException("broker down") };
-            var deadLetterService = BuildService(new DeadLetterRepository(factory), messageBusClient);
+            var deadLetterService = BuildService(new DeadLetterRepository(factory, new FakeDeadLetterEvents()), messageBusClient);
 
             await Assert.ThrowsAsync<InvalidOperationException>(() => deadLetterService.Requeue("msg-1", "ops", """{"amount":12}"""));
 
@@ -565,7 +603,7 @@ public class DeadLetterServiceTests
             using var factory = new SqliteDbContextFactory();
             await Seed(factory, BuildDeadLetter("msg-1", properties: """{"flowly-retry-count":3,"source":"test"}"""));
             var messageBusClient = new FakeMessageBusClient();
-            var deadLetterService = BuildService(new DeadLetterRepository(factory), messageBusClient);
+            var deadLetterService = BuildService(new DeadLetterRepository(factory, new FakeDeadLetterEvents()), messageBusClient);
 
             await deadLetterService.Requeue("msg-1", null, """{"amount":12}""");
 
@@ -580,7 +618,7 @@ public class DeadLetterServiceTests
             using var factory = new SqliteDbContextFactory();
             await Seed(factory, BuildDeadLetter("msg-1"));
             var messageBusClient = new FakeMessageBusClient();
-            var deadLetterService = BuildService(new DeadLetterRepository(factory), messageBusClient);
+            var deadLetterService = BuildService(new DeadLetterRepository(factory, new FakeDeadLetterEvents()), messageBusClient);
 
             await Assert.ThrowsAsync<InvalidReplacementMessageBodyException>(() => deadLetterService.Requeue("msg-1", null, "  "));
 
@@ -594,7 +632,7 @@ public class DeadLetterServiceTests
         {
             using var factory = new SqliteDbContextFactory();
             await Seed(factory, BuildDeadLetter("msg-1", body: """{"amount":"abc"}"""));
-            var deadLetterService = BuildService(new DeadLetterRepository(factory), new FakeMessageBusClient());
+            var deadLetterService = BuildService(new DeadLetterRepository(factory, new FakeDeadLetterEvents()), new FakeMessageBusClient());
 
             await Assert.ThrowsAsync<InvalidReplacementMessageBodyException>(() => deadLetterService.Requeue("msg-1", null, "{amount:"));
         }
@@ -605,7 +643,7 @@ public class DeadLetterServiceTests
             using var factory = new SqliteDbContextFactory();
             await Seed(factory, BuildDeadLetter("msg-1", body: "plain text"));
             var messageBusClient = new FakeMessageBusClient();
-            var deadLetterService = BuildService(new DeadLetterRepository(factory), messageBusClient);
+            var deadLetterService = BuildService(new DeadLetterRepository(factory, new FakeDeadLetterEvents()), messageBusClient);
 
             await deadLetterService.Requeue("msg-1", null, "corrected text");
 
@@ -616,7 +654,7 @@ public class DeadLetterServiceTests
         public async Task WithMissingMessage_ThrowsKeyNotFoundBeforeValidating()
         {
             using var factory = new SqliteDbContextFactory();
-            var deadLetterService = BuildService(new DeadLetterRepository(factory), new FakeMessageBusClient());
+            var deadLetterService = BuildService(new DeadLetterRepository(factory, new FakeDeadLetterEvents()), new FakeMessageBusClient());
 
             await Assert.ThrowsAsync<KeyNotFoundException>(() => deadLetterService.Requeue("missing", null, ""));
         }
@@ -626,7 +664,7 @@ public class DeadLetterServiceTests
         {
             using var factory = new SqliteDbContextFactory();
             await Seed(factory, BuildDeadLetter("msg-1", DeadLetterStatus.Requeued));
-            var deadLetterService = BuildService(new DeadLetterRepository(factory), new FakeMessageBusClient());
+            var deadLetterService = BuildService(new DeadLetterRepository(factory, new FakeDeadLetterEvents()), new FakeMessageBusClient());
 
             await Assert.ThrowsAsync<DeadLetterStatusConflictException>(() => deadLetterService.Requeue("msg-1", null, ""));
         }
@@ -637,7 +675,7 @@ public class DeadLetterServiceTests
             using var factory = new SqliteDbContextFactory();
             await Seed(factory, BuildDeadLetter("msg-1", queueName: "order-placed", subscriptionName: "notification-handler", body: """{"order":"abc"}"""));
             var messageBusClient = new FakeMessageBusClient();
-            var deadLetterService = BuildServiceWithEventSubscription(new DeadLetterRepository(factory), messageBusClient, "order-placed", "notification-handler");
+            var deadLetterService = BuildServiceWithEventSubscription(new DeadLetterRepository(factory, new FakeDeadLetterEvents()), messageBusClient, "order-placed", "notification-handler");
 
             await deadLetterService.Requeue("msg-1", "ops", """{"order":"1"}""");
 

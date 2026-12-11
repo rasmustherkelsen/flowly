@@ -21,11 +21,13 @@ internal sealed class FakeDeadLetterService : IDeadLetterService
         string? subscriptionName = null,
         DeadLetterStatus status = DeadLetterStatus.Pending,
         DateTimeOffset? deadLetteredAt = null,
-        string? reason = null)
+        string? reason = null,
+        string? providerName = null)
     {
         var deadLetter = new FakeDeadLetter
         {
             MessageId = messageId,
+            ProviderName = providerName,
             QueueName = queueName,
             SubscriptionName = subscriptionName,
             Status = status,

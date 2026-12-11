@@ -14,11 +14,14 @@ internal class EventSubscriptionDeadLetterIngestionBackgroundService(
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
 
+    internal EventSubscriptionDeadLetterIngestionSettings Settings => settings;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         logger.LogInformation(
-            "Dead letter ingestion started for event subscription '{DisplayName}'",
-            settings.DisplayName);
+            "Dead letter ingestion started for event subscription '{DisplayName}' on provider '{ProviderName}'",
+            settings.DisplayName,
+            settings.ProviderName);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -39,7 +42,7 @@ internal class EventSubscriptionDeadLetterIngestionBackgroundService(
                     var messages = await receiver.ReceiveMessages(50, PollInterval, stoppingToken);
 
                     if (messages.Count > 0)
-                        await batchIngestor.IngestForEventSubscription(receiver, messages, settings.TopicName, settings.SubscriptionName, settings.DisplayName, stoppingToken);
+                        await batchIngestor.IngestForEventSubscription(receiver, messages, settings.ProviderName, settings.TopicName, settings.SubscriptionName, settings.DisplayName, stoppingToken);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -50,8 +53,9 @@ internal class EventSubscriptionDeadLetterIngestionBackgroundService(
             {
                 logger.LogError(
                     ex,
-                    "Dead letter ingestion error for event subscription '{DisplayName}', restarting receiver",
-                    settings.DisplayName);
+                    "Dead letter ingestion error for event subscription '{DisplayName}' on provider '{ProviderName}', restarting receiver",
+                    settings.DisplayName,
+                    settings.ProviderName);
 
                 try
                 {

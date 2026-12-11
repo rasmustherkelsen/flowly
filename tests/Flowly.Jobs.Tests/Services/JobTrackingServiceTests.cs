@@ -45,6 +45,58 @@ public class JobTrackingServiceTests
             Assert.Equal(created, info.Created);
             Assert.Equal(started, info.LastStarted);
             Assert.Equal(completed, info.LastCompleted);
+            Assert.True(info.Enabled);
+        }
+
+        [Fact]
+        public async Task MapsDisabledRecurringJobAsDisabled()
+        {
+            var jobId = Guid.NewGuid();
+            var jobStateRepository = new FakeJobStateRepository
+            {
+                RecurringJobsToReturn =
+                [
+                    new RecurringJob(jobId, "DisabledJob", "description", "* * * * *", DateTimeOffset.UtcNow, null, null, enabled: false)
+                ]
+            };
+            var jobTrackingService = new JobTrackingService(jobStateRepository, new FakeJobQueryReader());
+
+            var result = await jobTrackingService.GetRecurringJobs();
+
+            Assert.False(Assert.Single(result).Enabled);
+        }
+    }
+
+    public class RemoveRecurringJob
+    {
+        [Fact]
+        public async Task DelegatesToRepositoryAndReturnsItsResult()
+        {
+            var jobId = Guid.NewGuid();
+            var jobStateRepository = new FakeJobStateRepository
+            {
+                RecurringJobsToReturn =
+                [
+                    new RecurringJob(jobId, "JobTypeName", "description", "* * * * *", DateTimeOffset.UtcNow, null, null)
+                ]
+            };
+            var jobTrackingService = new JobTrackingService(jobStateRepository, new FakeJobQueryReader());
+
+            var removed = await jobTrackingService.RemoveRecurringJob(jobId);
+
+            Assert.True(removed);
+            Assert.Equal(jobId, Assert.Single(jobStateRepository.RemovedRecurringJobs));
+        }
+
+        [Fact]
+        public async Task ForAnUnknownJob_ReturnsFalse()
+        {
+            var jobStateRepository = new FakeJobStateRepository { RecurringJobsToReturn = [] };
+            var jobTrackingService = new JobTrackingService(jobStateRepository, new FakeJobQueryReader());
+
+            var removed = await jobTrackingService.RemoveRecurringJob(Guid.NewGuid());
+
+            Assert.False(removed);
         }
     }
 

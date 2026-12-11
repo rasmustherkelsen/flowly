@@ -31,10 +31,12 @@ export interface RecurringJobInfo {
   created: string;
   lastStarted: string | null;
   lastCompleted: string | null;
+  enabled: boolean;
 }
 
 export interface DeadLetter {
   messageId: string;
+  providerName: string | null;
   queueName: string;
   subscriptionName: string | null;
   messageBody: string;

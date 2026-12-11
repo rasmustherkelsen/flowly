@@ -17,7 +17,7 @@ RPC-style blocking call/response using Flowly's `CallHandler` and `IMessageCalle
 - `IMessageCaller.Call<TMessage, TReturn>` on the sender side — blocks until response arrives
 - Per-instance reply queue (`call-reply-sender`) created automatically at startup
 - Call queue also declared by the Sender at startup, so calls survive the Receiver not having started yet
-- `FlowlyOptions.InstanceName` requirement for call submitters
+- `InstanceName` override on the `FlowlyConfiguration` class, required for call submitters
 - Per-submitter timeout configuration via `AddCallSubmitter(options => options.Timeout = ...)`
 
 ## Prerequisites

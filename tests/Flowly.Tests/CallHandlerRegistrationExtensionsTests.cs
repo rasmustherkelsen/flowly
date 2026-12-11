@@ -41,6 +41,8 @@ public class CallHandlerRegistrationExtensionsTests
                 () => flowlyBuilder.AddCallSubmitter<PingMessage>());
 
             Assert.Contains("InstanceName", exception.Message);
+            Assert.Contains("Override InstanceName on the configuration class", exception.Message);
+            Assert.Contains("inline AddFlowly", exception.Message);
         }
 
         [Fact]

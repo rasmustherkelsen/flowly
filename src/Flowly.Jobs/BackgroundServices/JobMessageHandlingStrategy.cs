@@ -1,6 +1,7 @@
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
 using Flowly.Jobs.Repositories;
+using Flowly.Jobs.Telemetry;
 using Flowly.MessageInfrastructure.HandlerSteps;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
@@ -34,7 +35,8 @@ internal class JobMessageHandlingStrategy<TMessage>(
                 jobId,
                 JobStateRepository.StartDeadlineMissedFaultReason,
                 TimeProvider.GetUtcNow().UtcDateTime,
-                OnlyIfCreated: true);
+                OnlyIfCreated: true,
+                FailureKind: JobFailureKinds.StartDeadline);
             await messageSender.Send(jobFailed, cancellationToken);
             return;
         }
@@ -85,7 +87,9 @@ internal class JobMessageHandlingStrategy<TMessage>(
         var reason = exception is JobException je2 ? je2.InnerException?.Message ?? je2.Message : exception.Message;
 
         var messageSender = serviceProvider.GetRequiredService<IMessageSender>();
-        await messageSender.Send(new FlowlysysJobFailedMessage(jobId, reason, DateTime.UtcNow, receivedMessage.Properties.RetryCount), cancellationToken);
+        await messageSender.Send(
+            new FlowlysysJobFailedMessage(jobId, reason, DateTime.UtcNow, receivedMessage.Properties.RetryCount, FailureKind: JobFailureKinds.Handler),
+            cancellationToken);
         await receivedMessage.Complete(cancellationToken);
     }
 
@@ -99,7 +103,8 @@ internal class JobMessageHandlingStrategy<TMessage>(
             new JobId(jobIdentifier),
             $"Deserialization failed: {exception.Message}",
             TimeProvider.GetUtcNow().UtcDateTime,
-            receivedMessage.Properties.RetryCount);
+            receivedMessage.Properties.RetryCount,
+            FailureKind: JobFailureKinds.Deserialization);
         await messageSender.Send(jobFailed, cancellationToken);
     }
 

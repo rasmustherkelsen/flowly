@@ -22,6 +22,10 @@ internal class JobMaintenanceBackgroundService(
 
     private RepeatedFailureLog JobsNotStartedFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: failing jobs not started before their start deadline");
 
+    private RepeatedFailureLog OverranRecurringJobsFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: failing scheduled runs that exceeded their maximum run duration");
+
+    private RepeatedFailureLog MissedRecurringJobsFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: failing scheduled runs that did not start");
+
     private RepeatedFailureLog CompletedJobsFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: deleting completed jobs");
 
     private RepeatedFailureLog FailedJobsFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Job maintenance: deleting failed jobs");
@@ -50,6 +54,8 @@ internal class JobMaintenanceBackgroundService(
     {
         await Try(cancellationToken => FailHungJobs(repository, cancellationToken), HungJobsFailureLog, stoppingToken);
         await Try(cancellationToken => FailJobsNotStartedBeforeDeadline(repository, cancellationToken), JobsNotStartedFailureLog, stoppingToken);
+        await Try(cancellationToken => FailOverranRecurringJobs(repository, cancellationToken), OverranRecurringJobsFailureLog, stoppingToken);
+        await Try(cancellationToken => FailMissedRecurringJobs(repository, cancellationToken), MissedRecurringJobsFailureLog, stoppingToken);
         await Try(cancellationToken => DeleteCompletedJobs(repository, cancellationToken), CompletedJobsFailureLog, stoppingToken);
         await Try(cancellationToken => DeleteFailedJobs(repository, cancellationToken), FailedJobsFailureLog, stoppingToken);
         await Try(cancellationToken => DeleteOrphanedAliveStatuses(repository, cancellationToken), OrphanedAliveStatusesFailureLog, stoppingToken);
@@ -71,6 +77,24 @@ internal class JobMaintenanceBackgroundService(
         await repository.FailJobsNotStartedBeforeDeadline();
 
         JobsNotStartedFailureLog.Succeeded();
+    }
+
+    private async Task FailOverranRecurringJobs(IJobStateRepository repository, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        await repository.FailOverranRecurringJobs(TimeProvider.GetUtcNow(), cancellationToken);
+
+        OverranRecurringJobsFailureLog.Succeeded();
+    }
+
+    private async Task FailMissedRecurringJobs(IJobStateRepository repository, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        await repository.FailMissedRecurringJobs(TimeProvider.GetUtcNow(), cancellationToken);
+
+        MissedRecurringJobsFailureLog.Succeeded();
     }
 
     private async Task DeleteCompletedJobs(IJobStateRepository repository, CancellationToken cancellationToken)

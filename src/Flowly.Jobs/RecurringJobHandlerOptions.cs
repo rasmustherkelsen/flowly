@@ -24,4 +24,25 @@ public class RecurringJobHandlerOptions
     ///     6 fields.
     /// </summary>
     public string? CronExpression { get; set; }
+
+    /// <summary>
+    ///     Gets or sets how long a scheduled run may take before job maintenance marks it failed as overrunning. When
+    ///     <see langword="null" />, 30 minutes is used. Overrides <see cref="RecurringJobAttribute.MaxRunMinutes" />. The
+    ///     value must be positive.
+    /// </summary>
+    public TimeSpan? MaxRunDuration { get; set; }
+
+    /// <summary>
+    ///     Gets or sets how long a due run may wait to start before job maintenance marks it failed as missed. When
+    ///     <see langword="null" />, 15 minutes is used. Overrides <see cref="RecurringJobAttribute.StartGraceMinutes" />. The
+    ///     value must be positive.
+    /// </summary>
+    public TimeSpan? StartGracePeriod { get; set; }
+
+    /// <summary>
+    ///     Gets or sets whether the recurring job is scheduled. Defaults to <see langword="true" />. A disabled recurring job
+    ///     keeps its row in the job database, is shown as disabled, is never started and is not checked for missed or
+    ///     overrunning runs.
+    /// </summary>
+    public bool Enabled { get; set; } = true;
 }

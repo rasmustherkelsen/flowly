@@ -17,13 +17,13 @@ internal sealed class ListDeadLettersManagementAction : IFlowlyManagementAction
     {
         endpoints.MapGet(
                 $"{basePath}/{FeatureArea}",
-                (IDeadLetterService deadLetterService, string? queue, string? subscription, string? status, string? messageId, int? skip, int? take, CancellationToken cancellationToken)
-                    => List(deadLetterService, queue, subscription, status, messageId, skip, take, cancellationToken))
+                (IDeadLetterService deadLetterService, string? queue, string? provider, string? subscription, string? status, string? messageId, int? skip, int? take, CancellationToken cancellationToken)
+                    => List(deadLetterService, queue, provider, subscription, status, messageId, skip, take, cancellationToken))
             .RequireAuthorization(authorizationPolicyName)
             .WithSummary("List the tracked dead letters")
             .WithDescription(
                 "Returns the tracked dead letters (message id, queue or topic, subscription, body, properties, broker reason, status, requeue audit, and for a message requeued with a corrected body bodyReplaced and the replacementMessageBody), newest first, " +
-                "optionally filtered by queue (the topic name for an event subscription dead letter), subscription, status (Pending or Requeued) and/or message id, " +
+                "optionally filtered by queue (the topic name for an event subscription dead letter), provider (the transport provider name, to tell apart a queue that has the same name on two providers), subscription, status (Pending or Requeued) and/or message id, " +
                 $"and paged with skip and take (at most {MaxPageSize} per page; without take a page of {DeadLetterQuery.DefaultTake} is returned, so page through a longer list with skip).")
             .WithTags(FeatureArea)
             .WithName("ListDeadLetters")
@@ -34,6 +34,7 @@ internal sealed class ListDeadLettersManagementAction : IFlowlyManagementAction
     internal async Task<IResult> List(
         IDeadLetterService deadLetterService,
         string? queue,
+        string? provider,
         string? subscription,
         string? status,
         string? messageId,
@@ -69,6 +70,7 @@ internal sealed class ListDeadLettersManagementAction : IFlowlyManagementAction
         var page = await deadLetterService.QueryDeadLetters(
             new DeadLetterQuery
             {
+                ProviderName = provider,
                 QueueName = queue,
                 SubscriptionName = subscription,
                 Status = statusFilter,

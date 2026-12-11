@@ -1,8 +1,10 @@
 import { useCallback, useState } from 'react';
 import {
-  Alert, Box, Card, CircularProgress, IconButton, Snackbar, Table, TableBody,
+  Alert, Box, Button, Card, Chip, CircularProgress, Dialog, DialogActions, DialogContent,
+  DialogContentText, DialogTitle, IconButton, Snackbar, Table, TableBody,
   TableCell, TableContainer, TableHead, TableRow, Tooltip, Typography,
 } from '@mui/material';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlined';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import PageHeader from '../components/PageHeader';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
@@ -14,6 +16,8 @@ export default function RecurringJobsPage() {
   const canSubmit = useCanSubmit();
   const [triggering, setTriggering] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [removal, setRemoval] = useState<RecurringJobInfo | null>(null);
+  const [removing, setRemoving] = useState(false);
 
   const fetchFn = useCallback(async () => {
     const res = await fetch('api/recurring-jobs');
@@ -37,6 +41,22 @@ export default function RecurringJobsPage() {
       await refresh();
     } finally {
       setTriggering(null);
+    }
+  };
+
+  const remove = async () => {
+    if (!removal) return;
+    setRemoving(true);
+    try {
+      const res = await fetch(`api/recurring-jobs/${removal.jobId}`, { method: 'DELETE' });
+      if (!res.ok) {
+        setToast(`Failed to remove job (HTTP ${res.status}).`);
+        return;
+      }
+      setRemoval(null);
+      await refresh();
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -77,16 +97,26 @@ export default function RecurringJobsPage() {
                 )}
                 {(data ?? []).map((job) => (
                   <TableRow key={job.jobId} hover>
-                    <TableCell><Typography variant="body2" sx={{ fontWeight: 500 }}>{job.description || job.jobTypeName}</Typography></TableCell>
+                    <TableCell>
+                      <Typography variant="body2" component="span" sx={{ fontWeight: 500 }}>{job.description || job.jobTypeName}</Typography>
+                      {!job.enabled && <Chip label="Disabled" size="small" sx={{ ml: 1 }} />}
+                    </TableCell>
                     <TableCell><Typography variant="body2">{job.jobTypeName}</Typography></TableCell>
                     <TableCell><Typography variant="body2" sx={{ whiteSpace: 'nowrap', fontFamily: 'monospace' }}>{job.cronExpression}</Typography></TableCell>
                     <TableCell><Typography variant="body2" sx={{ whiteSpace: 'nowrap' }}>{formatDate(job.lastStarted)}</Typography></TableCell>
                     <TableCell><Typography variant="body2" sx={{ whiteSpace: 'nowrap' }}>{formatDate(job.lastCompleted)}</Typography></TableCell>
                     <TableCell align="right">
-                      <Tooltip title={canSubmit ? 'Run now' : 'You do not have permission to trigger jobs'}>
+                      <Tooltip title={!canSubmit ? 'You do not have permission to trigger jobs' : !job.enabled ? 'Job is disabled' : 'Run now'}>
                         <span>
-                          <IconButton size="small" onClick={() => runNow(job.jobId)} disabled={triggering === job.jobId || !canSubmit}>
+                          <IconButton size="small" onClick={() => runNow(job.jobId)} disabled={triggering === job.jobId || !canSubmit || !job.enabled}>
                             {triggering === job.jobId ? <CircularProgress size={16} /> : <PlayArrowIcon fontSize="small" />}
+                          </IconButton>
+                        </span>
+                      </Tooltip>
+                      <Tooltip title={canSubmit ? 'Remove' : 'You do not have permission to remove jobs'}>
+                        <span>
+                          <IconButton size="small" color="error" onClick={() => setRemoval(job)} disabled={!canSubmit}>
+                            <DeleteOutlineIcon fontSize="small" />
                           </IconButton>
                         </span>
                       </Tooltip>
@@ -98,6 +128,19 @@ export default function RecurringJobsPage() {
           </TableContainer>
         )}
       </Card>
+
+      <Dialog open={!!removal} onClose={() => !removing && setRemoval(null)} maxWidth="sm">
+        <DialogTitle>Remove recurring job?</DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            {`"${removal?.description || removal?.jobTypeName}" and its history will be deleted. Remove only a job whose handler no longer exists: a service that still registers it adds it again when it starts.`}
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setRemoval(null)} disabled={removing}>Cancel</Button>
+          <Button color="error" variant="contained" onClick={remove} disabled={removing}>Remove</Button>
+        </DialogActions>
+      </Dialog>
 
       <Snackbar open={!!toast} autoHideDuration={4000} onClose={() => setToast(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}>
         <Alert severity="error" onClose={() => setToast(null)} variant="filled">{toast}</Alert>

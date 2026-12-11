@@ -1,4 +1,4 @@
-﻿using Flowly.Jobs.Messages;
+using Flowly.Jobs.Messages;
 using Flowly.Jobs.Repositories;
 using Flowly.Jobs.Senders;
 using Microsoft.Extensions.Logging;
@@ -18,6 +18,12 @@ internal class StartRecurringJobMessageHandler(
         if (recurringJob == null)
         {
             logger.LogError("Unknown recurring job id: '{JobId}'. Stopping processing", messageContext.Message.JobId);
+            return;
+        }
+
+        if (!recurringJob.Enabled)
+        {
+            logger.LogWarning("Recurring job '{JobTypeName}' ({JobId}) is disabled and will not be started", recurringJob.JobTypeName, recurringJob.JobId);
             return;
         }
 

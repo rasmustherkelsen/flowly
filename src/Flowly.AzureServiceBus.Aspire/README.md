@@ -34,33 +34,31 @@ Queues and topics get the time to live configured in Flowly (`[DefaultMessageTim
 
 ## RPC Call Handlers (AddCallSubmitter)
 
-When a service registers an RPC call submitter with `AddCallSubmitter<TMessage>()`, it owns a reply queue per call queue, named `{callQueue}-reply-{InstanceName}` with the default kebab-case resolver (e.g. `call-reply-sender` for `CallMessage` and the instance name `sender`). The emulator must have these queues pre-created, so call `AddFlowly` for the **sender** project too — and pass the `instanceName` that matches `FlowlyOptions.InstanceName` set in the sender's `Program.cs`:
+When a service registers an RPC call submitter with `AddCallSubmitter<TMessage>()`, it owns a reply queue per call queue, named `{callQueue}-reply-{InstanceName}` with the default kebab-case resolver (e.g. `call-reply-sender` for `CallMessage` and the instance name `sender`). The emulator must have these queues pre-created, so call `AddFlowly` for the **sender** project too. The instance name is read from the `InstanceName` property of the sender's `FlowlyConfiguration` (a `FlowlyDesignTimeFactory` member), so override it there; `AddFlowly<TConfiguration>()` at runtime uses the same value, unless the options delegate sets `FlowlyOptions.InstanceName`, which then wins at runtime but is not seen by the AppHost, so the reply queues would not match:
 
 ```csharp
-// Sender's Program.cs (runtime)
-builder.AddFlowly<FlowlyConfiguration>(options =>
+// Sender's FlowlyConfiguration
+public class FlowlyConfiguration : Configuration
 {
-    options.CreateTopology = false;
-    options.InstanceName = "sender";   // determines the reply queue names
-});
+    public override string? InstanceName => "sender";   // read by AddFlowly at design time
+
+    public override void Configure(IFlowlyBuilder builder) =>
+        builder.UseAzureServiceBus("AzureServiceBus").AddCallSubmitter<CallMessage>();
+}
+
+// Sender's Program.cs (runtime): the InstanceName override above is used here too
+builder.AddFlowly<FlowlyConfiguration>(options => options.CreateTopology = false);
 
 // AppHost Program.cs
-azureServiceBus.AddFlowly(receiver);                         // registers the main queue
-azureServiceBus.AddFlowly(sender, instanceName: "sender");   // registers the reply queues
+azureServiceBus.AddFlowly(receiver);   // registers the main queue
+azureServiceBus.AddFlowly(sender);     // registers the reply queues
 ```
 
-Without `instanceName`, `AddFlowly` cannot form the correct reply queue names at design time and the call will fail at runtime because the queues do not exist in the emulator.
+If the configuration class does not override `InstanceName`, `AddCallSubmitter` throws `InvalidOperationException` ("`FlowlyOptions.InstanceName` must be set") at AppHost startup.
 
-## Explicit Topology
+## Inline configurations
 
-For services that use inline `AddFlowly()` (no `FlowlyConfiguration` subclass), declare topology explicitly:
-
-```csharp
-azureServiceBus.AddFlowly(backendProcessor, topology =>
-    topology
-        .AddQueue("order-created")
-        .AddEventSubscription<OrderProcessedEvent>("finance-order-processed-event-handler"));
-```
+`AddFlowly(serviceBus, project, providerName)` only discovers queues and events from a `Configuration` subclass. A project that configures Flowly inline (no configuration class) is not supported and throws; move the configuration into a `Configuration` subclass.
 
 ## Documentation
 

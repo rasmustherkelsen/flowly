@@ -22,25 +22,28 @@ internal class FakeDeadLetterRepository : IDeadLetterRepository
     public bool ThrowOnSaveBatch { get; set; }
     public string? MessageIdToThrowOnDelete { get; set; }
     public List<IDeadLetterMessage> SavedMessages { get; } = [];
+    public string? SavedProviderName { get; private set; }
     public string? SavedQueueName { get; private set; }
     public string? SavedSubscriptionName { get; private set; }
 
-    public Task SaveBatch(IReadOnlyCollection<IDeadLetterMessage> messages, string queueName, CancellationToken cancellationToken = default)
+    public Task SaveBatch(IReadOnlyCollection<IDeadLetterMessage> messages, string providerName, string queueName, CancellationToken cancellationToken = default)
     {
         if (ThrowOnSaveBatch)
             throw new InvalidOperationException("Simulated save failure");
 
         SavedMessages.AddRange(messages);
+        SavedProviderName = providerName;
         SavedQueueName = queueName;
         return Task.CompletedTask;
     }
 
-    public Task SaveBatchForSubscription(IReadOnlyCollection<IDeadLetterMessage> messages, string topicName, string subscriptionName, CancellationToken cancellationToken = default)
+    public Task SaveBatchForSubscription(IReadOnlyCollection<IDeadLetterMessage> messages, string providerName, string topicName, string subscriptionName, CancellationToken cancellationToken = default)
     {
         if (ThrowOnSaveBatch)
             throw new InvalidOperationException("Simulated save failure");
 
         SavedMessages.AddRange(messages);
+        SavedProviderName = providerName;
         SavedQueueName = topicName;
         SavedSubscriptionName = subscriptionName;
         return Task.CompletedTask;
@@ -49,11 +52,14 @@ internal class FakeDeadLetterRepository : IDeadLetterRepository
     public DateTimeOffset? LastIngestionTimeToReturn { get; set; }
     public DateTimeOffset? LastIngestionTimeForSubscriptionToReturn { get; set; }
 
-    public Task<DateTimeOffset?> GetLastIngestionTime(string queueName, CancellationToken cancellationToken = default)
+    public Task<DateTimeOffset?> GetLastIngestionTime(string providerName, string queueName, CancellationToken cancellationToken = default)
         => Task.FromResult(LastIngestionTimeToReturn);
 
-    public Task<DateTimeOffset?> GetLastIngestionTimeForSubscription(string topicName, string subscriptionName, CancellationToken cancellationToken = default)
+    public Task<DateTimeOffset?> GetLastIngestionTimeForSubscription(string providerName, string topicName, string subscriptionName, CancellationToken cancellationToken = default)
         => Task.FromResult(LastIngestionTimeForSubscriptionToReturn);
+
+    public Task<int> BackfillProviderName(string providerName, string queueName, string? subscriptionName, CancellationToken cancellationToken = default)
+        => Task.FromResult(0);
 
     public Task<IDeadLetter?> Get(string messageId, CancellationToken cancellationToken = default)
         => Task.FromResult(_store.GetValueOrDefault(messageId));

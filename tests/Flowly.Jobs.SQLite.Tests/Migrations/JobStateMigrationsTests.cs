@@ -65,14 +65,12 @@ public class JobStateMigrationsTests
             await context.SaveChangesAsync();
             var keptJobIdentifier = Guid.NewGuid();
             var orphanedJobIdentifier = Guid.NewGuid();
-            context.Jobs.Add(new Job
-            {
-                JobIdentifier = keptJobIdentifier,
-                JobTypeId = jobType.Id,
-                JobTypeName = "MigratedJob",
-                Description = "desc",
-                Created = DateTimeOffset.UtcNow
-            });
+            // Inserted with SQL because the current Job entity has columns that later migrations add.
+            await context.Database.ExecuteSqlAsync(
+                $"""
+                 INSERT INTO "Jobs" ("JobIdentifier", "JobTypeId", "JobTypeName", "Description", "Created", "CurrentState", "IsRecurringJob", "RetryAttempt")
+                 VALUES ({keptJobIdentifier.ToString().ToUpperInvariant()}, {jobType.Id}, 'MigratedJob', 'desc', 0, 'Created', 0, 0)
+                 """);
             foreach (var jobIdentifier in new[] { keptJobIdentifier, orphanedJobIdentifier })
             {
                 context.CustomJobStates.Add(new CustomJobState { JobIdentifier = jobIdentifier, CustomState = "{}" });

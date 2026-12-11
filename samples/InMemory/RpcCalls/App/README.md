@@ -14,7 +14,7 @@ RPC-style blocking call/response using `CallHandler` and `IMessageCaller`, runni
 - `CallHandler<TRequest, TReturn>` — RPC handler base class
 - `AddCallSubmitter<T>()` and `AddCallHandler<T, TH>()` registered together in a single `Configure()` — caller and callee can share one process
 - `IMessageCaller.Call<TRequest, TReturn>()` — blocking call awaiting a typed response, invoked from a `BackgroundService`
-- `FlowlyOptions.InstanceName` — still required for RPC calls even when caller and handler are in the same process
+- `InstanceName` override on the `FlowlyConfiguration` class — still required for RPC calls even when caller and handler are in the same process
 
 ## Prerequisites
 

@@ -12,6 +12,16 @@ public interface IDeadLetter
     string MessageId { get; }
 
     /// <summary>
+    ///     The name of the transport provider (as registered, for example in <c>UseRabbitMq(name)</c>) the message was dead-lettered on.
+    ///     The same queue or topic name can exist on two providers, so the provider together with <see cref="QueueName"/> (and
+    ///     <see cref="SubscriptionName"/>) identifies the source, and a requeue publishes to this provider.
+    ///     <see langword="null"/> for a record written before the provider was tracked and not backfilled yet; such a record is requeued to the
+    ///     provider registered for its queue, or the primary provider. The default implementation returns <see langword="null"/>, so custom
+    ///     implementations that do not track the provider keep working.
+    /// </summary>
+    string? ProviderName => null;
+
+    /// <summary>
     ///     The name of the queue the message was dead-lettered from.
     ///     For event subscription dead letters this holds the topic name; see <see cref="SubscriptionName"/>.
     /// </summary>

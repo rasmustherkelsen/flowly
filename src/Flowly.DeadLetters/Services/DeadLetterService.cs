@@ -64,7 +64,7 @@ internal class DeadLetterService(
 
         try
         {
-            var providerName = ResolveProviderName(deadLetter.QueueName);
+            var providerName = deadLetter.ProviderName ?? ResolveProviderName(deadLetter.QueueName);
             var client = clientRegistry.GetClient(providerName);
             var sender = await ResolveSender(client, deadLetter, cancellationToken);
             await sender.SendRawMessage(replacementMessageBody ?? deadLetter.MessageBody, applicationProperties, cancellationToken);

@@ -160,11 +160,11 @@ internal sealed class FlowlyQueueDiscovery
             var events = selectedManifests
                 .SelectMany(m => m.Events.Select(e => new QueueDiscoveryEvent(
                     e.TopicName,
-                    e.SubscriptionName!,
+                    e.SubscriptionName,
                     m.ProviderName,
                     e.DefaultMessageTimeToLive ?? TimeSpan.FromDays(1),
                     e.DeadLetterOnMessageExpiration ?? true)))
-                .GroupBy(e => $"{e.TopicName.ToLowerInvariant()}|{e.SubscriptionName.ToLowerInvariant()}")
+                .GroupBy(e => $"{e.TopicName.ToLowerInvariant()}|{e.SubscriptionName?.ToLowerInvariant() ?? string.Empty}")
                 .Select(g => g.First())
                 .OrderBy(e => e.TopicName, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(e => e.SubscriptionName, StringComparer.OrdinalIgnoreCase)

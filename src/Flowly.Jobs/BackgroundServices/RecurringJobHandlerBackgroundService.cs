@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Cronos;
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
+using Flowly.Jobs.Telemetry;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
@@ -41,6 +42,15 @@ internal class RecurringJobHandlerBackgroundService<TRecurringJobHandler> : Back
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!_settings.Enabled)
+        {
+            await SendRecurringJobState(stoppingToken);
+
+            _logger.LogInformation("Recurring job '{RecurringJobHandlerName}' is disabled and will not be scheduled", _handlerName);
+
+            return;
+        }
+
         // Recurring jobs always run on the primary provider
         var client = _clientRegistry.GetClient(_clientRegistry.PrimaryProviderName);
         _messagingSystem = client.MessagingSystem;
@@ -50,9 +60,7 @@ internal class RecurringJobHandlerBackgroundService<TRecurringJobHandler> : Back
             _settings.SessionName,
             new MessageBusProcessorOptions(1, MessageBusReceiveMode.ReceiveAndDelete));
 
-        await using var scope = _serviceScopeFactory.CreateAsyncScope();
-        var messageSender = scope.ServiceProvider.GetRequiredService<IMessageSender>();
-        await messageSender.Send(new FlowlysysCreateRecurringJobStateMessage(_settings.SessionName, _settings.JobDescription, DateTime.UtcNow, _settings.CronExpression), stoppingToken);
+        await SendRecurringJobState(stoppingToken);
 
         _executionLaneProcessor.ProcessMessage += OnProcessMessage;
         _executionLaneProcessor.ProcessError += OnHandleError;
@@ -61,6 +69,26 @@ internal class RecurringJobHandlerBackgroundService<TRecurringJobHandler> : Back
 
         await _executionLaneProcessor.StartProcessing(stoppingToken);
     }
+
+    private async Task SendRecurringJobState(CancellationToken stoppingToken)
+    {
+        await using var scope = _serviceScopeFactory.CreateAsyncScope();
+        var messageSender = scope.ServiceProvider.GetRequiredService<IMessageSender>();
+
+        await messageSender.Send(
+            new FlowlysysCreateRecurringJobStateMessage(
+                _settings.SessionName,
+                _settings.JobDescription,
+                DateTime.UtcNow,
+                _settings.CronExpression,
+                ToSeconds(_settings.MaxRunDuration),
+                ToSeconds(_settings.StartGracePeriod),
+                _settings.Enabled),
+            stoppingToken);
+    }
+
+    private static int? ToSeconds(TimeSpan? duration)
+        => duration is { } value ? (int)Math.Ceiling(Math.Min(value.TotalSeconds, int.MaxValue)) : null;
 
     private async Task OnProcessMessage(IReceivedMessage receivedMessage, CancellationToken cancellationToken)
     {
@@ -110,7 +138,11 @@ internal class RecurringJobHandlerBackgroundService<TRecurringJobHandler> : Back
 
             await using var scope = _serviceScopeFactory.CreateAsyncScope();
             var messageSender = scope.ServiceProvider.GetRequiredService<IMessageSender>();
-            await messageSender.Send(new FlowlysysJobFailedMessage(jobException.JobId, jobException.InnerException?.Message ?? jobException.Message, DateTime.UtcNow));
+            await messageSender.Send(new FlowlysysJobFailedMessage(
+                jobException.JobId,
+                jobException.InnerException?.Message ?? jobException.Message,
+                DateTime.UtcNow,
+                FailureKind: JobFailureKinds.Handler));
         }
     }
 
@@ -141,5 +173,11 @@ internal class RecurringJobHandlerBackgroundService<TRecurringJobHandler> : Back
         public string SessionName { get; }
 
         public string CronExpression { get; }
+
+        public TimeSpan? MaxRunDuration { get; init; }
+
+        public TimeSpan? StartGracePeriod { get; init; }
+
+        public bool Enabled { get; init; } = true;
     }
 }

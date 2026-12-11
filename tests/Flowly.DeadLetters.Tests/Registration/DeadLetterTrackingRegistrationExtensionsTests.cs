@@ -2,11 +2,14 @@ using Flowly.DeadLetters.BackgroundServices;
 using Flowly.DeadLetters.Repositories;
 using Flowly.DeadLetters.Services;
 using Flowly.DeadLetters.Telemetry;
+using Flowly.DeadLetters.Tests.Fakes;
 using Flowly.MessageInfrastructure;
 using Flowly.MessageInfrastructure.Model;
+using Flowly.MessageInfrastructure.Registration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Flowly.DeadLetters.Tests.Registration;
 
@@ -202,10 +205,21 @@ public class DeadLetterTrackingRegistrationExtensionsTests
 
             builder.WithDeadLetterTracking();
 
-            var descriptor = builder.Services.FirstOrDefault(s => s.ImplementationType == typeof(DeadLetterIngestionBackgroundService));
+            var ingestionService = Assert.Single(ResolveHostedServices<DeadLetterIngestionBackgroundService>(builder.Services));
 
-            Assert.NotNull(descriptor);
-            Assert.Equal(ServiceLifetime.Singleton, descriptor.Lifetime);
+            Assert.Equal("orders", ingestionService.Settings.QueueName);
+        }
+
+        [Fact]
+        public void TwoDistinctQueues_RegistersOneIngestionServicePerQueue()
+        {
+            var services = new ServiceCollection();
+            BuildMessageHandlerBuilderWithDeadLetterTracking("orders", "primary", services).WithDeadLetterTracking();
+            BuildMessageHandlerBuilder("payments", "primary", services).WithDeadLetterTracking();
+
+            var queueNames = ResolveHostedServices<DeadLetterIngestionBackgroundService>(services).Select(s => s.Settings.QueueName).Order();
+
+            Assert.Equal(["orders", "payments"], queueNames);
         }
 
         [Fact]
@@ -219,6 +233,41 @@ public class DeadLetterTrackingRegistrationExtensionsTests
             var count = builder.Services.Count(s => s.ServiceType == typeof(DeadLetterIngestionSettings));
 
             Assert.Equal(1, count);
+            Assert.Single(ResolveHostedServices<DeadLetterIngestionBackgroundService>(builder.Services));
+        }
+
+        [Fact]
+        public void SameQueueOnTwoProviders_RegistersAnIngestionServiceForEach()
+        {
+            var services = new ServiceCollection();
+            BuildMessageHandlerBuilderWithDeadLetterTracking("orders", "primary", services).WithDeadLetterTracking();
+            BuildMessageHandlerBuilder("orders", "secondary", services).WithDeadLetterTracking();
+
+            var providers = ResolveHostedServices<DeadLetterIngestionBackgroundService>(services).Select(s => s.Settings.ProviderName).Order();
+
+            Assert.Equal(["primary", "secondary"], providers);
+        }
+
+        [Fact]
+        public void SameQueueOnTheSameProviderDifferingInCase_RegistersOneIngestionService()
+        {
+            var services = new ServiceCollection();
+            BuildMessageHandlerBuilderWithDeadLetterTracking("orders", "primary", services).WithDeadLetterTracking();
+            BuildMessageHandlerBuilder("Orders", "PRIMARY", services).WithDeadLetterTracking();
+
+            Assert.Single(ResolveHostedServices<DeadLetterIngestionBackgroundService>(services));
+        }
+
+        [Fact]
+        public void AfterDeadLetterSourceForSameQueue_RegistersSingleIngestionService()
+        {
+            var services = new ServiceCollection();
+            services.AddSingleton<IMessageBusClientRegistry>(new FakeMessageBusClientRegistry(new FakeMessageBusClient()));
+            new StubFlowlyBuilder(services).AddDeadLetterTracking(_ => { }).AddDeadLetterSource<OrderPlaced>();
+
+            BuildMessageHandlerBuilder("order-placed", "azure-service-bus", services).WithDeadLetterTracking();
+
+            Assert.Single(ResolveHostedServices<DeadLetterIngestionBackgroundService>(services));
         }
     }
 
@@ -259,6 +308,22 @@ public class DeadLetterTrackingRegistrationExtensionsTests
 
             Assert.DoesNotContain(services, s => s.ImplementationType == typeof(DeadLetterCleanupBackgroundService));
             Assert.DoesNotContain(services, s => s.ImplementationType == typeof(DeadLetterMetricsBackgroundService));
+        }
+
+        [Fact]
+        public void ResolvesDeadLetterRepositoryFromServiceProvider()
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton(new FlowlyOptions());
+            var flowlyBuilder = new StubFlowlyBuilder(services);
+
+            flowlyBuilder.AddDeadLetterReadAccess(_ => { });
+
+            using var serviceProvider = services.BuildServiceProvider();
+            using var scope = serviceProvider.CreateScope();
+
+            Assert.IsType<DeadLetterRepository>(scope.ServiceProvider.GetRequiredService<IDeadLetterRepository>());
         }
 
         [Fact]
@@ -333,11 +398,21 @@ public class DeadLetterTrackingRegistrationExtensionsTests
 
             builder.WithDeadLetterTracking();
 
-            var descriptor = builder.Services.FirstOrDefault(s =>
-                s.ImplementationType == typeof(EventSubscriptionDeadLetterIngestionBackgroundService));
+            var ingestionService = Assert.Single(ResolveHostedServices<EventSubscriptionDeadLetterIngestionBackgroundService>(builder.Services));
 
-            Assert.NotNull(descriptor);
-            Assert.Equal(ServiceLifetime.Singleton, descriptor.Lifetime);
+            Assert.Equal("notification-handler", ingestionService.Settings.SubscriptionName);
+        }
+
+        [Fact]
+        public void TwoDistinctSubscriptions_RegistersOneIngestionServicePerSubscription()
+        {
+            var services = new ServiceCollection();
+            BuildEventHandlerBuilderWithDeadLetterTracking("order-placed", "notification-handler", "primary", services).WithDeadLetterTracking();
+            BuildEventHandlerBuilder("order-placed", "audit-log-handler", "primary", services).WithDeadLetterTracking();
+
+            var subscriptionNames = ResolveHostedServices<EventSubscriptionDeadLetterIngestionBackgroundService>(services).Select(s => s.Settings.SubscriptionName).Order();
+
+            Assert.Equal(["audit-log-handler", "notification-handler"], subscriptionNames);
         }
 
         [Fact]
@@ -352,6 +427,29 @@ public class DeadLetterTrackingRegistrationExtensionsTests
                 .Count(s => s.ServiceType == typeof(EventSubscriptionDeadLetterIngestionSettings));
 
             Assert.Equal(1, settingsCount);
+            Assert.Single(ResolveHostedServices<EventSubscriptionDeadLetterIngestionBackgroundService>(builder.Services));
+        }
+
+        [Fact]
+        public void SameSubscriptionOnTwoProviders_RegistersAnIngestionServiceForEach()
+        {
+            var services = new ServiceCollection();
+            BuildEventHandlerBuilderWithDeadLetterTracking("order-placed", "notification-handler", "primary", services).WithDeadLetterTracking();
+            BuildEventHandlerBuilder("order-placed", "notification-handler", "secondary", services).WithDeadLetterTracking();
+
+            var providers = ResolveHostedServices<EventSubscriptionDeadLetterIngestionBackgroundService>(services).Select(s => s.Settings.ProviderName).Order();
+
+            Assert.Equal(["primary", "secondary"], providers);
+        }
+
+        [Fact]
+        public void SameSubscriptionOnTheSameProviderDifferingInCase_RegistersOneIngestionService()
+        {
+            var services = new ServiceCollection();
+            BuildEventHandlerBuilderWithDeadLetterTracking("order-placed", "notification-handler", "primary", services).WithDeadLetterTracking();
+            BuildEventHandlerBuilder("Order-Placed", "Notification-Handler", "PRIMARY", services).WithDeadLetterTracking();
+
+            Assert.Single(ResolveHostedServices<EventSubscriptionDeadLetterIngestionBackgroundService>(services));
         }
 
         [Fact]
@@ -369,6 +467,17 @@ public class DeadLetterTrackingRegistrationExtensionsTests
 
             Assert.Equal(2, settingsCount);
         }
+    }
+
+    private static List<THostedService> ResolveHostedServices<THostedService>(IServiceCollection services)
+    {
+        services.AddLogging();
+        services.AddSingleton(new FlowlyOptions { EnableTelemetry = false });
+        services.AddSingleton<IMessageBusClientRegistry>(new FakeMessageBusClientRegistry(new FakeMessageBusClient()));
+
+        using var serviceProvider = services.BuildServiceProvider();
+
+        return serviceProvider.GetServices<IHostedService>().OfType<THostedService>().ToList();
     }
 
     private sealed class StubFlowlyBuilder(IServiceCollection services) : IFlowlyBuilder

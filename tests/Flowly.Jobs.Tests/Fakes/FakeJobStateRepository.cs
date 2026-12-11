@@ -16,6 +16,9 @@ internal class FakeJobStateRepository : IJobStateRepository
     public List<TimeSpan> HungJobThresholds { get; } = [];
     public List<TimeSpan> OrphanedJobAliveStatusesRemovedOlderThan { get; } = [];
     public int JobsNotStartedBeforeDeadlineFailedCount { get; private set; }
+    public List<DateTimeOffset> OverranRecurringJobsFailedAt { get; } = [];
+    public List<DateTimeOffset> MissedRecurringJobsFailedAt { get; } = [];
+    public List<Guid> RemovedRecurringJobs { get; } = [];
 
     public IReadOnlyCollection<RecurringJob> RecurringJobsToReturn { get; set; } = [];
     public Action? OnGetRecurringJobsCalled { get; set; }
@@ -82,7 +85,7 @@ internal class FakeJobStateRepository : IJobStateRepository
 
         RecurringJobsToReturn = RecurringJobsToReturn
             .Select(x => x.JobId == stored.JobId
-                ? new RecurringJob(x.JobId, x.JobTypeName, x.Description, x.CronExpression, x.Created, x.Started, x.Completed, triggered)
+                ? new RecurringJob(x.JobId, x.JobTypeName, x.Description, x.CronExpression, x.Created, x.Started, x.Completed, triggered, x.Enabled)
                 : x)
             .ToList();
 
@@ -99,5 +102,23 @@ internal class FakeJobStateRepository : IJobStateRepository
     {
         JobsNotStartedBeforeDeadlineFailedCount++;
         return Task.CompletedTask;
+    }
+
+    public Task FailOverranRecurringJobs(DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        OverranRecurringJobsFailedAt.Add(now);
+        return Task.CompletedTask;
+    }
+
+    public Task FailMissedRecurringJobs(DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        MissedRecurringJobsFailedAt.Add(now);
+        return Task.CompletedTask;
+    }
+
+    public Task<bool> RemoveRecurringJob(Guid jobIdentifier, CancellationToken cancellationToken = default)
+    {
+        RemovedRecurringJobs.Add(jobIdentifier);
+        return Task.FromResult(RecurringJobsToReturn.Any(x => x.JobId == jobIdentifier));
     }
 }

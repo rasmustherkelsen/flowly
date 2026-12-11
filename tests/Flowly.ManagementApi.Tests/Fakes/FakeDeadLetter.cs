@@ -6,6 +6,8 @@ internal sealed class FakeDeadLetter : IDeadLetter
 {
     public required string MessageId { get; init; }
 
+    public string? ProviderName { get; init; }
+
     public string QueueName { get; init; } = "orders";
 
     public string? SubscriptionName { get; init; }

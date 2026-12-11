@@ -1,38 +1,53 @@
 using System.Text.Json;
 using Flowly.DeadLetters.DatabaseModel;
+using Flowly.DeadLetters.Telemetry;
 using Flowly.Transport;
 using Microsoft.EntityFrameworkCore;
 
 namespace Flowly.DeadLetters.Repositories;
 
-internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> contextFactory) : IDeadLetterRepository
+internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> contextFactory, IDeadLetterEvents deadLetterEvents) : IDeadLetterRepository
 {
-    public async Task SaveBatch(IReadOnlyCollection<IDeadLetterMessage> messages, string queueName, CancellationToken cancellationToken = default)
+    public async Task SaveBatch(IReadOnlyCollection<IDeadLetterMessage> messages, string providerName, string queueName, CancellationToken cancellationToken = default)
     {
-        await PersistBatch(messages, queueName, null, cancellationToken);
+        await PersistBatch(messages, providerName, queueName, null, cancellationToken);
     }
 
-    public async Task SaveBatchForSubscription(IReadOnlyCollection<IDeadLetterMessage> messages, string topicName, string subscriptionName, CancellationToken cancellationToken = default)
+    public async Task SaveBatchForSubscription(IReadOnlyCollection<IDeadLetterMessage> messages, string providerName, string topicName, string subscriptionName, CancellationToken cancellationToken = default)
     {
-        await PersistBatch(messages, topicName, subscriptionName, cancellationToken);
+        await PersistBatch(messages, providerName, topicName, subscriptionName, cancellationToken);
     }
 
-    public async Task<DateTimeOffset?> GetLastIngestionTime(string queueName, CancellationToken cancellationToken = default)
+    public async Task<DateTimeOffset?> GetLastIngestionTime(string providerName, string queueName, CancellationToken cancellationToken = default)
     {
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
 
         return await context.DeadLetters
-            .Where(d => d.QueueName == queueName && d.SubscriptionName == null)
+            .Where(d => d.QueueName == queueName && d.SubscriptionName == null && (d.ProviderName == providerName || d.ProviderName == null))
             .MaxAsync(d => (DateTimeOffset?)d.DeadLetteredAt, cancellationToken);
     }
 
-    public async Task<DateTimeOffset?> GetLastIngestionTimeForSubscription(string topicName, string subscriptionName, CancellationToken cancellationToken = default)
+    public async Task<DateTimeOffset?> GetLastIngestionTimeForSubscription(string providerName, string topicName, string subscriptionName, CancellationToken cancellationToken = default)
     {
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
 
         return await context.DeadLetters
-            .Where(d => d.QueueName == topicName && d.SubscriptionName == subscriptionName)
+            .Where(d => d.QueueName == topicName && d.SubscriptionName == subscriptionName && (d.ProviderName == providerName || d.ProviderName == null))
             .MaxAsync(d => (DateTimeOffset?)d.DeadLetteredAt, cancellationToken);
+    }
+
+    public async Task<int> BackfillProviderName(string providerName, string queueName, string? subscriptionName, CancellationToken cancellationToken = default)
+    {
+        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
+
+        var lowerQueueName = queueName.ToLower();
+        var lowerSubscriptionName = subscriptionName?.ToLower();
+
+        return await context.DeadLetters
+            .Where(d => d.ProviderName == null
+                        && d.QueueName.ToLower() == lowerQueueName
+                        && (lowerSubscriptionName == null ? d.SubscriptionName == null : d.SubscriptionName != null && d.SubscriptionName.ToLower() == lowerSubscriptionName))
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.ProviderName, providerName), cancellationToken);
     }
 
     public async Task<IReadOnlyCollection<IDeadLetter>> GetAll(CancellationToken cancellationToken = default)
@@ -156,6 +171,12 @@ internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> con
 
     private static IQueryable<DeadLetter> Filter(IQueryable<DeadLetter> deadLetters, DeadLetterQuery deadLetterQuery)
     {
+        if (deadLetterQuery.ProviderName is { } providerName)
+        {
+            var lowerProviderName = providerName.ToLower();
+            deadLetters = deadLetters.Where(d => d.ProviderName != null && d.ProviderName.ToLower() == lowerProviderName);
+        }
+
         if (deadLetterQuery.QueueName is { } queueName)
         {
             deadLetters = deadLetters.Where(d => d.QueueName == queueName);
@@ -198,7 +219,7 @@ internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> con
         return batch.Where(d => !survivingIds.Contains(d.MessageId)).ToList();
     }
 
-    private async Task PersistBatch(IReadOnlyCollection<IDeadLetterMessage> messages, string queueName, string? subscriptionName, CancellationToken cancellationToken)
+    private async Task PersistBatch(IReadOnlyCollection<IDeadLetterMessage> messages, string providerName, string queueName, string? subscriptionName, CancellationToken cancellationToken)
     {
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
 
@@ -214,6 +235,7 @@ internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> con
             .Select(message => new DeadLetter
             {
                 MessageId = message.MessageId,
+                ProviderName = providerName,
                 QueueName = queueName,
                 SubscriptionName = subscriptionName,
                 MessageBody = message.RawBody,
@@ -228,6 +250,11 @@ internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> con
         {
             await context.DeadLetters.AddRangeAsync(newDeadLetters, cancellationToken);
             await context.SaveChangesAsync(cancellationToken);
+
+            foreach (var deadLetter in newDeadLetters)
+            {
+                deadLetterEvents.DeadLetterRecorded(deadLetter.MessageId, providerName, queueName, subscriptionName);
+            }
         }
     }
 }

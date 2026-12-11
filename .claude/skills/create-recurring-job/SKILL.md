@@ -198,6 +198,16 @@ Use `$1` as the cron expression, or `0 * * * *` if none was provided.
 
 Flowly supports both 5-field (minute-first) and 6-field (second-first) cron syntax.
 
+### Failure detection limits
+
+With job state tracking, a run is marked `Failed` (and reported as a `flowly.job.failure_recorded` failure event, so it raises the same alerts as any failed job) when it runs longer than its maximum run duration (default 30 minutes) or has not started its start grace period after its trigger (default 15 minutes). Ask the user how long a run normally takes. If it can take more than about 20 minutes, or the service hosting the handler may legitimately be offline for more than 15 minutes, set the limits on the attribute in whole minutes:
+
+```csharp
+[RecurringJob("<description>", "$1", MaxRunMinutes = 120, StartGraceMinutes = 30)]
+```
+
+`0` keeps the default; a negative value throws at startup. Otherwise leave them out.
+
 ### Alternative: configure via `Configure` override instead of attribute
 
 Use `Configure` when the description or cron must be set at runtime (e.g. from configuration):
@@ -209,6 +219,7 @@ internal class $0(IConfiguration configuration) : RecurringJobHandler
     {
         options.JobDescription = "<description>";
         options.CronExpression = configuration["Jobs:$0:Cron"] ?? "0 * * * *";
+        options.Enabled = configuration.GetValue("Jobs:$0:Enabled", true);
     }
 
     public override async Task Handle(CancellationToken cancellationToken) { ... }
@@ -216,6 +227,8 @@ internal class $0(IConfiguration configuration) : RecurringJobHandler
 ```
 
 Use the `[RecurringJob]` attribute when the schedule is fixed and known at compile time — it is the preferred approach.
+
+`Configure` can also set `MaxRunDuration` and `StartGracePeriod` (positive `TimeSpan` values, overriding the attribute) and `Enabled`. A disabled job stays registered and visible on the dashboard, but is not scheduled and raises no failure events. Only add the `Enabled` line when the user wants to switch the job off per environment.
 
 ---
 

@@ -41,6 +41,10 @@ namespace Flowly.DeadLetters.SQLite.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ProviderName")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("QueueName")
                         .IsRequired()
                         .HasMaxLength(200)

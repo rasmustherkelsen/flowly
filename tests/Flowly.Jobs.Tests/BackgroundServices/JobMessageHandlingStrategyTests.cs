@@ -3,6 +3,7 @@ using Flowly.Jobs.BackgroundServices;
 using Flowly.Jobs.Messages;
 using Flowly.Jobs.Model;
 using Flowly.Jobs.Repositories;
+using Flowly.Jobs.Telemetry;
 using Flowly.Jobs.Tests.Fakes;
 using Flowly.MessageInfrastructure;
 using Flowly.MessageInfrastructure.HandlerSteps;
@@ -396,6 +397,7 @@ public class JobMessageHandlingStrategyTests
             Assert.Equal(JobStateRepository.StartDeadlineMissedFaultReason, failed.FaultReason);
             Assert.True(failed.OnlyIfCreated);
             Assert.Null(failed.EndedAttempt);
+            Assert.Equal(JobFailureKinds.StartDeadline, failed.FailureKind);
             Assert.False(capturingJobHandler.WasInvoked);
         }
 
@@ -491,6 +493,7 @@ public class JobMessageHandlingStrategyTests
             var failed = Assert.IsType<FlowlysysJobFailedMessage>(Assert.Single(fakeMessageSender.SentMessages));
             Assert.Equal(jobId, failed.JobId.InnerId);
             Assert.Equal("Deserialization failed: bad json", failed.FaultReason);
+            Assert.Equal(JobFailureKinds.Deserialization, failed.FailureKind);
             Assert.Equal(2, failed.EndedAttempt);
             Assert.False(failed.OnlyIfCreated);
         }
@@ -552,6 +555,7 @@ public class JobMessageHandlingStrategyTests
             Assert.True(new NonRetryableExceptionClassifier(new FlowlyOptions()).IsNonRetryable(jobException));
             var jobFailed = fakeMessageSender.SentMessages.OfType<FlowlysysJobFailedMessage>().Single();
             Assert.Equal("step rejected", jobFailed.FaultReason);
+            Assert.Equal(JobFailureKinds.Handler, jobFailed.FailureKind);
             Assert.Empty(log);
         }
 

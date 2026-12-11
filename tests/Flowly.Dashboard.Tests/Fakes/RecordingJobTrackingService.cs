@@ -12,6 +12,10 @@ internal sealed class RecordingJobTrackingService : IJobTrackingService
 
     public int GetJobsCalls { get; private set; }
 
+    public List<Guid> RemovedRecurringJobs { get; } = [];
+
+    public bool RecurringJobExists { get; set; } = true;
+
     public JobPage JobPageToReturn { get; set; } = new([], null);
 
     public JobGroupPage JobGroupPageToReturn { get; set; } = new([], null);
@@ -20,6 +24,13 @@ internal sealed class RecordingJobTrackingService : IJobTrackingService
 
     public Task<IReadOnlyCollection<RecurringJobInfo>> GetRecurringJobs(CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyCollection<RecurringJobInfo>>([]);
+
+    public Task<bool> RemoveRecurringJob(Guid jobId, CancellationToken cancellationToken = default)
+    {
+        RemovedRecurringJobs.Add(jobId);
+
+        return Task.FromResult(RecurringJobExists);
+    }
 
     public Task<IReadOnlyCollection<JobInfo>> GetJobs(CancellationToken cancellationToken = default)
     {

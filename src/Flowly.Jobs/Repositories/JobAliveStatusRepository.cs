@@ -1,10 +1,11 @@
 using Flowly.Jobs.DatabaseModel;
 using Flowly.Jobs.Model;
+using Flowly.Jobs.Telemetry;
 using Microsoft.EntityFrameworkCore;
 
 namespace Flowly.Jobs.Repositories;
 
-internal class JobAliveStatusRepository(IDbContextFactory<JobStateDataContext> jobStateDataContextFactory) : IJobAliveStatusRepository
+internal class JobAliveStatusRepository(IDbContextFactory<JobStateDataContext> jobStateDataContextFactory, IJobFailureEvents jobFailureEvents) : IJobAliveStatusRepository
 {
     public async Task CreateJobAliveStatus(JobId jobId, DateTimeOffset lastAliveTimeStamp)
     {
@@ -33,8 +34,9 @@ internal class JobAliveStatusRepository(IDbContextFactory<JobStateDataContext> j
         return await MoveForward(context, jobId, lastAliveTimeStamp);
     }
 
-    private static async Task ReturnHungJobToStarted(JobStateDataContext context, JobId jobId, DateTimeOffset lastAliveTimeStamp)
-        => await context.Jobs
+    private async Task ReturnHungJobToStarted(JobStateDataContext context, JobId jobId, DateTimeOffset lastAliveTimeStamp)
+    {
+        var returned = await context.Jobs
             .Where(x => x.JobIdentifier == jobId.InnerId &&
                         x.IsRecurringJob == false &&
                         x.CurrentState == JobState.Failed &&
@@ -45,6 +47,19 @@ internal class JobAliveStatusRepository(IDbContextFactory<JobStateDataContext> j
                 .SetProperty(p => p.CurrentState, _ => JobState.Started)
                 .SetProperty(p => p.Completed, _ => null)
                 .SetProperty(p => p.FaultReason, _ => null));
+
+        if (returned == 0)
+            return;
+
+        var jobTypeName = await context.Jobs
+            .AsNoTracking()
+            .Where(x => x.JobIdentifier == jobId.InnerId)
+            .Select(x => x.JobTypeName)
+            .FirstOrDefaultAsync();
+
+        if (jobTypeName is not null)
+            jobFailureEvents.HungJobRecovered(jobId.InnerId, jobTypeName, false);
+    }
 
     private static async Task<bool> TryInsert(JobStateDataContext context, JobId jobId, DateTimeOffset lastAliveTimeStamp)
     {

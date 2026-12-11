@@ -115,6 +115,8 @@ public class JobMaintenanceBackgroundServiceTests
         [Theory]
         [InlineData(HungJobsStep)]
         [InlineData(NotStartedJobsStep)]
+        [InlineData(nameof(IJobStateRepository.FailOverranRecurringJobs))]
+        [InlineData(nameof(IJobStateRepository.FailMissedRecurringJobs))]
         [InlineData(nameof(IJobStateRepository.RemoveCompletedJobsOlderThan))]
         [InlineData(nameof(IJobStateRepository.RemoveFailedJobsOlderThan))]
         [InlineData(nameof(IJobStateRepository.RemoveOrphanedJobAliveStatusesOlderThan))]
@@ -131,6 +133,8 @@ public class JobMaintenanceBackgroundServiceTests
                 [
                     HungJobsStep,
                     NotStartedJobsStep,
+                    nameof(IJobStateRepository.FailOverranRecurringJobs),
+                    nameof(IJobStateRepository.FailMissedRecurringJobs),
                     nameof(IJobStateRepository.RemoveCompletedJobsOlderThan),
                     nameof(IJobStateRepository.RemoveFailedJobsOlderThan),
                     nameof(IJobStateRepository.RemoveOrphanedJobAliveStatusesOlderThan)
@@ -245,9 +249,9 @@ public class JobMaintenanceBackgroundServiceTests
 
             await Run(BuildMaintenance(repository, fakeLogger, virtualTimeProvider), virtualTimeProvider, cts.Token);
 
-            Assert.Equal(5, fakeLogger.Messages.Count(message => message.Exception is InvalidOperationException));
-            Assert.Equal(9, fakeLogger.Messages.Count(message => message.Level == LogLevel.Warning));
-            Assert.Equal(14, fakeLogger.Messages.Count);
+            Assert.Equal(7, fakeLogger.Messages.Count(message => message.Exception is InvalidOperationException));
+            Assert.Equal(13, fakeLogger.Messages.Count(message => message.Level == LogLevel.Warning));
+            Assert.Equal(20, fakeLogger.Messages.Count);
         }
 
         [Fact]
@@ -327,7 +331,7 @@ public class JobMaintenanceBackgroundServiceTests
 
         protected override object Invoke(MethodInfo? targetMethod, object?[]? args)
         {
-            var step = targetMethod!.Name.StartsWith("Remove", StringComparison.Ordinal) || targetMethod.Name == NotStartedJobsStep ? targetMethod.Name : HungJobsStep;
+            var step = targetMethod!.Name == nameof(IJobStateRepository.FailHungJobs) ? HungJobsStep : targetMethod.Name;
             _calls.Add(step);
             _onStep(step);
 

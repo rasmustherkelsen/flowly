@@ -96,7 +96,8 @@ public static class CallHandlerRegistrationExtensions
         if (string.IsNullOrWhiteSpace(options.InstanceName))
             throw new InvalidOperationException(
                 $"FlowlyOptions.InstanceName must be set before registering a call submitter for '{typeof(TMessage).Name}'. " +
-                "Set it via the options delegate: AddFlowly<Config>(opts => opts.InstanceName = \"my-service\").");
+                "Override InstanceName on the configuration class (public override string? InstanceName => \"my-service\";), " +
+                "which AddFlowly<T> and the Aspire AppHost both read. For an inline AddFlowly(options, configure) there is no class, so set options.InstanceName instead.");
 
         var submitterOptions = new CallSubmitterOptions();
         configure?.Invoke(submitterOptions);

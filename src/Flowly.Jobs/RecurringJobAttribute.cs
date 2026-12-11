@@ -22,4 +22,17 @@ public sealed class RecurringJobAttribute(string jobDescription, string cronExpr
     ///     defined by the cron syntax. Supports CRON notation with 5 or 6 fields.
     /// </summary>
     public string CronExpression { get; } = cronExpression;
+
+    /// <summary>
+    ///     Gets or sets how many minutes a scheduled run may take before job maintenance marks it failed as overrunning. Zero,
+    ///     the default, uses 30 minutes. Set it above the longest run you expect: a run marked failed that completes later is
+    ///     recorded as completed again.
+    /// </summary>
+    public int MaxRunMinutes { get; set; }
+
+    /// <summary>
+    ///     Gets or sets how many minutes a due run may wait to start before job maintenance marks it failed as missed, for
+    ///     example when no instance of the service hosting the handler is running. Zero, the default, uses 15 minutes.
+    /// </summary>
+    public int StartGraceMinutes { get; set; }
 }

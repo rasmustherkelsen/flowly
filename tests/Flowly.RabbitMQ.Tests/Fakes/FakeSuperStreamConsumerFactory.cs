@@ -12,7 +12,9 @@ internal sealed class FakeSuperStreamConsumerFactory : IRabbitMqSuperStreamConsu
     public List<Incarnation> Incarnations { get; } = [];
     public Func<int, Exception?> FailCreate { get; set; } = _ => null;
 
-    public Task<IAsyncDisposable> Create(Func<string, long, Message, Task> onMessage, Func<string, bool, Task<IOffsetType>> onConsumerUpdate)
+    public Func<Func<string, bool, Task<IOffsetType>>, Task>? DuringCreate { get; set; }
+
+    public async Task<IAsyncDisposable> Create(Func<string, long, Message, Task> onMessage, Func<string, bool, Task<IOffsetType>> onConsumerUpdate)
     {
         int number;
         lock (_lock)
@@ -38,7 +40,10 @@ internal sealed class FakeSuperStreamConsumerFactory : IRabbitMqSuperStreamConsu
             created.TrySetResult();
         }
 
-        return Task.FromResult<IAsyncDisposable>(incarnation);
+        if (DuringCreate != null)
+            await DuringCreate(onConsumerUpdate);
+
+        return incarnation;
     }
 
     public Task WhenCreated(int count)

@@ -11,7 +11,7 @@ internal class AzureServiceBusEventProcessor<TEvent>(ServiceBusProcessor process
     private readonly EventHandlerAdapterRegistry<Func<IReceivedMessage<TEvent>, CancellationToken, Task>, ProcessMessageEventArgs> _processMessageAdapters =
         new(handler => async args =>
         {
-            var received = new ReceivedMessage<TEvent>(args);
+            var received = new ReceivedMessage<TEvent>(args, processor.ReceiveMode == ServiceBusReceiveMode.ReceiveAndDelete);
             await handler(received, args.CancellationToken).ConfigureAwait(false);
         });
 

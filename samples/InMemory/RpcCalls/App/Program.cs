@@ -4,7 +4,7 @@ using App.Services;
 
 var builder = Host.CreateApplicationBuilder(args);
 
-builder.AddFlowly<FlowlyConfiguration>(options => options.InstanceName = "app");
+builder.AddFlowly<FlowlyConfiguration>();
 
 builder.Services.AddHostedService<MessageSenderService>();
 

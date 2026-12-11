@@ -39,13 +39,14 @@ internal class DeadLetterIngestionHealthChecker(
         if (messageCount == 0)
             return;
 
-        var lastIngestion = await repository.GetLastIngestionTime(queueName, cancellationToken);
+        var lastIngestion = await repository.GetLastIngestionTime(providerName, queueName, cancellationToken);
         var stalled = lastIngestion is null || lastIngestion < DateTimeOffset.UtcNow - healthSettings.StallThreshold;
 
         if (stalled)
             logger.LogWarning(
-                "Dead letter ingestion appears stalled for queue '{QueueName}': {MessageCount} message(s) on the dead letter queue, last ingestion: {LastIngestion}",
+                "Dead letter ingestion appears stalled for queue '{QueueName}' on provider '{ProviderName}': {MessageCount} message(s) on the dead letter queue, last ingestion: {LastIngestion}",
                 queueName,
+                providerName,
                 messageCount,
                 lastIngestion?.ToString("O") ?? "never");
     }
@@ -66,6 +67,7 @@ internal class DeadLetterIngestionHealthChecker(
             return;
 
         var lastIngestion = await repository.GetLastIngestionTimeForSubscription(
+            settings.ProviderName,
             settings.TopicName,
             settings.SubscriptionName,
             cancellationToken);
@@ -74,8 +76,9 @@ internal class DeadLetterIngestionHealthChecker(
 
         if (stalled)
             logger.LogWarning(
-                "Dead letter ingestion appears stalled for event subscription '{DisplayName}': {MessageCount} message(s) on the dead letter queue, last ingestion: {LastIngestion}",
+                "Dead letter ingestion appears stalled for event subscription '{DisplayName}' on provider '{ProviderName}': {MessageCount} message(s) on the dead letter queue, last ingestion: {LastIngestion}",
                 settings.DisplayName,
+                settings.ProviderName,
                 messageCount,
                 lastIngestion?.ToString("O") ?? "never");
     }

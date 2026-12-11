@@ -55,6 +55,21 @@ public class RecurringJobSchedulerBackgroundServiceTests
         }
 
         [Fact]
+        public async Task SkipsDisabledJob()
+        {
+            using var cts = new CancellationTokenSource();
+            var dueJob = MakeDueJob();
+            var disabledJob = new RecurringJob(Guid.NewGuid(), "TestJob", "Test job", "* * * * *", DateTimeOffset.UtcNow.AddDays(-2), null, null, enabled: false);
+            var repository = new FakeJobStateRepository { RecurringJobsToReturn = [disabledJob, dueJob] };
+            repository.OnGetRecurringJobsCalled = () => cts.Cancel();
+            var invoker = new CapturingRecurringJobInvoker();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => BuildService(repository, invoker).ExecuteAsync(cts.Token));
+
+            Assert.Equal(dueJob.JobId, Assert.Single(invoker.SubmittedJobs).JobId);
+        }
+
+        [Fact]
         public async Task WithNoRecurringJobs_DoesNotCallSubmit()
         {
             using var cts = new CancellationTokenSource();

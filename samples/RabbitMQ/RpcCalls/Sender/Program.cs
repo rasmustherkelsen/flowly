@@ -7,7 +7,6 @@ var builder = WebApplication.CreateBuilder(args);
 builder.AddFlowly<FlowlyConfiguration>(options =>
 {
     options.CreateTopology = true;
-    options.InstanceName = "sender";
 });
 
 builder.Services.AddHostedService<MessageCallerService>();
