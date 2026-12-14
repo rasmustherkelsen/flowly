@@ -6,7 +6,9 @@ namespace Flowly.AzureServiceBus;
 internal class DeadLetterReceivedMessage(ServiceBusReceivedMessage message) : IDeadLetterMessage
 {
     internal ServiceBusReceivedMessage ServiceBusReceivedMessage { get; } = message;
-    public string MessageId { get; } = message.MessageId;
+    public string MessageId { get; } = string.IsNullOrWhiteSpace(message.MessageId)
+        ? Guid.NewGuid().ToString()
+        : message.MessageId;
 
     public string RawBody => ServiceBusReceivedMessage.Body.ToString();
 

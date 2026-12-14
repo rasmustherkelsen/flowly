@@ -8,7 +8,8 @@ namespace Flowly.Transport;
 public interface IDeadLetterMessage
 {
     /// <summary>
-    ///     The broker-assigned identifier for the original message.
+    ///     The unique identifier for the original message. Transports return the broker- or sender-assigned message ID,
+    ///     or generate a fresh unique identifier when the broker message does not carry one.
     /// </summary>
     string MessageId { get; }
 

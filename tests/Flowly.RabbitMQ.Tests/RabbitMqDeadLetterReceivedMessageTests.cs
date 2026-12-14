@@ -23,11 +23,37 @@ public class RabbitMqDeadLetterReceivedMessageTests
         }
 
         [Fact]
-        public void WithNoMessageId_UsesEmptyString()
+        public void WithNoMessageId_GeneratesGuidMessageId()
         {
-            var message = new RabbitMqDeadLetterReceivedMessage(1, Encode("body"), new BasicProperties());
+            var rabbitMqDeadLetterReceivedMessage = new RabbitMqDeadLetterReceivedMessage(1, Encode("body"), new BasicProperties());
 
-            Assert.Equal(string.Empty, message.MessageId);
+            Assert.True(Guid.TryParse(rabbitMqDeadLetterReceivedMessage.MessageId, out _));
+            Assert.Equal(rabbitMqDeadLetterReceivedMessage.MessageId, rabbitMqDeadLetterReceivedMessage.MessageId);
+        }
+
+        [Fact]
+        public void WithEmptyMessageId_GeneratesGuidMessageId()
+        {
+            var rabbitMqDeadLetterReceivedMessage = new RabbitMqDeadLetterReceivedMessage(1, Encode("body"), new BasicProperties { MessageId = string.Empty });
+
+            Assert.True(Guid.TryParse(rabbitMqDeadLetterReceivedMessage.MessageId, out _));
+        }
+
+        [Fact]
+        public void WithWhitespaceMessageId_GeneratesGuidMessageId()
+        {
+            var rabbitMqDeadLetterReceivedMessage = new RabbitMqDeadLetterReceivedMessage(1, Encode("body"), new BasicProperties { MessageId = "   " });
+
+            Assert.True(Guid.TryParse(rabbitMqDeadLetterReceivedMessage.MessageId, out _));
+        }
+
+        [Fact]
+        public void WithNoMessageId_GeneratesDistinctIdsForEachMessage()
+        {
+            var firstMessage = new RabbitMqDeadLetterReceivedMessage(1, Encode("body-1"), new BasicProperties());
+            var secondMessage = new RabbitMqDeadLetterReceivedMessage(2, Encode("body-2"), new BasicProperties());
+
+            Assert.NotEqual(firstMessage.MessageId, secondMessage.MessageId);
         }
     }
 
