@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Claims;
+using System.Text.Json;
 using Flowly.Dashboard.Auth;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -49,11 +50,24 @@ public class DashboardAuthenticationStatusCodeTests
         [InlineData("/flowly/api/jobs")]
         [InlineData("/flowly/api/job-groups")]
         [InlineData("/flowly/api/job-submitters")]
-        public async Task ToJobQueryEndpoint_Returns401(string path)
+        [InlineData("/flowly/api/dead-letters/pending-ids")]
+        public async Task ToViewerReadEndpoint_Returns401(string path)
         {
             using var client = CreateClient();
 
             var response = await client.GetAsync(path);
+
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        }
+
+        [Theory]
+        [InlineData("/flowly/api/dead-letters/requeue")]
+        [InlineData("/flowly/api/dead-letters/discard")]
+        public async Task ToBulkDeadLetterEndpoint_Returns401(string path)
+        {
+            using var client = CreateClient();
+
+            var response = await client.PostAsync(path, new StringContent("""{"messageIds":["m1"]}""", System.Text.Encoding.UTF8, "application/json"));
 
             Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         }
@@ -76,7 +90,8 @@ public class DashboardAuthenticationStatusCodeTests
         [InlineData("/flowly/api/jobs")]
         [InlineData("/flowly/api/job-groups")]
         [InlineData("/flowly/api/job-submitters")]
-        public async Task ToJobQueryEndpoint_Returns403(string path)
+        [InlineData("/flowly/api/dead-letters/pending-ids")]
+        public async Task ToViewerReadEndpoint_Returns403(string path)
         {
             using var client = CreateClient();
             var cookie = await SignIn(client, role: "someone-else");
@@ -120,6 +135,32 @@ public class DashboardAuthenticationStatusCodeTests
             var response = await GetWithCookie(client, "/flowly/api/submitters", cookie);
 
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        [Fact]
+        public async Task ToConfigEndpoint_ReportsAllowRemovalOfScheduledJobs()
+        {
+            using var client = CreateClient(configureDashboard: options => options.AllowRemovalOfScheduledJobs = true);
+            var cookie = await SignIn(client, role: "viewer");
+
+            var response = await GetWithCookie(client, "/flowly/api/config", cookie);
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.True(json.RootElement.GetProperty("allowRemovalOfScheduledJobs").GetBoolean());
+        }
+
+        [Fact]
+        public async Task ToRemoveRecurringJobEndpointWhenDisabledByDefault_Returns403ForSubmitter()
+        {
+            using var client = CreateClient();
+            var cookie = await SignIn(client, role: "submitter");
+
+            var request = new HttpRequestMessage(HttpMethod.Delete, $"/flowly/api/recurring-jobs/{Guid.NewGuid()}");
+            request.Headers.Add("Cookie", cookie);
+            var response = await client.SendAsync(request);
+
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         }
     }
 
@@ -196,9 +237,27 @@ public class DashboardAuthenticationStatusCodeTests
 
             Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         }
+
+        [Theory]
+        [InlineData("/flowly/api/dead-letters/requeue")]
+        [InlineData("/flowly/api/dead-letters/discard")]
+        public async Task ToBulkDeadLetterEndpoint_Returns403(string path)
+        {
+            using var client = CreateClient();
+            var cookie = await SignIn(client, role: "viewer");
+
+            var request = new HttpRequestMessage(HttpMethod.Post, path)
+            {
+                Content = new StringContent("""{"messageIds":["m1"]}""", System.Text.Encoding.UTF8, "application/json")
+            };
+            request.Headers.Add("Cookie", cookie);
+            var response = await client.SendAsync(request);
+
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        }
     }
 
-    private static HttpClient CreateClient(OAuthAuthenticationOptions? authOptions = null)
+    private static HttpClient CreateClient(OAuthAuthenticationOptions? authOptions = null, Action<FlowlyDashboardOptions>? configureDashboard = null)
     {
         authOptions ??= new OAuthAuthenticationOptions(
             clientId: "test-client",
@@ -214,7 +273,11 @@ public class DashboardAuthenticationStatusCodeTests
                 {
                     services.AddLogging();
                     services.AddRouting();
-                    services.AddFlowlyDashboard(options => options.Authentication = authOptions);
+                    services.AddFlowlyDashboard(options =>
+                    {
+                        options.Authentication = authOptions;
+                        configureDashboard?.Invoke(options);
+                    });
                 });
                 webHost.Configure(app =>
                 {

@@ -293,19 +293,22 @@ builder.AddMessageSubmitter<MyMessage>();
 
 ---
 
-## Step 6 — Optional: configure path prefix and title
+## Step 6 — Optional: configure path prefix, title, and scheduled job removal
 
 The default `PathPrefix` depends on deployment style:
 - **Standalone Dashboard project** → `string.Empty` (serves at root `/`)
 - **Embedded in an existing project** → `/flowly`
 
-Override either value with a delegate:
+Removing recurring (scheduled) jobs from the dashboard is disabled by default (`AllowRemovalOfScheduledJobs = false`) — the Remove button is hidden and `DELETE {pathPrefix}/api/recurring-jobs/{jobId}` returns `403`. Set `AllowRemovalOfScheduledJobs = true` to allow administrators to delete orphaned scheduled jobs from the dashboard.
+
+Override any option with a delegate:
 
 ```csharp
 builder.Services.AddFlowlyDashboard(options =>
 {
-    options.PathPrefix = "/admin/flowly";   // must start with "/" or be string.Empty; must not end with "/"
-    options.Title = "My App — Flowly";     // default: Flowly Dashboard
+    options.PathPrefix = "/admin/flowly";         // must start with "/" or be string.Empty; must not end with "/"
+    options.Title = "My App — Flowly";            // default: Flowly Dashboard
+    options.AllowRemovalOfScheduledJobs = true;   // default: false
 });
 ```
 

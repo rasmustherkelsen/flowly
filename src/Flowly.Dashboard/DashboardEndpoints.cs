@@ -20,6 +20,7 @@ internal static class DashboardEndpoints
 {
     internal const string TotalCountHeader = "X-Total-Count";
     internal const int MaxDeadLetterPageSize = 1000;
+    internal const int MaxBulkDeadLetterCount = 1000;
     internal const int MaxJobPageSize = 1000;
     internal const int MaxJobSubmitterPageSize = 100;
     private const int MaxRequesterLength = 200;
@@ -36,12 +37,15 @@ internal static class DashboardEndpoints
         var jobSubmittersEp = endpoints.MapGet("/api/job-submitters", GetJobSubmitters);
         var recurringEp = endpoints.MapGet("/api/recurring-jobs", GetRecurringJobs);
         var deadEp = endpoints.MapGet("/api/dead-letters", GetDeadLetters);
+        var pendingDeadIdsEp = endpoints.MapGet("/api/dead-letters/pending-ids", GetPendingDeadLetterIds);
 
         var submitEp = endpoints.MapPost("/api/submit", PostSubmit);
         var triggerEp = endpoints.MapPost("/api/recurring-jobs/{jobId}/trigger", TriggerRecurringJob);
         var removeRecurringEp = endpoints.MapDelete("/api/recurring-jobs/{jobId}", RemoveRecurringJob);
         var requeueEp = endpoints.MapPost("/api/dead-letters/{messageId}/requeue", RequeueDeadLetter);
         var discardEp = endpoints.MapDelete("/api/dead-letters/{messageId}/discard", DiscardDeadLetter);
+        var bulkRequeueEp = endpoints.MapPost("/api/dead-letters/requeue", BulkRequeueDeadLetters);
+        var bulkDiscardEp = endpoints.MapPost("/api/dead-letters/discard", BulkDiscardDeadLetters);
 
         var spaEp = endpoints.MapFallback("{**slug}", ServeStaticAsset);
 
@@ -54,6 +58,7 @@ internal static class DashboardEndpoints
             jobSubmittersEp.RequireAuthorization(DashboardAuthConstants.ViewerPolicy);
             recurringEp.RequireAuthorization(DashboardAuthConstants.ViewerPolicy);
             deadEp.RequireAuthorization(DashboardAuthConstants.ViewerPolicy);
+            pendingDeadIdsEp.RequireAuthorization(DashboardAuthConstants.ViewerPolicy);
             spaEp.RequireAuthorization(DashboardAuthConstants.ViewerPolicy);
 
             submitEp.RequireAuthorization(mutationPolicy);
@@ -61,6 +66,8 @@ internal static class DashboardEndpoints
             removeRecurringEp.RequireAuthorization(mutationPolicy);
             requeueEp.RequireAuthorization(mutationPolicy);
             discardEp.RequireAuthorization(mutationPolicy);
+            bulkRequeueEp.RequireAuthorization(mutationPolicy);
+            bulkDiscardEp.RequireAuthorization(mutationPolicy);
 
             endpoints.MapGet("/logout", async ctx =>
             {
@@ -93,7 +100,7 @@ internal static class DashboardEndpoints
         var hasSubmitters = manifest?.Submitters.Any(SubmitterDispatcher.IsOffered) ?? false;
 
         if (options.Authentication is null)
-            return Results.Ok(new { options.Title, options.PathPrefix, hasJobs, hasDeadLetters, hasSubmitters });
+            return Results.Ok(new { options.Title, options.PathPrefix, hasJobs, hasDeadLetters, hasSubmitters, options.AllowRemovalOfScheduledJobs });
 
         var authService = ctx.RequestServices.GetRequiredService<IAuthorizationService>();
         var canSubmit = (await authService.AuthorizeAsync(ctx.User, DashboardAuthConstants.SubmitterPolicy)).Succeeded;
@@ -105,6 +112,7 @@ internal static class DashboardEndpoints
             hasJobs,
             hasDeadLetters,
             hasSubmitters,
+            options.AllowRemovalOfScheduledJobs,
             authEnabled = true,
             canSubmit,
             logoutUrl = options.PathPrefix + "/logout"
@@ -272,13 +280,19 @@ internal static class DashboardEndpoints
         return Results.Ok();
     }
 
-    private static async Task<IResult> RemoveRecurringJob(Guid jobId, HttpContext ctx, CancellationToken ct)
+    private static async Task<IResult> RemoveRecurringJob(Guid jobId, FlowlyDashboardOptions flowlyDashboardOptions, HttpContext httpContext, CancellationToken cancellationToken)
     {
-        var service = ctx.RequestServices.GetService<IJobTrackingService>();
-        if (service is null)
+        if (!flowlyDashboardOptions.AllowRemovalOfScheduledJobs)
+            return Results.Problem(
+                title: "Removal of scheduled jobs is disabled",
+                detail: "Removing scheduled jobs is disabled. Set FlowlyDashboardOptions.AllowRemovalOfScheduledJobs to true to enable it.",
+                statusCode: StatusCodes.Status403Forbidden);
+
+        var jobTrackingService = httpContext.RequestServices.GetService<IJobTrackingService>();
+        if (jobTrackingService is null)
             return Results.NotFound("Job tracking is not configured in this application.");
 
-        return await service.RemoveRecurringJob(jobId, ct)
+        return await jobTrackingService.RemoveRecurringJob(jobId, cancellationToken)
             ? Results.Ok()
             : Results.NotFound($"Recurring job '{jobId}' not found.");
     }
@@ -403,6 +417,124 @@ internal static class DashboardEndpoints
         {
             return Results.BadRequest(ex.Message);
         }
+    }
+
+    private static async Task<IResult> GetPendingDeadLetterIds(HttpContext httpContext, int? take, CancellationToken cancellationToken)
+    {
+        var deadLetterService = httpContext.RequestServices.GetService<IDeadLetterService>();
+        if (deadLetterService is null)
+            return Results.NotFound("Dead letter tracking is not configured in this application.");
+
+        var effectiveTake = take ?? MaxDeadLetterPageSize;
+        if (effectiveTake is < 1 or > MaxDeadLetterPageSize)
+            return Results.BadRequest($"take must be between 1 and {MaxDeadLetterPageSize}.");
+
+        var deadLetterPage = await deadLetterService.QueryDeadLetters(
+            new DeadLetterQuery
+            {
+                Status = DeadLetterStatus.Pending,
+                Skip = 0,
+                Take = effectiveTake,
+                IncludeTotalCount = true
+            },
+            cancellationToken);
+
+        return Results.Ok(new
+        {
+            messageIds = deadLetterPage.Items.Select(deadLetter => deadLetter.MessageId).ToList(),
+            totalCount = deadLetterPage.TotalCount ?? deadLetterPage.Items.Count
+        });
+    }
+
+    private static async Task<IResult> BulkRequeueDeadLetters(HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var (deadLetterService, messageIds, errorResult) = await TryReadBulkDeadLetterRequest(httpContext, cancellationToken);
+        if (errorResult is not null)
+            return errorResult;
+
+        var requester = ResolveRequester(httpContext.User);
+
+        return Results.Ok(await ExecuteBulkDeadLetterAction(
+            messageIds!,
+            (messageId, ct) => deadLetterService!.Requeue(messageId, requester, null, ct),
+            cancellationToken));
+    }
+
+    private static async Task<IResult> BulkDiscardDeadLetters(HttpContext httpContext, CancellationToken cancellationToken)
+    {
+        var (deadLetterService, messageIds, errorResult) = await TryReadBulkDeadLetterRequest(httpContext, cancellationToken);
+        if (errorResult is not null)
+            return errorResult;
+
+        return Results.Ok(await ExecuteBulkDeadLetterAction(
+            messageIds!,
+            (messageId, ct) => deadLetterService!.Discard(messageId, ct),
+            cancellationToken));
+    }
+
+    private static async Task<(IDeadLetterService? DeadLetterService, IReadOnlyList<string>? MessageIds, IResult? ErrorResult)> TryReadBulkDeadLetterRequest(
+        HttpContext httpContext,
+        CancellationToken cancellationToken)
+    {
+        var deadLetterService = httpContext.RequestServices.GetService<IDeadLetterService>();
+        if (deadLetterService is null)
+            return (null, null, Results.NotFound("Dead letter tracking is not configured in this application."));
+
+        if (!httpContext.Request.HasJsonContentType())
+            return (null, null, Results.Problem(
+                title: "Unsupported media type",
+                detail: "The request body must be sent as application/json.",
+                statusCode: StatusCodes.Status415UnsupportedMediaType));
+
+        BulkDeadLetterRequest? bulkDeadLetterRequest;
+
+        try
+        {
+            bulkDeadLetterRequest = await httpContext.Request.ReadFromJsonAsync<BulkDeadLetterRequest>(cancellationToken);
+        }
+        catch (JsonException)
+        {
+            return (null, null, Results.BadRequest("The request body is not valid JSON."));
+        }
+
+        if (bulkDeadLetterRequest?.MessageIds is not { Count: > 0 })
+            return (null, null, Results.BadRequest("At least one messageId is required."));
+
+        if (bulkDeadLetterRequest.MessageIds.Count > MaxBulkDeadLetterCount)
+            return (null, null, Results.BadRequest($"At most {MaxBulkDeadLetterCount} messages can be processed in a single request."));
+
+        if (bulkDeadLetterRequest.MessageIds.Any(string.IsNullOrWhiteSpace))
+            return (null, null, Results.BadRequest("Message IDs must be non-empty strings."));
+
+        return (deadLetterService, bulkDeadLetterRequest.MessageIds.Distinct(StringComparer.Ordinal).ToList(), null);
+    }
+
+    private static async Task<BulkDeadLetterResult> ExecuteBulkDeadLetterAction(
+        IReadOnlyList<string> messageIds,
+        Func<string, CancellationToken, Task> action,
+        CancellationToken cancellationToken)
+    {
+        var succeeded = new List<string>(messageIds.Count);
+        var failed = new List<BulkDeadLetterFailure>();
+
+        foreach (var messageId in messageIds)
+        {
+            try
+            {
+                await action(messageId, cancellationToken);
+                succeeded.Add(messageId);
+            }
+            catch (KeyNotFoundException)
+            {
+                failed.Add(new BulkDeadLetterFailure(messageId, $"Dead letter message '{messageId}' not found."));
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                failed.Add(new BulkDeadLetterFailure(messageId, exception.Message));
+            }
+        }
+
+        return new BulkDeadLetterResult(succeeded, failed);
     }
 
     private static Task ServeStaticAsset(HttpContext ctx)

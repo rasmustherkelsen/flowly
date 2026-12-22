@@ -57,12 +57,28 @@ export interface SubmitterInfo {
   schema: string;
 }
 
+export interface BulkDeadLetterFailure {
+  messageId: string;
+  error: string;
+}
+
+export interface BulkDeadLetterResult {
+  succeeded: string[];
+  failed: BulkDeadLetterFailure[];
+}
+
+export interface PendingDeadLetterIdsResponse {
+  messageIds: string[];
+  totalCount: number;
+}
+
 export interface DashboardConfig {
   title: string;
   pathPrefix: string;
   hasJobs: boolean;
   hasDeadLetters: boolean;
   hasSubmitters: boolean;
+  allowRemovalOfScheduledJobs: boolean;
   authEnabled?: boolean;
   canSubmit?: boolean;
   logoutUrl?: string;
