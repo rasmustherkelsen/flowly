@@ -1176,7 +1176,7 @@ For plain Docker Compose, use `Flowly.Tool` to generate `emulator-config.json` f
 
 ---
 
-### 13. Transport Internals (Azure Service Bus)
+### 13.1 Transport Internals (Azure Service Bus)
 
 | Feature | Implementation |
 |---|---|
@@ -1442,7 +1442,9 @@ The Flowly repository ships skills under `.claude/skills/`. Each skill is a dire
 | `create-batch-handler/` | `/create-batch-handler <MessageName>` | Scaffold message contract, `BatchMessageHandler<T>` subclass, and registration. Supports optional `[RetryPolicy]` (handler must be idempotent). No dead letter tracking. |
 | `create-job-handler/` | `/create-job-handler <MessageName>` | Scaffold job message (`IJobMessage`), `JobHandler<T>` subclass, and registration. Requires job tracking. |
 | `create-event-handler/` | `/create-event-handler <EventName>` | Scaffold event contract, `EventHandlerBase<TEvent>` subclass, and registration |
+| `create-event-submitter/` | `/create-event-submitter <EventName>` | Scaffold event contract, `AddEventSubmitter<TEvent>()` registration, and `IEventSender` publishing |
 | `create-call-handler/` | `/create-call-handler <MessageName>` | Scaffold RPC call message (`IReturns<T>`), `CallHandler<T, TReturn>`, and sender/receiver registration |
+| `create-message-stream-handler/` | `/create-message-stream-handler <MessageName>` | Scaffold stream message contract, `MessageStreamHandler<T>` subclass, and optional `IMessageRecorder` producer side (RabbitMQ, InMemory, or Azure Event Hubs) |
 | `create-recurring-job/` | `/create-recurring-job <HandlerName>` | Scaffold `RecurringJobHandler` subclass with `[RecurringJob]` attribute and registration |
 | `create-handler-step/` | `/create-handler-step [StepName]` | Scaffold a handler step (`HandlerStep<T>`, receiver) or send step (`SendStep<T>`, sender): step class, optional marker interface, `AddHandlerStep` / `AddSendStep` registration, recipes for audit, logging scope, validation (`MessageRejectedException`), idempotency, unit of work and sender-side authorization through an `IHttpContextAccessor`-backed `ICurrentUser` |
 
@@ -1452,6 +1454,8 @@ The Flowly repository ships skills under `.claude/skills/`. Each skill is a dire
 |---|---|---|
 | `add-jobtracking/` | `/add-jobtracking` | Add job state tracking — inline in a project's `FlowlyConfiguration` or as a standalone `JobTracker` project |
 | `add-deadletter/` | `/add-deadletter` | Add dead letter tracking — inline or as a standalone project |
+| `add-message-stream-persistence/` | `/add-message-stream-persistence <MessageName>` | Add built-in database-backed checkpoint persistence (`Flowly.MessageStreams` — SQL Server, PostgreSQL, or SQLite) to an existing `MessageStreamHandler<T>` (RabbitMQ or Azure Event Hubs) |
+| `add-message-stream-checkpoint/` | `/add-message-stream-checkpoint <MessageName>` | Scaffold a hand-rolled `MessageStreamCheckpoint<T>` against custom storage for an existing `MessageStreamHandler<T>` (RabbitMQ or Azure Event Hubs) |
 | `add-dashboard/` | `/add-dashboard` | Add the Flowly management Dashboard — standalone project or embedded in an existing web project |
 | `add-opentelemetry/` | `/add-opentelemetry` | Add Flowly OpenTelemetry metrics and tracing |
 | `create-contracts-assembly/` | `/create-contracts-assembly` | Create a shared `*.Messages` / `*.Contracts` project for multi-service solutions |
@@ -1509,7 +1513,7 @@ Rules that describe how to *author or maintain* skills (contributor-facing meta-
 | Send a message | Inject `IMessageSender`, call `.Send(msg)` |
 | Publish a fan-out event | Inject `IEventSender`, call `.RaiseEvent(event)` |
 | Add an event subscriber | Inherit `EventHandlerBase<TEvent>`, register with `.AddEventHandler<TEvent, THandler>()` |
-| Enable dead letter tracking for an event subscriber | Chain `.WithDeadLetterTracking()` after `.AddEventHandler<TEvent, THandler>()` — requires `AddSqlServerDeadLetterTracking` or `AddPostgresDeadLetterTracking` |
+| Enable dead letter tracking for an event subscriber | Chain `.WithDeadLetterTracking()` after `.AddEventHandler<TEvent, THandler>()` — requires `AddSqlServerDeadLetterTracking`, `AddPostgresDeadLetterTracking`, or `AddSQLiteDeadLetterTracking` |
 | Queue a tracked job | Inject `IJobMessageSender`, call `.QueueJob(msg)` |
 | Query job state (read-only API) | Inject `IJobTrackingService`, call `.QueryJobs(JobQuery.ForUser(userId))`, `.QueryJobGroups(...)`, `.GetJob(id, scope)`, `.QuerySubmitters(...)`, `.GetJobs()` or `.GetRecurringJobs()` |
 | Register read-only job access | Call `.AddJobStateTrackingClient(connStr)` in the API's `FlowlyConfiguration` |

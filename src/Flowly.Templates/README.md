@@ -125,7 +125,7 @@ MyApp/
 └── sbconfig.json        ← ASB only: emulator queue config
 ```
 
-With `--jobs`, `JobTracker/` is added and `ProcessJobMessage.cs` / `ProcessJobHandler.cs` / `JobSubmitterService.cs` are included in the respective projects. With `--deadletter`, `DeadLetterTracker/` is added alongside `DeadLetterSampleMessage.cs` / `DeadLetterSampleMessageHandler.cs` / `FailingMessageSenderService.cs` — the Receiver handles domain messages while `DeadLetterTracker` monitors dead-letter sub-queues and persists failed messages to the DB. With `--dashboard`, a standalone `Dashboard/` project is added — a minimal ASP.NET Core web app that hosts the Flowly management UI at `/flowly`. The Receiver remains a pure background worker; wire in submitters and tracking connections yourself if you want those dashboard features active.
+With `--jobs`, `JobTracker/` is added and `ProcessJobMessage.cs` / `ProcessJobHandler.cs` / `JobSubmitterService.cs` are included in the respective projects. With `--deadletter`, `DeadLetterTracker/` is added alongside `DeadLetterSampleMessage.cs` / `DeadLetterSampleMessageHandler.cs` / `FailingMessageSenderService.cs` — the Receiver handles domain messages while `DeadLetterTracker` monitors dead-letter sub-queues and persists failed messages to the DB. With `--dashboard`, a standalone `Dashboard/` project is added — a minimal ASP.NET Core web app that hosts the Flowly management UI at `/`. The Receiver remains a pure background worker; wire in submitters and tracking connections yourself if you want those dashboard features active.
 
 **Azure Event Hubs:**
 
@@ -335,11 +335,11 @@ Pass via `--transport <value>`, e.g. `--transport rabbitmq` or `--transport asb`
 
 #### Database backend (required when `--jobs` or `--deadletter` is used)
 
-| Value | Database |
-|-------|----------|
-| `--db sqlserver` | SQL Server |
-| `--db postgres` | PostgreSQL |
-| `--db sqlite` | SQLite |
+| Value | Long form | Database |
+|-------|-----------|----------|
+| `--db sqlserver` | `--database sqlserver` | SQL Server |
+| `--db postgres` | `--database postgres` | PostgreSQL |
+| `--db sqlite` | `--database sqlite` | SQLite |
 
 #### Examples
 
