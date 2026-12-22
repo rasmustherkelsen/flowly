@@ -9,11 +9,14 @@ import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import PageHeader from '../components/PageHeader';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { useCanSubmit } from '../hooks/useCanSubmit';
+import { useConfig } from '../hooks/useConfig';
 import { formatDate } from '../lib/formatters';
 import type { RecurringJobInfo } from '../types';
 
 export default function RecurringJobsPage() {
   const canSubmit = useCanSubmit();
+  const config = useConfig();
+  const allowRemoval = config?.allowRemovalOfScheduledJobs === true;
   const [triggering, setTriggering] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [removal, setRemoval] = useState<RecurringJobInfo | null>(null);
@@ -113,13 +116,15 @@ export default function RecurringJobsPage() {
                           </IconButton>
                         </span>
                       </Tooltip>
-                      <Tooltip title={canSubmit ? 'Remove' : 'You do not have permission to remove jobs'}>
-                        <span>
-                          <IconButton size="small" color="error" onClick={() => setRemoval(job)} disabled={!canSubmit}>
-                            <DeleteOutlineIcon fontSize="small" />
-                          </IconButton>
-                        </span>
-                      </Tooltip>
+                      {allowRemoval && (
+                        <Tooltip title={canSubmit ? 'Remove' : 'You do not have permission to remove jobs'}>
+                          <span>
+                            <IconButton size="small" color="error" onClick={() => setRemoval(job)} disabled={!canSubmit}>
+                              <DeleteOutlineIcon fontSize="small" />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}

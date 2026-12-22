@@ -11,6 +11,8 @@
 
     <ItemGroup>
         <PackageReference Include="Aspire.Hosting.Azure.ServiceBus" Version="13.6.5" />
+        <!-- Aspire.Hosting 13.6.5 pulls YamlDotNet 18.1.0 (GHSA-r5w3-c3gf-w53h); remove once Aspire ships the fix. -->
+        <PackageReference Include="YamlDotNet" Version="18.1.2" />
     </ItemGroup>
 
     <ItemGroup>

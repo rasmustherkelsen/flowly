@@ -25,4 +25,11 @@ public sealed class FlowlyDashboardOptions
     ///     When <see langword="null" /> (the default), the dashboard allows anonymous access.
     /// </summary>
     public OAuthAuthenticationOptions? Authentication { get; set; }
+
+    /// <summary>
+    ///     When <see langword="true" />, allows removing recurring (scheduled) jobs from the dashboard UI
+    ///     and through the <c>DELETE /api/recurring-jobs/{jobId}</c> endpoint.
+    ///     Defaults to <see langword="false" />.
+    /// </summary>
+    public bool AllowRemovalOfScheduledJobs { get; set; }
 }

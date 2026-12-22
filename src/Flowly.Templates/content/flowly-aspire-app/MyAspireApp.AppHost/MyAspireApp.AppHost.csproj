@@ -9,6 +9,8 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <!-- Aspire.Hosting 13.6.5 pulls YamlDotNet 18.1.0 (GHSA-r5w3-c3gf-w53h); remove once Aspire ships the fix. -->
+        <PackageReference Include="YamlDotNet" Version="18.1.2" />
         <!--#if (UseRabbitMQ)-->
         <PackageReference Include="Aspire.Hosting.RabbitMQ" Version="13.6.5" />
         <!--#endif-->

@@ -28,6 +28,8 @@ internal sealed class RecordingDeadLetterService : IDeadLetterService
 
     public Exception? RequeueFailure { get; set; }
 
+    public Dictionary<string, Exception> RequeueFailuresById { get; } = [];
+
     public Task Requeue(string messageId, string? requeuedBy = null, CancellationToken cancellationToken = default)
         => Requeue(messageId, requeuedBy, null, cancellationToken);
 
@@ -35,17 +37,23 @@ internal sealed class RecordingDeadLetterService : IDeadLetterService
     {
         RequeueCalls.Add((messageId, requeuedBy, replacementMessageBody));
 
-        return RequeueFailure is null ? Task.CompletedTask : Task.FromException(RequeueFailure);
+        var failure = RequeueFailuresById.GetValueOrDefault(messageId) ?? RequeueFailure;
+
+        return failure is null ? Task.CompletedTask : Task.FromException(failure);
     }
 
     public List<string> DiscardCalls { get; } = [];
 
     public Exception? DiscardFailure { get; set; }
 
+    public Dictionary<string, Exception> DiscardFailuresById { get; } = [];
+
     public Task Discard(string messageId, CancellationToken cancellationToken = default)
     {
         DiscardCalls.Add(messageId);
 
-        return DiscardFailure is null ? Task.CompletedTask : Task.FromException(DiscardFailure);
+        var failure = DiscardFailuresById.GetValueOrDefault(messageId) ?? DiscardFailure;
+
+        return failure is null ? Task.CompletedTask : Task.FromException(failure);
     }
 }

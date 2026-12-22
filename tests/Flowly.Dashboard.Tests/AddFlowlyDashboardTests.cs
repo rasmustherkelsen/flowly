@@ -98,5 +98,29 @@ public class AddFlowlyDashboardTests
             Assert.DoesNotContain(serviceCollection, descriptor =>
                 descriptor.ServiceType == typeof(IAuthorizationHandler) && descriptor.ImplementationType == typeof(DashboardAccessHandler));
         }
+
+        [Fact]
+        public void DisablesRemovalOfScheduledJobsByDefault()
+        {
+            var serviceCollection = new ServiceCollection();
+
+            serviceCollection.AddFlowlyDashboard();
+
+            var flowlyDashboardOptions = serviceCollection.BuildServiceProvider().GetRequiredService<FlowlyDashboardOptions>();
+
+            Assert.False(flowlyDashboardOptions.AllowRemovalOfScheduledJobs);
+        }
+
+        [Fact]
+        public void AllowsEnablingRemovalOfScheduledJobsThroughOptions()
+        {
+            var serviceCollection = new ServiceCollection();
+
+            serviceCollection.AddFlowlyDashboard(options => options.AllowRemovalOfScheduledJobs = true);
+
+            var flowlyDashboardOptions = serviceCollection.BuildServiceProvider().GetRequiredService<FlowlyDashboardOptions>();
+
+            Assert.True(flowlyDashboardOptions.AllowRemovalOfScheduledJobs);
+        }
     }
 }

@@ -557,14 +557,303 @@ public class DashboardEndpointsTests
         }
     }
 
+    public class GetPendingDeadLetterIds
+    {
+        [Fact]
+        public async Task WithoutDeadLetterTracking_Returns404()
+        {
+            using var client = CreateClient(null);
+
+            var response = await client.GetAsync("/flowly/api/dead-letters/pending-ids");
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+
+        [Fact]
+        public async Task ReturnsPendingMessageIdsAndTotalCount()
+        {
+            var deadLetterService = new RecordingDeadLetterService
+            {
+                PageToReturn = new DeadLetterPage([new FakeDeadLetter { MessageId = "m1" }, new FakeDeadLetter { MessageId = "m2" }], 42)
+            };
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.GetAsync("/flowly/api/dead-letters/pending-ids");
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+            var deadLetterQuery = Assert.Single(deadLetterService.Queries);
+            Assert.Equal(DeadLetterStatus.Pending, deadLetterQuery.Status);
+            Assert.Equal(0, deadLetterQuery.Skip);
+            Assert.Equal(DashboardEndpoints.MaxDeadLetterPageSize, deadLetterQuery.Take);
+            Assert.True(deadLetterQuery.IncludeTotalCount);
+
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(["m1", "m2"], json.RootElement.GetProperty("messageIds").EnumerateArray().Select(element => element.GetString()!).ToArray());
+            Assert.Equal(42, json.RootElement.GetProperty("totalCount").GetInt32());
+        }
+
+        [Fact]
+        public async Task WithTake_PassesTakeToTheQuery()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.GetAsync("/flowly/api/dead-letters/pending-ids?take=50");
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(50, Assert.Single(deadLetterService.Queries).Take);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1001)]
+        public async Task WithAnInvalidTake_Returns400WithoutQuerying(int take)
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.GetAsync($"/flowly/api/dead-letters/pending-ids?take={take}");
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Empty(deadLetterService.Queries);
+        }
+    }
+
+    public class BulkRequeueDeadLetters
+    {
+        [Fact]
+        public async Task WithoutDeadLetterTracking_Returns404()
+        {
+            using var client = CreateClient(null);
+
+            var response = await client.PostAsJsonAsync("/flowly/api/dead-letters/requeue", new { messageIds = new[] { "m1" } });
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+
+        [Fact]
+        public async Task RequeuesAllMessageIdsAndRecordsTheRequester()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            using var client = CreateClient(deadLetterService, AuthenticatedUser(new Claim(ClaimTypes.Name, "alice")));
+
+            var response = await client.PostAsJsonAsync("/flowly/api/dead-letters/requeue", new { messageIds = new[] { "m1", "m2" } });
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal([("m1", "alice", (string?)null), ("m2", "alice", (string?)null)], deadLetterService.RequeueCalls);
+
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(["m1", "m2"], json.RootElement.GetProperty("succeeded").EnumerateArray().Select(element => element.GetString()!).ToArray());
+            Assert.Empty(json.RootElement.GetProperty("failed").EnumerateArray());
+        }
+
+        [Fact]
+        public async Task DeduplicatesMessageIdsWhilePreservingOrder()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.PostAsJsonAsync("/flowly/api/dead-letters/requeue", new { messageIds = new[] { "m2", "m1", "m2" } });
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(["m2", "m1"], deadLetterService.RequeueCalls.Select(call => call.MessageId).ToArray());
+        }
+
+        [Fact]
+        public async Task WhenSomeMessagesFail_RequeuesTheRestAndReportsBothSucceededAndFailed()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            deadLetterService.RequeueFailuresById["m2"] = new DeadLetterStatusConflictException("already requeued");
+            deadLetterService.RequeueFailuresById["m3"] = new KeyNotFoundException();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.PostAsJsonAsync("/flowly/api/dead-letters/requeue", new { messageIds = new[] { "m1", "m2", "m3", "m4" } });
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(["m1", "m4"], json.RootElement.GetProperty("succeeded").EnumerateArray().Select(element => element.GetString()!).ToArray());
+
+            var failures = json.RootElement.GetProperty("failed").EnumerateArray().ToArray();
+            Assert.Equal(2, failures.Length);
+            Assert.Equal("m2", failures[0].GetProperty("messageId").GetString());
+            Assert.Contains("already requeued", failures[0].GetProperty("error").GetString());
+            Assert.Equal("m3", failures[1].GetProperty("messageId").GetString());
+            Assert.Equal("Dead letter message 'm3' not found.", failures[1].GetProperty("error").GetString());
+        }
+
+        [Fact]
+        public async Task WithANonJsonContentType_Returns415WithoutRequeuing()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.PostAsync("/flowly/api/dead-letters/requeue", new StringContent("""{"messageIds":["m1"]}""", System.Text.Encoding.UTF8, "text/plain"));
+
+            Assert.Equal(HttpStatusCode.UnsupportedMediaType, response.StatusCode);
+            Assert.Empty(deadLetterService.RequeueCalls);
+        }
+
+        [Fact]
+        public async Task WithMalformedJson_Returns400WithoutRequeuing()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.PostAsync("/flowly/api/dead-letters/requeue", new StringContent("{not json", System.Text.Encoding.UTF8, "application/json"));
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Empty(deadLetterService.RequeueCalls);
+        }
+
+        [Fact]
+        public async Task WithAnEmptyMessageIdsList_Returns400WithoutRequeuing()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.PostAsJsonAsync("/flowly/api/dead-letters/requeue", new { messageIds = Array.Empty<string>() });
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Empty(deadLetterService.RequeueCalls);
+        }
+
+        [Fact]
+        public async Task WithABlankMessageId_Returns400WithoutRequeuing()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.PostAsJsonAsync("/flowly/api/dead-letters/requeue", new { messageIds = new[] { "m1", " " } });
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Empty(deadLetterService.RequeueCalls);
+        }
+
+        [Fact]
+        public async Task WithMoreThanTheMaximumAllowedMessageIds_Returns400WithoutRequeuing()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.PostAsJsonAsync(
+                "/flowly/api/dead-letters/requeue",
+                new { messageIds = Enumerable.Range(0, DashboardEndpoints.MaxBulkDeadLetterCount + 1).Select(index => $"m{index}").ToArray() });
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Empty(deadLetterService.RequeueCalls);
+        }
+    }
+
+    public class BulkDiscardDeadLetters
+    {
+        [Fact]
+        public async Task WithoutDeadLetterTracking_Returns404()
+        {
+            using var client = CreateClient(null);
+
+            var response = await client.PostAsJsonAsync("/flowly/api/dead-letters/discard", new { messageIds = new[] { "m1" } });
+
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        }
+
+        [Fact]
+        public async Task DiscardsAllMessageIds()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.PostAsJsonAsync("/flowly/api/dead-letters/discard", new { messageIds = new[] { "m1", "m2" } });
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(["m1", "m2"], deadLetterService.DiscardCalls);
+
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(["m1", "m2"], json.RootElement.GetProperty("succeeded").EnumerateArray().Select(element => element.GetString()!).ToArray());
+            Assert.Empty(json.RootElement.GetProperty("failed").EnumerateArray());
+        }
+
+        [Fact]
+        public async Task DeduplicatesMessageIdsWhilePreservingOrder()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.PostAsJsonAsync("/flowly/api/dead-letters/discard", new { messageIds = new[] { "m2", "m1", "m2" } });
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(["m2", "m1"], deadLetterService.DiscardCalls);
+        }
+
+        [Fact]
+        public async Task WhenSomeMessagesFail_DiscardsTheRestAndReportsBothSucceededAndFailed()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            deadLetterService.DiscardFailuresById["m2"] = new DeadLetterStatusConflictException("already requeued");
+            deadLetterService.DiscardFailuresById["m3"] = new KeyNotFoundException();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.PostAsJsonAsync("/flowly/api/dead-letters/discard", new { messageIds = new[] { "m1", "m2", "m3" } });
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(["m1"], json.RootElement.GetProperty("succeeded").EnumerateArray().Select(element => element.GetString()!).ToArray());
+
+            var failures = json.RootElement.GetProperty("failed").EnumerateArray().ToArray();
+            Assert.Equal(2, failures.Length);
+            Assert.Equal("m2", failures[0].GetProperty("messageId").GetString());
+            Assert.Contains("already requeued", failures[0].GetProperty("error").GetString());
+            Assert.Equal("m3", failures[1].GetProperty("messageId").GetString());
+            Assert.Equal("Dead letter message 'm3' not found.", failures[1].GetProperty("error").GetString());
+        }
+
+        [Fact]
+        public async Task WithANonJsonContentType_Returns415WithoutDiscarding()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.PostAsync("/flowly/api/dead-letters/discard", new StringContent("""{"messageIds":["m1"]}""", System.Text.Encoding.UTF8, "text/plain"));
+
+            Assert.Equal(HttpStatusCode.UnsupportedMediaType, response.StatusCode);
+            Assert.Empty(deadLetterService.DiscardCalls);
+        }
+
+        [Fact]
+        public async Task WithAnEmptyMessageIdsList_Returns400WithoutDiscarding()
+        {
+            var deadLetterService = new RecordingDeadLetterService();
+            using var client = CreateClient(deadLetterService);
+
+            var response = await client.PostAsJsonAsync("/flowly/api/dead-letters/discard", new { messageIds = Array.Empty<string>() });
+
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Empty(deadLetterService.DiscardCalls);
+        }
+    }
+
     public class RemoveRecurringJob
     {
         private static readonly Guid JobId = Guid.Parse("8b0c8a4e-1d55-4f5a-9d1b-2f8f0e5b6c01");
 
         [Fact]
-        public async Task WithoutJobTracking_Returns404()
+        public async Task ByDefault_Returns403WithoutRemovingTheJob()
         {
-            using var client = CreateClient(null);
+            var jobTrackingService = new RecordingJobTrackingService();
+            using var client = CreateJobsClient(jobTrackingService);
+
+            var response = await client.DeleteAsync($"/flowly/api/recurring-jobs/{JobId}");
+
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+            Assert.Empty(jobTrackingService.RemovedRecurringJobs);
+        }
+
+        [Fact]
+        public async Task WhenAllowedAndWithoutJobTracking_Returns404()
+        {
+            using var client = CreateClientWithServices(_ => { }, configureDashboard: options => options.AllowRemovalOfScheduledJobs = true);
 
             var response = await client.DeleteAsync($"/flowly/api/recurring-jobs/{JobId}");
 
@@ -572,10 +861,10 @@ public class DashboardEndpointsTests
         }
 
         [Fact]
-        public async Task ForAKnownJob_RemovesItAndReturns200()
+        public async Task WhenAllowedForAKnownJob_RemovesItAndReturns200()
         {
             var jobTrackingService = new RecordingJobTrackingService();
-            using var client = CreateJobsClient(jobTrackingService);
+            using var client = CreateJobsClient(jobTrackingService, options => options.AllowRemovalOfScheduledJobs = true);
 
             var response = await client.DeleteAsync($"/flowly/api/recurring-jobs/{JobId}");
 
@@ -584,10 +873,10 @@ public class DashboardEndpointsTests
         }
 
         [Fact]
-        public async Task ForAnUnknownJob_Returns404()
+        public async Task WhenAllowedForAnUnknownJob_Returns404()
         {
             var jobTrackingService = new RecordingJobTrackingService { RecurringJobExists = false };
-            using var client = CreateJobsClient(jobTrackingService);
+            using var client = CreateJobsClient(jobTrackingService, options => options.AllowRemovalOfScheduledJobs = true);
 
             var response = await client.DeleteAsync($"/flowly/api/recurring-jobs/{JobId}");
 
@@ -676,6 +965,26 @@ public class DashboardEndpointsTests
                 new DeferredSubmitterRegistration(typeof(OrderMessage), "orders", submitterKind)));
 
             Assert.True(await HasSubmitters(client));
+        }
+
+        [Fact]
+        public async Task ByDefault_ReportsAllowRemovalOfScheduledJobsAsFalse()
+        {
+            using var client = CreateClient(null);
+
+            using var json = JsonDocument.Parse(await client.GetStringAsync("/flowly/api/config"));
+
+            Assert.False(json.RootElement.GetProperty("allowRemovalOfScheduledJobs").GetBoolean());
+        }
+
+        [Fact]
+        public async Task WhenAllowRemovalOfScheduledJobsIsEnabled_ReportsItAsTrue()
+        {
+            using var client = CreateClientWithServices(_ => { }, configureDashboard: options => options.AllowRemovalOfScheduledJobs = true);
+
+            using var json = JsonDocument.Parse(await client.GetStringAsync("/flowly/api/config"));
+
+            Assert.True(json.RootElement.GetProperty("allowRemovalOfScheduledJobs").GetBoolean());
         }
 
         private static async Task<bool> HasSubmitters(HttpClient client)
@@ -877,10 +1186,13 @@ public class DashboardEndpointsTests
             },
             user);
 
-    private static HttpClient CreateJobsClient(RecordingJobTrackingService jobTrackingService)
-        => CreateClientWithServices(services => services.AddSingleton<IJobTrackingService>(jobTrackingService));
+    private static HttpClient CreateJobsClient(RecordingJobTrackingService jobTrackingService, Action<FlowlyDashboardOptions>? configureDashboard = null)
+        => CreateClientWithServices(services => services.AddSingleton<IJobTrackingService>(jobTrackingService), configureDashboard: configureDashboard);
 
-    private static HttpClient CreateClientWithServices(Action<IServiceCollection> configureServices, ClaimsPrincipal? user = null)
+    private static HttpClient CreateClientWithServices(
+        Action<IServiceCollection> configureServices,
+        ClaimsPrincipal? user = null,
+        Action<FlowlyDashboardOptions>? configureDashboard = null)
     {
         var host = new HostBuilder()
             .ConfigureWebHost(webHost =>
@@ -890,7 +1202,7 @@ public class DashboardEndpointsTests
                 {
                     services.AddLogging();
                     services.AddRouting();
-                    services.AddFlowlyDashboard();
+                    services.AddFlowlyDashboard(configureDashboard);
                     configureServices(services);
                 });
                 webHost.Configure(app =>
