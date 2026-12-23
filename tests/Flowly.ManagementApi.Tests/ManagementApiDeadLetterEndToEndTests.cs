@@ -320,6 +320,17 @@ public class ManagementApiDeadLetterEndToEndTests
 
             Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
         }
+
+        [Fact]
+        public async Task WhenTheServiceThrowsANonConflictInvalidOperationException_DoesNotReturn409()
+        {
+            using var hostFixture = new HostFixture();
+            hostFixture.DeadLetters.Add("m1");
+            hostFixture.DeadLetters.DiscardFailure = new InvalidOperationException("Database connection is closed.");
+            hostFixture.UseKey(HostFixture.WriteKey);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => hostFixture.Client.PostAsJsonAsync(DiscardPath, new { MessageId = "m1" }));
+        }
     }
 
     public class FeatureDetection

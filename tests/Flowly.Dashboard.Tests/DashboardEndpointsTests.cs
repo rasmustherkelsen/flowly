@@ -485,15 +485,14 @@ public class DashboardEndpointsTests
         }
 
         [Fact]
-        public async Task ForAnInvalidOperationThatIsNotAStatusConflict_Returns400()
+        public async Task ForAnInvalidOperationThatIsNotAStatusConflict_PropagatesTheException()
         {
-            var deadLetterService = new RecordingDeadLetterService { RequeueFailure = new InvalidOperationException("cannot be requeued") };
+            var deadLetterService = new RecordingDeadLetterService { RequeueFailure = new InvalidOperationException("The message bus client does not support events.") };
             using var client = CreateClient(deadLetterService);
 
-            var response = await client.PostAsJsonAsync("/flowly/api/dead-letters/m1/requeue", new { messageBody = "{}" });
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => client.PostAsJsonAsync("/flowly/api/dead-letters/m1/requeue", new { messageBody = "{}" }));
 
-            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-            Assert.Contains("cannot be requeued", await response.Content.ReadAsStringAsync());
+            Assert.Equal("The message bus client does not support events.", exception.Message);
         }
     }
 
@@ -545,15 +544,14 @@ public class DashboardEndpointsTests
         }
 
         [Fact]
-        public async Task ForAnInvalidOperationThatIsNotAStatusConflict_Returns400()
+        public async Task ForAnInvalidOperationThatIsNotAStatusConflict_PropagatesTheException()
         {
             var deadLetterService = new RecordingDeadLetterService { DiscardFailure = new InvalidOperationException("storage unavailable") };
             using var client = CreateClient(deadLetterService);
 
-            var response = await client.DeleteAsync("/flowly/api/dead-letters/m1/discard");
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => client.DeleteAsync("/flowly/api/dead-letters/m1/discard"));
 
-            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-            Assert.Contains("storage unavailable", await response.Content.ReadAsStringAsync());
+            Assert.Equal("storage unavailable", exception.Message);
         }
     }
 

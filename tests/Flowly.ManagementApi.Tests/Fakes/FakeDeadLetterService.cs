@@ -15,6 +15,8 @@ internal sealed class FakeDeadLetterService : IDeadLetterService
 
     public Exception? RequeueFailure { get; set; }
 
+    public Exception? DiscardFailure { get; set; }
+
     public FakeDeadLetter Add(
         string messageId,
         string queueName = "orders",
@@ -82,6 +84,9 @@ internal sealed class FakeDeadLetterService : IDeadLetterService
 
         if (deadLetter.Status == DeadLetterStatus.Requeued)
             throw new DeadLetterStatusConflictException($"Dead letter '{messageId}' has already been requeued and cannot be discarded.");
+
+        if (DiscardFailure is not null)
+            throw DiscardFailure;
 
         _deadLetters.Remove(deadLetter);
 

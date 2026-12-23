@@ -374,10 +374,6 @@ internal static class DashboardEndpoints
         {
             return Results.Conflict(ex.Message);
         }
-        catch (InvalidOperationException ex)
-        {
-            return Results.BadRequest(ex.Message);
-        }
     }
 
     private static bool HasRequestBody(HttpRequest request)
@@ -412,10 +408,6 @@ internal static class DashboardEndpoints
         catch (DeadLetterStatusConflictException ex)
         {
             return Results.Conflict(ex.Message);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Results.BadRequest(ex.Message);
         }
     }
 

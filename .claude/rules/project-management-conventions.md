@@ -38,6 +38,7 @@ Plans and scratch lists stay outside the repository and are never committed. The
 tea issues create --labels <label> --title "<title>" --description "$(cat body.md)"
 tea labels create --name <name> --color <hex> --description "<text>"
 tea pulls create --base development --head feature/<slug> --title "<title>" --description "$(cat body.md)"
+tea comment <pr-number> "Closes #<issue-number>"
 ```
 
 Projects have no `tea` command; use `tea api` (fills in `{owner}` and `{repo}`; the schema is at `/swagger.v1.json`):
@@ -54,7 +55,8 @@ The last call takes the issue's **global** `id`, not its number. Always read it 
 ## Writing issues
 
 - Name the symptom or goal in the title, say where it applies, give enough context for someone who has not seen the current work. No session-local material such as plan files or task labels.
-- Link the design document and related issues or pull requests (numbers are fine inside Gitea). Issue and PR text stays in Gitea; the merge message template does not copy it into commits.
+- Link the design document and related issues or pull requests (numbers are fine inside Gitea). Issue text and PR comments stay in Gitea and are not copied into commits; PR descriptions are copied into squash-merge commit bodies, so keep numbers out of PR descriptions.
 - For an open design question, list the options and state the question; do not decide it in the issue. In the streaming area, ask the maintainer before settling it.
-- Pull request descriptions name the work in prose with no closing keywords (`Closes`, `Fixes`, `Resolves`) and no issue or pull request numbers, because a squash merge can copy the description into the commit message. Close the issue and move the card to `Done` after the merge; an agent that opened the PR leaves that to the maintainer's session and names the issue in its report.
+- Pull request descriptions name the work in prose with no closing keywords (`Closes`, `Fixes`, `Resolves`) and no issue or pull request numbers, because squash merges copy the PR description into the commit message (which is mirrored publicly).
+- When creating a pull request for an explicit Gitea issue, immediately post a PR comment referencing it with a closing keyword (e.g., `tea comment <pr-number> "Closes #<issue-number>"`, one per issue if closing multiple). PR comments stay in Gitea and never enter git history, and `.gitea/workflows/close-linked-issues.yaml` automatically closes those issues when the PR is merged. If the issue is on a project board, move the card to `Done` after the merge (an agent that opened the PR leaves board updates to the maintainer's session and names the issue in its report).
 - No Claude or Anthropic attribution lines in issue or pull request text.
