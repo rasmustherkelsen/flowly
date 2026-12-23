@@ -47,7 +47,7 @@ internal sealed class DiscardDeadLetterManagementAction : IFlowlyManagementActio
         {
             return Results.Problem(title: "Dead letter not found", detail: exception.Message, statusCode: StatusCodes.Status404NotFound);
         }
-        catch (InvalidOperationException exception)
+        catch (DeadLetterStatusConflictException exception)
         {
             return Results.Problem(title: "Dead letter cannot be discarded", detail: exception.Message, statusCode: StatusCodes.Status409Conflict);
         }

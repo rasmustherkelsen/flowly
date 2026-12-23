@@ -66,6 +66,18 @@ public class DiscardDeadLetterManagementActionTests
             Assert.Single(await deadLetterService.GetDeadLetters());
         }
 
+        [Fact]
+        public async Task WhenTheServiceFailsForAReasonOtherThanTheStatus_PropagatesTheExceptionInsteadOfReturning409()
+        {
+            var deadLetterService = new FakeDeadLetterService { DiscardFailure = new InvalidOperationException("Database connection is closed.") };
+            deadLetterService.Add("m1");
+            var discardDeadLetterManagementAction = new DiscardDeadLetterManagementAction();
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => discardDeadLetterManagementAction.Discard(deadLetterService, new DiscardDeadLetterRequest("m1"), CancellationToken.None));
+
+            Assert.Single(await deadLetterService.GetDeadLetters());
+        }
+
         [Theory]
         [InlineData("")]
         [InlineData("   ")]
