@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging;
 
-namespace Flowly.Jobs.BackgroundServices;
+namespace Flowly.MessageInfrastructure.BackgroundServices;
 
 /// <summary>
 ///     Logs the failures of an operation that is repeated every few seconds or minutes without flooding the log while it keeps

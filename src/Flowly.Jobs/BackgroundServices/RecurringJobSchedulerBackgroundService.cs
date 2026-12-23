@@ -1,6 +1,7 @@
 ﻿using Flowly.Jobs.Model;
 using Flowly.Jobs.Repositories;
 using Flowly.Jobs.Senders;
+using Flowly.MessageInfrastructure.BackgroundServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;

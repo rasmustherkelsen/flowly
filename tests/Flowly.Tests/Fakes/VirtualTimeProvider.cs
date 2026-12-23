@@ -1,4 +1,4 @@
-namespace Flowly.Jobs.Tests.Fakes;
+namespace Flowly.Tests.Fakes;
 
 internal sealed class VirtualTimeProvider : TimeProvider
 {

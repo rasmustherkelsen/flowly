@@ -1,4 +1,5 @@
 using Flowly.DeadLetters.Services;
+using Flowly.MessageInfrastructure.BackgroundServices;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.Hosting;
@@ -13,8 +14,16 @@ internal class EventSubscriptionDeadLetterIngestionBackgroundService(
     ILogger<EventSubscriptionDeadLetterIngestionBackgroundService> logger) : BackgroundService
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 
     internal EventSubscriptionDeadLetterIngestionSettings Settings => settings;
+
+    internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    private RepeatedFailureLog FailureLog => field ??= new RepeatedFailureLog(
+        logger,
+        TimeProvider,
+        $"Dead letter ingestion for event subscription '{settings.DisplayName}' on provider '{settings.ProviderName}'");
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -40,9 +49,19 @@ internal class EventSubscriptionDeadLetterIngestionBackgroundService(
                 while (!stoppingToken.IsCancellationRequested)
                 {
                     var messages = await receiver.ReceiveMessages(50, PollInterval, stoppingToken);
+                    var ingested = messages.Count == 0 || await batchIngestor.IngestForEventSubscription(
+                        receiver,
+                        messages,
+                        settings.ProviderName,
+                        settings.TopicName,
+                        settings.SubscriptionName,
+                        settings.DisplayName,
+                        stoppingToken);
 
-                    if (messages.Count > 0)
-                        await batchIngestor.IngestForEventSubscription(receiver, messages, settings.ProviderName, settings.TopicName, settings.SubscriptionName, settings.DisplayName, stoppingToken);
+                    FailureLog.Succeeded();
+
+                    if (!ingested)
+                        await Task.Delay(RetryDelay, TimeProvider, stoppingToken);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -51,17 +70,16 @@ internal class EventSubscriptionDeadLetterIngestionBackgroundService(
             }
             catch (Exception ex)
             {
-                logger.LogError(
-                    ex,
-                    "Dead letter ingestion error for event subscription '{DisplayName}' on provider '{ProviderName}', restarting receiver",
-                    settings.DisplayName,
-                    settings.ProviderName);
+                if (stoppingToken.IsCancellationRequested)
+                    break;
+
+                FailureLog.Failed(ex);
 
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+                    await Task.Delay(RetryDelay, TimeProvider, stoppingToken);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
                     break;
                 }

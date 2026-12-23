@@ -1,8 +1,8 @@
-using Flowly.Jobs.BackgroundServices;
-using Flowly.Jobs.Tests.Fakes;
+using Flowly.MessageInfrastructure.BackgroundServices;
+using Flowly.Tests.Fakes;
 using Microsoft.Extensions.Logging;
 
-namespace Flowly.Jobs.Tests.BackgroundServices;
+namespace Flowly.Tests.MessageInfrastructure.BackgroundServices;
 
 public class RepeatedFailureLogTests
 {

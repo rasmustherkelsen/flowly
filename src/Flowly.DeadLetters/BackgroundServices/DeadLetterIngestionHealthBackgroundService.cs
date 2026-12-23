@@ -1,4 +1,5 @@
 using Flowly.DeadLetters.Services;
+using Flowly.MessageInfrastructure.BackgroundServices;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -9,22 +10,27 @@ internal class DeadLetterIngestionHealthBackgroundService(
     IDeadLetterIngestionHealthChecker healthChecker,
     ILogger<DeadLetterIngestionHealthBackgroundService> logger) : BackgroundService
 {
+    internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    private RepeatedFailureLog HealthCheckFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Dead letter ingestion health check");
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        using var timer = new PeriodicTimer(healthSettings.CheckInterval, TimeProvider);
+
+        while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             try
             {
-                await Task.Delay(healthSettings.CheckInterval, stoppingToken);
                 await healthChecker.CheckAll(stoppingToken);
+
+                HealthCheckFailureLog.Succeeded();
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            catch (Exception exception)
             {
-                break;
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Dead letter ingestion health check failed");
+                stoppingToken.ThrowIfCancellationRequested();
+
+                HealthCheckFailureLog.Failed(exception);
             }
         }
     }

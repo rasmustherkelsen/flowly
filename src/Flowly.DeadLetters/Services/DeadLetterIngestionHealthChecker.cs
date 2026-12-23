@@ -1,5 +1,6 @@
 using Flowly.DeadLetters.BackgroundServices;
 using Flowly.DeadLetters.Repositories;
+using Flowly.MessageInfrastructure.BackgroundServices;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,6 +16,11 @@ internal class DeadLetterIngestionHealthChecker(
     IServiceScopeFactory serviceScopeFactory,
     ILogger<DeadLetterIngestionHealthChecker> logger) : IDeadLetterIngestionHealthChecker
 {
+    private readonly Dictionary<EventSubscriptionDeadLetterIngestionSettings, RepeatedFailureLog> _eventSubscriptionFailureLogs = [];
+    private readonly Dictionary<DeadLetterIngestionSettings, RepeatedFailureLog> _queueFailureLogs = [];
+
+    internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
     public async Task CheckAll(CancellationToken cancellationToken)
     {
         await using var scope = serviceScopeFactory.CreateAsyncScope();
@@ -22,12 +28,50 @@ internal class DeadLetterIngestionHealthChecker(
 
         foreach (var settings in queueSettings)
         {
-            await CheckQueue(settings.QueueName, settings.ProviderName, repository, cancellationToken);
+            await TryCheckQueue(settings, repository, cancellationToken);
         }
 
         foreach (var settings in eventSubscriptionSettings)
         {
+            await TryCheckEventSubscription(settings, repository, cancellationToken);
+        }
+    }
+
+    private async Task TryCheckQueue(DeadLetterIngestionSettings settings, IDeadLetterRepository repository, CancellationToken cancellationToken)
+    {
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            await CheckQueue(settings.QueueName, settings.ProviderName, repository, cancellationToken);
+
+            if (_queueFailureLogs.TryGetValue(settings, out var failureLog))
+                failureLog.Succeeded();
+        }
+        catch (Exception exception)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            GetOrAddQueueFailureLog(settings).Failed(exception);
+        }
+    }
+
+    private async Task TryCheckEventSubscription(EventSubscriptionDeadLetterIngestionSettings settings, IDeadLetterRepository repository, CancellationToken cancellationToken)
+    {
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
             await CheckEventSubscription(settings, repository, cancellationToken);
+
+            if (_eventSubscriptionFailureLogs.TryGetValue(settings, out var failureLog))
+                failureLog.Succeeded();
+        }
+        catch (Exception exception)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            GetOrAddEventSubscriptionFailureLog(settings).Failed(exception);
         }
     }
 
@@ -40,7 +84,7 @@ internal class DeadLetterIngestionHealthChecker(
             return;
 
         var lastIngestion = await repository.GetLastIngestionTime(providerName, queueName, cancellationToken);
-        var stalled = lastIngestion is null || lastIngestion < DateTimeOffset.UtcNow - healthSettings.StallThreshold;
+        var stalled = lastIngestion is null || lastIngestion < TimeProvider.GetUtcNow() - healthSettings.StallThreshold;
 
         if (stalled)
             logger.LogWarning(
@@ -72,7 +116,7 @@ internal class DeadLetterIngestionHealthChecker(
             settings.SubscriptionName,
             cancellationToken);
 
-        var stalled = lastIngestion is null || lastIngestion < DateTimeOffset.UtcNow - healthSettings.StallThreshold;
+        var stalled = lastIngestion is null || lastIngestion < TimeProvider.GetUtcNow() - healthSettings.StallThreshold;
 
         if (stalled)
             logger.LogWarning(
@@ -81,5 +125,27 @@ internal class DeadLetterIngestionHealthChecker(
                 settings.ProviderName,
                 messageCount,
                 lastIngestion?.ToString("O") ?? "never");
+    }
+
+    private RepeatedFailureLog GetOrAddQueueFailureLog(DeadLetterIngestionSettings settings)
+    {
+        if (!_queueFailureLogs.TryGetValue(settings, out var failureLog))
+            _queueFailureLogs[settings] = failureLog = new RepeatedFailureLog(
+                logger,
+                TimeProvider,
+                $"Checking dead letter ingestion health for queue '{settings.QueueName}' on provider '{settings.ProviderName}'");
+
+        return failureLog;
+    }
+
+    private RepeatedFailureLog GetOrAddEventSubscriptionFailureLog(EventSubscriptionDeadLetterIngestionSettings settings)
+    {
+        if (!_eventSubscriptionFailureLogs.TryGetValue(settings, out var failureLog))
+            _eventSubscriptionFailureLogs[settings] = failureLog = new RepeatedFailureLog(
+                logger,
+                TimeProvider,
+                $"Checking dead letter ingestion health for event subscription '{settings.DisplayName}' on provider '{settings.ProviderName}'");
+
+        return failureLog;
     }
 }

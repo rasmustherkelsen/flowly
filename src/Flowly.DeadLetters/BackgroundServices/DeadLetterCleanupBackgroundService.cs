@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using Flowly.DeadLetters;
 using Flowly.DeadLetters.Repositories;
 using Flowly.DeadLetters.Telemetry;
+using Flowly.MessageInfrastructure.BackgroundServices;
 using Flowly.MessageInfrastructure.Telemetry;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -20,29 +20,33 @@ internal class DeadLetterCleanupBackgroundService(
     private const int PurgeBatchSize = 500;
     private static readonly TimeSpan CleanupInterval = TimeSpan.FromMinutes(1);
 
+    internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    private RepeatedFailureLog CleanupFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Dead letter cleanup");
+
+    private RepeatedFailureLog RequeuedPurgeFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Dead letter cleanup: deleting requeued dead letters");
+
+    private RepeatedFailureLog PendingPurgeFailureLog => field ??= new RepeatedFailureLog(logger, TimeProvider, "Dead letter cleanup: deleting expired pending dead letters");
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        using var timer = new PeriodicTimer(CleanupInterval, TimeProvider);
+
+        while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            try
-            {
-                await Task.Delay(CleanupInterval, stoppingToken);
+            if (!IsCleanupConfigured())
+                continue;
 
-                if (!IsCleanupConfigured())
-                    continue;
-
-                await using var scope = serviceScopeFactory.CreateAsyncScope();
-                await RunCleanup(scope.ServiceProvider.GetRequiredService<IDeadLetterRepository>(), stoppingToken);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Dead letter cleanup failed");
-            }
+            await Try(RunScheduledCleanup, CleanupFailureLog, stoppingToken);
         }
+    }
+
+    private async Task RunScheduledCleanup(CancellationToken stoppingToken)
+    {
+        await using var scope = serviceScopeFactory.CreateAsyncScope();
+        await RunCleanup(scope.ServiceProvider.GetRequiredService<IDeadLetterRepository>(), stoppingToken);
+
+        CleanupFailureLog.Succeeded();
     }
 
     private bool IsCleanupConfigured()
@@ -52,24 +56,33 @@ internal class DeadLetterCleanupBackgroundService(
         return opts.DeleteRequeuedMessagesAfter.HasValue || opts.DeleteDeadLetteredMessagesAfter.HasValue;
     }
 
-    internal async Task RunCleanup(IDeadLetterRepository repository, CancellationToken cancellationToken)
+    internal async Task RunCleanup(IDeadLetterRepository repository, CancellationToken stoppingToken)
     {
         var opts = options.Value;
 
-        if (opts.DeleteRequeuedMessagesAfter.HasValue)
-        {
-            var requeuedDeleted = await repository.DeleteRequeuedOlderThan(opts.DeleteRequeuedMessagesAfter.Value, cancellationToken);
+        if (opts.DeleteRequeuedMessagesAfter is { } deleteRequeuedMessagesAfter)
+            await Try(cancellationToken => PurgeRequeued(repository, deleteRequeuedMessagesAfter, cancellationToken), RequeuedPurgeFailureLog, stoppingToken);
 
-            if (requeuedDeleted > 0)
-                cleanupInstrumentation.RecordRequeuedPurged(requeuedDeleted);
-        }
+        if (opts.DeleteDeadLetteredMessagesAfter is { } deleteDeadLetteredMessagesAfter)
+            await Try(cancellationToken => PurgeExpiredPending(repository, deleteDeadLetteredMessagesAfter, cancellationToken), PendingPurgeFailureLog, stoppingToken);
+    }
 
-        if (opts.DeleteDeadLetteredMessagesAfter.HasValue)
-            await PurgeExpiredPending(repository, opts.DeleteDeadLetteredMessagesAfter.Value, cancellationToken);
+    private async Task PurgeRequeued(IDeadLetterRepository repository, TimeSpan age, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var requeuedDeleted = await repository.DeleteRequeuedOlderThan(age, cancellationToken);
+
+        if (requeuedDeleted > 0)
+            cleanupInstrumentation.RecordRequeuedPurged(requeuedDeleted);
+
+        RequeuedPurgeFailureLog.Succeeded();
     }
 
     private async Task PurgeExpiredPending(IDeadLetterRepository repository, TimeSpan age, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         var totalPurged = 0;
 
         try
@@ -101,6 +114,8 @@ internal class DeadLetterCleanupBackgroundService(
             if (totalPurged > 0)
                 cleanupInstrumentation.RecordPendingPurged(totalPurged);
         }
+
+        PendingPurgeFailureLog.Succeeded();
     }
 
     private void RecordExpiredDiscard(PurgedDeadLetter deadLetter)
@@ -118,6 +133,20 @@ internal class DeadLetterCleanupBackgroundService(
         finally
         {
             Activity.Current = current;
+        }
+    }
+
+    private static async Task Try(Func<CancellationToken, Task> action, RepeatedFailureLog failureLog, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await action(stoppingToken);
+        }
+        catch (Exception exception)
+        {
+            stoppingToken.ThrowIfCancellationRequested();
+
+            failureLog.Failed(exception);
         }
     }
 }
