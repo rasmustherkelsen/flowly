@@ -1,6 +1,6 @@
 # Public Mirror Conventions
 
-The canonical repository is a private, self-hosted Gitea instance. A workflow in `.gitea/workflows/` force-pushes `main` and the tags to a public GitHub repository, so **everything tracked in git is public**: all files (including `.claude/`, `.gitea/`, docs, samples, templates), every commit message and the full history. Pull request and issue text stays in Gitea; anything that ends up in a commit message does not.
+The canonical repository is a private, self-hosted Gitea instance. A workflow in `.gitea/workflows/` force-pushes `main` and the tags to a public GitHub repository, so **everything tracked in git is public**: all files (including `.claude/`, `.gitea/`, docs, samples, templates), every commit message and the full history. Issue text and PR comments stay in Gitea; anything that ends up in a commit message (including PR descriptions on squash merges) does not.
 
 ## Never put these in tracked files, commit messages or pull request descriptions
 
@@ -19,7 +19,7 @@ Gitea's default merge/squash message appends `Reviewed-on: <PR URL>` and `Review
 
 Gitea reads the template from the repository's **default branch** (currently `main`), not the PR target, so the file must exist there for merges into `development` to use it. Keep it identical on both branches and change it on the default branch too. After a merge, check the new commit message for `Reviewed-on`, `Reviewed-by`, `Closes #` lines and copied PR/issue numbers; with a hand-edited message, remove them.
 
-A squash merge can still carry the PR description into the commit body, so PR descriptions contain no closing keywords (`Closes`, `Fixes`, `Resolves` and variants) and no issue or PR numbers. The issue is closed and the card moved in Gitea after the merge.
+A squash merge carries the PR description into the commit body, so PR descriptions contain no closing keywords (`Closes`, `Fixes`, `Resolves` and variants) and no issue or PR numbers. When opening a PR for an explicit Gitea issue, post `Closes #<number>` as a **PR comment** instead (`tea comment <pr-number> "Closes #<issue-number>"`) — PR comments never enter commit messages, and `.gitea/workflows/close-linked-issues.yaml` closes the referenced issue automatically when the PR is merged. Move any project board card to `Done` after the merge.
 
 ## Before committing
 

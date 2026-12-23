@@ -1,0 +1,170 @@
+name: Close Linked Issues
+run-name: Close issues linked in PR #${{ gitea.event.pull_request.number }}
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  issues: write
+  pull-requests: read
+
+jobs:
+  close-linked-issues:
+    if: gitea.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close issues referenced in PR comments
+        env:
+          GITEA_API_URL: ${{ gitea.api_url }}
+          GITEA_SERVER_URL: ${{ gitea.server_url }}
+          GITEA_REPOSITORY: ${{ gitea.repository }}
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ gitea.event.pull_request.number }}
+        run: |
+          node <<'EOF'
+          const apiUrl = (process.env.GITEA_API_URL || `${process.env.GITEA_SERVER_URL}/api/v1`).replace(/\/+$/, '');
+          const repository = process.env.GITEA_REPOSITORY;
+          const token = process.env.GITEA_TOKEN;
+          const prNumber = Number(process.env.PR_NUMBER);
+
+          if (!apiUrl || !repository || !token || !Number.isInteger(prNumber) || prNumber <= 0) {
+            console.error('Missing required Gitea workflow environment variables.');
+            process.exit(1);
+          }
+
+          const headers = {
+            Authorization: `token ${token}`,
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+          };
+
+          async function apiRequest(method, path, body) {
+            const response = await fetch(`${apiUrl}${path}`, {
+              method,
+              headers,
+              body: body === undefined ? undefined : JSON.stringify(body),
+            });
+
+            const text = await response.text();
+            let json = null;
+            if (text) {
+              try {
+                json = JSON.parse(text);
+              } catch {
+                json = text;
+              }
+            }
+
+            return { status: response.status, ok: response.ok, data: json };
+          }
+
+          function stripCode(markdown) {
+            return markdown
+              .replace(/```[\s\S]*?```/g, '')
+              .replace(/~~~[\s\S]*?~~~/g, '')
+              .replace(/`[^`]*`/g, '');
+          }
+
+          function extractIssueNumbers(commentBody) {
+            const text = stripCode(commentBody || '');
+            const matches = text.matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?::\s*|\s+)#(\d+)\b/gi);
+            const numbers = [];
+            for (const match of matches) {
+              const issueNumber = Number(match[1]);
+              if (Number.isInteger(issueNumber) && issueNumber > 0 && issueNumber !== prNumber) {
+                numbers.push(issueNumber);
+              }
+            }
+            return numbers;
+          }
+
+          async function listPrComments() {
+            const allComments = [];
+            for (let page = 1; ; page += 1) {
+              const result = await apiRequest(
+                'GET',
+                `/repos/${repository}/issues/${prNumber}/comments?limit=100&page=${page}`,
+              );
+              if (!result.ok) {
+                throw new Error(`Failed to list PR #${prNumber} comments (HTTP ${result.status}): ${JSON.stringify(result.data)}`);
+              }
+              if (!Array.isArray(result.data) || result.data.length === 0) {
+                break;
+              }
+              allComments.push(...result.data);
+              if (result.data.length < 100) {
+                break;
+              }
+            }
+            return allComments;
+          }
+
+          async function main() {
+            const comments = await listPrComments();
+            const issueNumbers = new Set();
+
+            for (const comment of comments) {
+              for (const issueNumber of extractIssueNumbers(comment.body)) {
+                issueNumbers.add(issueNumber);
+              }
+            }
+
+            if (issueNumbers.size === 0) {
+              console.log(`No closing issue references found in comments on PR #${prNumber}.`);
+              return;
+            }
+
+            for (const issueNumber of [...issueNumbers].sort((a, b) => a - b)) {
+              const issueResult = await apiRequest('GET', `/repos/${repository}/issues/${issueNumber}`);
+              if (issueResult.status === 404) {
+                console.log(`Skipping #${issueNumber}: not found.`);
+                continue;
+              }
+              if (!issueResult.ok) {
+                throw new Error(`Failed to fetch #${issueNumber} (HTTP ${issueResult.status}): ${JSON.stringify(issueResult.data)}`);
+              }
+
+              const issue = issueResult.data;
+              if (issue.pull_request) {
+                console.log(`Skipping #${issueNumber}: pull request, not an issue.`);
+                continue;
+              }
+              if (issue.state !== 'open') {
+                console.log(`Skipping #${issueNumber}: already ${issue.state}.`);
+                continue;
+              }
+
+              const commentResult = await apiRequest(
+                'POST',
+                `/repos/${repository}/issues/${issueNumber}/comments`,
+                { body: `Closed by merged pull request #${prNumber}.` },
+              );
+              if (!commentResult.ok) {
+                throw new Error(
+                  `Failed to comment on #${issueNumber} (HTTP ${commentResult.status}): ${JSON.stringify(commentResult.data)}. ` +
+                  'Ensure repository Actions token permissions allow writing issues.',
+                );
+              }
+
+              const closeResult = await apiRequest(
+                'PATCH',
+                `/repos/${repository}/issues/${issueNumber}`,
+                { state: 'closed' },
+              );
+              if (!closeResult.ok) {
+                throw new Error(
+                  `Failed to close #${issueNumber} (HTTP ${closeResult.status}): ${JSON.stringify(closeResult.data)}. ` +
+                  'Ensure repository Actions token permissions allow writing issues.',
+                );
+              }
+
+              console.log(`Closed issue #${issueNumber} from PR #${prNumber}.`);
+            }
+          }
+
+          main().catch((error) => {
+            console.error(error instanceof Error ? error.message : String(error));
+            process.exit(1);
+          });
+          EOF
