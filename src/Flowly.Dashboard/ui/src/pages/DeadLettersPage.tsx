@@ -33,6 +33,16 @@ function isJson(value: string): boolean {
   }
 }
 
+async function readError(res: Response): Promise<string> {
+  const text = (await res.text()).trim();
+  try {
+    const parsed = JSON.parse(text);
+    return typeof parsed === 'string' ? parsed : text;
+  } catch {
+    return text;
+  }
+}
+
 const bodyBoxSx = { fontFamily: 'monospace', fontSize: '0.8rem', whiteSpace: 'pre-wrap', wordBreak: 'break-all', bgcolor: 'action.hover', borderRadius: 1, p: 1.5, mb: 3, maxHeight: 300, overflow: 'auto' } as const;
 
 export default function DeadLettersPage() {
@@ -203,7 +213,7 @@ export default function DeadLettersPage() {
         ...(sendsBody ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ messageBody: editedBody }) } : {}),
       });
       if (!res.ok) {
-        const detail = res.status === 400 ? (await res.text()).trim() : '';
+        const detail = res.status === 400 || res.status === 404 || res.status === 409 ? await readError(res) : '';
         throw new Error(detail || `HTTP ${res.status}`);
       }
       setSelectedIds((prev) => {
@@ -232,7 +242,7 @@ export default function DeadLettersPage() {
         body: JSON.stringify({ messageIds: bulkConfirm.messageIds }),
       });
       if (!res.ok) {
-        const detail = res.status === 400 ? (await res.text()).trim() : '';
+        const detail = res.status === 400 ? await readError(res) : '';
         throw new Error(detail || `HTTP ${res.status}`);
       }
       const result = await res.json() as BulkDeadLetterResult;
