@@ -61,7 +61,7 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
     private async Task OnProcessMessage(IReceivedMessage<TMessage> receivedMessage, CancellationToken cancellationToken)
     {
         handlerInstrumentation.RecordReceived(handlerSettings.HandlerName, handlerSettings.QueueName);
-        var sw = Stopwatch.StartNew();
+        var startTimestamp = Stopwatch.GetTimestamp();
         var parentContext = ParseParentContext(receivedMessage.Properties);
         using var activity = handlerInstrumentation.StartHandling(handlerSettings.HandlerName, handlerSettings.QueueName, _messagingSystem, receivedMessage.Properties, parentContext);
 
@@ -100,7 +100,7 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
         if (handlingException == null)
         {
             activity.MarkSucceeded();
-            handlerInstrumentation.RecordSucceeded(handlerSettings.HandlerName, handlerSettings.QueueName, sw.Elapsed.TotalMilliseconds);
+            handlerInstrumentation.RecordSucceeded(handlerSettings.HandlerName, handlerSettings.QueueName, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
             _logger.LogInformation("{HandlerName} handled message", handlerSettings.HandlerName);
             if (!handlerSettings.ReadAndDelete)
                 await receivedMessage.Complete(cancellationToken);

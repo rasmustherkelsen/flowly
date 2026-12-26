@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
@@ -252,10 +253,36 @@ public static class FlowlyAzureServiceBusExtensions
         if (sanitizedName.Length <= MaxResourceNameLength && !alwaysAppendHash)
             return sanitizedName;
 
-        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(uniquenessKey)).AsSpan(0, ResourceNameHashByteCount));
+        Span<byte> hashBytes = stackalloc byte[SHA256.HashSizeInBytes];
+        ComputeUtf8Sha256(uniquenessKey, hashBytes);
+        var hash = Convert.ToHexStringLower(hashBytes[..ResourceNameHashByteCount]);
         var prefixLength = Math.Min(sanitizedName.Length, MaxResourceNameLength - hash.Length - 1);
 
-        return $"{sanitizedName[..prefixLength].TrimEnd('-')}-{hash}";
+        return $"{sanitizedName.AsSpan(0, prefixLength).TrimEnd('-')}-{hash}";
+    }
+
+    private static void ComputeUtf8Sha256(string value, Span<byte> destination)
+    {
+        var maxByteCount = Encoding.UTF8.GetMaxByteCount(value.Length);
+
+        if (maxByteCount <= 256)
+        {
+            Span<byte> stackBuffer = stackalloc byte[256];
+            var written = Encoding.UTF8.GetBytes(value.AsSpan(), stackBuffer);
+            SHA256.HashData(stackBuffer[..written], destination);
+            return;
+        }
+
+        var rented = ArrayPool<byte>.Shared.Rent(maxByteCount);
+        try
+        {
+            var written = Encoding.UTF8.GetBytes(value.AsSpan(), rented);
+            SHA256.HashData(rented.AsSpan(0, written), destination);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     private static bool IsValidResourceName(string name)

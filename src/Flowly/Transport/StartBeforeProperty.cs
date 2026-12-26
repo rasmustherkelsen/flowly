@@ -1,5 +1,3 @@
-using System.Text;
-
 namespace Flowly.Transport;
 
 internal static class StartBeforeProperty
@@ -11,7 +9,7 @@ internal static class StartBeforeProperty
         {
             long l => DateTimeOffset.FromUnixTimeMilliseconds(l),
             int i => DateTimeOffset.FromUnixTimeMilliseconds(i),
-            byte[] b when long.TryParse(Encoding.UTF8.GetString(b), out var parsed) => DateTimeOffset.FromUnixTimeMilliseconds(parsed),
+            byte[] b when Utf8HeaderParser.TryParseInt64(b, out var parsed) => DateTimeOffset.FromUnixTimeMilliseconds(parsed),
             string s when long.TryParse(s, out var parsed) => DateTimeOffset.FromUnixTimeMilliseconds(parsed),
             _ => null
         };

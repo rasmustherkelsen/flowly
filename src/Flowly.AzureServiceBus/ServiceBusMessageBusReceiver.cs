@@ -12,13 +12,26 @@ internal class ServiceBusMessageBusReceiver(ServiceBusReceiver receiver) : IMess
 
     public async Task<IReadOnlyCollection<IReceivedMessage<TMessage>>> ReceiveMessages<TMessage>(int maxMessagesBeforeProcessing, TimeSpan maxWaitTime, CancellationToken cancellationToken = default)
     {
-        return (await receiver.ReceiveMessagesAsync(maxMessagesBeforeProcessing, maxWaitTime, cancellationToken))
-            .Select(msg => (IReceivedMessage<TMessage>)new BatchReceivedMessage<TMessage>(receiver, msg))
-            .ToList();
+        var received = await receiver.ReceiveMessagesAsync(maxMessagesBeforeProcessing, maxWaitTime, cancellationToken);
+        if (received.Count == 0)
+        {
+            return [];
+        }
+
+        var result = new IReceivedMessage<TMessage>[received.Count];
+        for (var i = 0; i < received.Count; i++)
+        {
+            result[i] = new BatchReceivedMessage<TMessage>(receiver, received[i]);
+        }
+
+        return result;
     }
 
     public async Task CompleteMessages<TMessage>(IReadOnlyCollection<IReceivedMessage<TMessage>> messages, CancellationToken cancellationToken = default)
     {
-        foreach (var receivedMessage in messages) await receivedMessage.Complete(cancellationToken);
+        foreach (var receivedMessage in messages)
+        {
+            await receivedMessage.Complete(cancellationToken);
+        }
     }
 }

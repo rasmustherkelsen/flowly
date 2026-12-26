@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace Flowly.MessageInfrastructure.Registration;
@@ -12,6 +13,8 @@ namespace Flowly.MessageInfrastructure.Registration;
 /// </summary>
 internal static class PartitionKeyHasher
 {
+    private const int StackAllocByteThreshold = 256;
+
     /// <summary>
     ///     Resolves <paramref name="partitionKey" /> to a partition index in the range
     ///     <c>[0, partitionCount)</c>. The same key always resolves to the same index for a given
@@ -24,11 +27,34 @@ internal static class PartitionKeyHasher
 
     private static uint Fnv1A32(string value)
     {
+        var maxByteCount = Encoding.UTF8.GetMaxByteCount(value.Length);
+
+        if (maxByteCount <= StackAllocByteThreshold)
+        {
+            Span<byte> stackBuffer = stackalloc byte[StackAllocByteThreshold];
+            var written = Encoding.UTF8.GetBytes(value.AsSpan(), stackBuffer);
+            return ComputeFnv1A32(stackBuffer[..written]);
+        }
+
+        var rented = ArrayPool<byte>.Shared.Rent(maxByteCount);
+        try
+        {
+            var written = Encoding.UTF8.GetBytes(value.AsSpan(), rented);
+            return ComputeFnv1A32(rented.AsSpan(0, written));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private static uint ComputeFnv1A32(ReadOnlySpan<byte> bytes)
+    {
         const uint fnvOffsetBasis = 2166136261;
         const uint fnvPrime = 16777619;
 
         var hash = fnvOffsetBasis;
-        foreach (var b in Encoding.UTF8.GetBytes(value))
+        foreach (var b in bytes)
         {
             hash ^= b;
             hash *= fnvPrime;

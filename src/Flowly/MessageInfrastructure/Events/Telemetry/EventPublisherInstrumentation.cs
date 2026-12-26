@@ -22,15 +22,17 @@ internal sealed class EventPublisherInstrumentation : IEventPublisherInstrumenta
     public bool IsEnabled => true;
 
     public Activity? StartRaising(string topicName, string messagingSystem, string messageId)
-        => FlowlyInstrumentationConstants.StartProducerActivity(
-            $"flowly.event.raise {topicName}",
-            ActivityKind.Producer,
-            [
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, topicName),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "publish"),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageId),
-            ]);
+        => !FlowlyInstrumentationConstants.ActivitySource.HasListeners()
+            ? null
+            : FlowlyInstrumentationConstants.StartProducerActivity(
+                $"flowly.event.raise {topicName}",
+                ActivityKind.Producer,
+                [
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, topicName),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "publish"),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageId),
+                ]);
 
     public void RecordRaised(string topicName, double durationMs)
     {

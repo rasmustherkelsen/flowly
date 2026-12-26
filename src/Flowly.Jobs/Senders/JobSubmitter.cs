@@ -51,6 +51,11 @@ internal class JobSubmitter<TMessage>(
 
     private async Task<JobId> Submit(TMessage message, JobSubmission jobSubmission, CancellationToken cancellationToken)
     {
+        if (!sendStepRunner.HasMatchingSteps(message))
+        {
+            return await SubmitJobCore(message, jobSubmission, cancellationToken);
+        }
+
         JobId? jobId = null;
 
         await sendStepRunner.Run(message, cancellationToken, async () => jobId = await SubmitJobCore(message, jobSubmission, cancellationToken));
@@ -83,7 +88,7 @@ internal class JobSubmitter<TMessage>(
 
             await messageSender.Send(createJobState, cancellationToken);
 
-            var sw = Stopwatch.StartNew();
+            var startTimestamp = Stopwatch.GetTimestamp();
             var messageProperties = new MessageProperties(messageId, jobSubmission.CorrelationId ?? string.Empty)
             {
                 CustomProperties = jobSubmission.CustomProperties ?? CustomMessageProperties.Empty,
@@ -97,7 +102,7 @@ internal class JobSubmitter<TMessage>(
                 messageProperties,
                 cancellationToken);
             activity.MarkSucceeded();
-            submitterInstrumentation.RecordSent(queueName, sw.Elapsed.TotalMilliseconds);
+            submitterInstrumentation.RecordSent(queueName, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
         }
         catch
         {

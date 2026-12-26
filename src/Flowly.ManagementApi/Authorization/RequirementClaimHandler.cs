@@ -11,14 +11,15 @@ internal sealed class RequirementClaimHandler : AuthorizationHandler<Requirement
 
     protected override Task HandleRequirementAsync(AuthorizationHandlerContext context, RequirementClaimRequirement requirement)
     {
-        var hasAppRole = context.User.Claims.Any(c => IsRoleClaim(c) && c.Value == requirement.Value);
-        var hasDelegatedScope = context.User.Claims
-            .Where(IsScopeClaim)
-            .SelectMany(c => c.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-            .Any(scope => scope == requirement.Value);
-
-        if (hasAppRole || hasDelegatedScope)
-            context.Succeed(requirement);
+        foreach (var claim in context.User.Claims)
+        {
+            if (IsRoleClaim(claim) && claim.Value == requirement.Value
+                || IsScopeClaim(claim) && ContainsScope(claim.Value, requirement.Value))
+            {
+                context.Succeed(requirement);
+                break;
+            }
+        }
 
         return Task.CompletedTask;
     }
@@ -26,4 +27,19 @@ internal sealed class RequirementClaimHandler : AuthorizationHandler<Requirement
     private static bool IsRoleClaim(Claim claim) => claim.Type is RolesClaimType or ClaimTypes.Role;
 
     private static bool IsScopeClaim(Claim claim) => claim.Type is ScopeClaimType or MappedScopeClaimType;
+
+    private static bool ContainsScope(string scopeClaimValue, string requiredScope)
+    {
+        var span = scopeClaimValue.AsSpan();
+        foreach (var range in span.Split(' '))
+        {
+            var token = span[range];
+            if (!token.IsEmpty && token.Equals(requiredScope, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

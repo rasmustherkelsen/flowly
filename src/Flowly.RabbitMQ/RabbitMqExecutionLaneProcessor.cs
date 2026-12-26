@@ -12,10 +12,8 @@ internal class RabbitMqExecutionLaneProcessor(
 {
     private readonly RabbitMqConsumerChannelRecovery _recovery = new(channel, laneQueueName, recoverySettings);
     private readonly RabbitMqHandlerConcurrencyLimit _concurrencyLimit = new(options.MaxConcurrentCalls);
-    private readonly List<Func<ErrorDetails, Task>> _processErrorHandlers = [];
-    private readonly Lock _processErrorLock = new();
-    private readonly List<Func<IReceivedMessage, CancellationToken, Task>> _processMessageHandlers = [];
-    private readonly Lock _processMessageLock = new();
+    private readonly AsyncEventHandlerList<Func<ErrorDetails, Task>> _processErrorHandlers = new();
+    private readonly AsyncEventHandlerList<Func<IReceivedMessage, CancellationToken, Task>> _processMessageHandlers = new();
 
     public RabbitMqExecutionLaneProcessor(
         IChannel channel,
@@ -29,42 +27,14 @@ internal class RabbitMqExecutionLaneProcessor(
 
     public event Func<IReceivedMessage, CancellationToken, Task>? ProcessMessage
     {
-        add
-        {
-            if (value != null)
-                lock (_processMessageLock)
-                {
-                    _processMessageHandlers.Add(value);
-                }
-        }
-        remove
-        {
-            if (value != null)
-                lock (_processMessageLock)
-                {
-                    _processMessageHandlers.Remove(value);
-                }
-        }
+        add => _processMessageHandlers.Add(value);
+        remove => _processMessageHandlers.Remove(value);
     }
 
     public event Func<ErrorDetails, Task>? ProcessError
     {
-        add
-        {
-            if (value != null)
-                lock (_processErrorLock)
-                {
-                    _processErrorHandlers.Add(value);
-                }
-        }
-        remove
-        {
-            if (value != null)
-                lock (_processErrorLock)
-                {
-                    _processErrorHandlers.Remove(value);
-                }
-        }
+        add => _processErrorHandlers.Add(value);
+        remove => _processErrorHandlers.Remove(value);
     }
 
     public Task StartProcessing(CancellationToken cancellationToken = default)
@@ -114,15 +84,12 @@ internal class RabbitMqExecutionLaneProcessor(
         consumer.ShutdownAsync += async (_, args) =>
         {
             if (args.ReplyCode == 200) return;
-            List<Func<ErrorDetails, Task>> handlers;
-            lock (_processErrorLock)
-            {
-                handlers = [.._processErrorHandlers];
-            }
 
             var error = new ErrorDetails(new Exception($"Consumer shutdown: {args.ReplyText}"), laneQueueName);
-            foreach (var handler in handlers)
+            foreach (var handler in _processErrorHandlers.Snapshot)
+            {
                 await handler(error).ConfigureAwait(false);
+            }
         };
 
         return await consumingChannel.BasicConsumeAsync(
@@ -135,29 +102,18 @@ internal class RabbitMqExecutionLaneProcessor(
     private async Task Dispatch(IChannel consumingChannel, BasicDeliverEventArgs args, bool autoAck)
     {
         var received = new RabbitMqUntypedReceivedMessage(args);
-        List<Func<IReceivedMessage, CancellationToken, Task>> handlers;
-        lock (_processMessageLock)
-        {
-            handlers = [.._processMessageHandlers];
-        }
 
         try
         {
-            foreach (var handler in handlers)
+            foreach (var handler in _processMessageHandlers.Snapshot)
             {
                 await handler(received, args.CancellationToken).ConfigureAwait(false);
             }
         }
         catch (Exception e)
         {
-            List<Func<ErrorDetails, Task>> errorHandlers;
-            lock (_processErrorLock)
-            {
-                errorHandlers = [.._processErrorHandlers];
-            }
-
             var error = new ErrorDetails(e, laneQueueName);
-            foreach (var errorHandler in errorHandlers)
+            foreach (var errorHandler in _processErrorHandlers.Snapshot)
             {
                 await errorHandler(error).ConfigureAwait(false);
             }

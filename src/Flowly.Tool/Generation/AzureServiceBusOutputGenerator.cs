@@ -10,6 +10,7 @@ internal static class AzureServiceBusOutputGenerator
 {
     private static readonly TimeSpan EmulatorMaxMessageTimeToLive = TimeSpan.FromHours(1);
     private static readonly TimeSpan EmulatorMaxDuplicateDetectionHistoryTimeWindow = TimeSpan.FromMinutes(5);
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
 
     public static string CreateEmulatorConfigJson(string @namespace, IReadOnlyList<QueueDiscoveryQueue> queueDefinitions, IReadOnlyList<QueueDiscoveryEvent> eventDefinitions)
     {
@@ -38,10 +39,7 @@ internal static class AzureServiceBusOutputGenerator
             }
         };
 
-        return JsonSerializer.Serialize(payload, new JsonSerializerOptions
-        {
-            WriteIndented = true
-        });
+        return JsonSerializer.Serialize(payload, IndentedJsonOptions);
     }
 
     public static string CreateBicepTemplate(string? namespaceResourceName, string serviceBusNamespaceName, IReadOnlyList<QueueDiscoveryQueue> queueDefinitions, IReadOnlyList<QueueDiscoveryEvent> eventDefinitions)

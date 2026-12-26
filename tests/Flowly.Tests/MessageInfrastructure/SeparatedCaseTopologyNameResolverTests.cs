@@ -88,6 +88,33 @@ public class SeparatedCaseTopologyNameResolverTests
         Assert.Equal("multi-use-message", eventName);
     }
 
+    public class ResolveReplyQueueName
+    {
+        [Theory]
+        [InlineData("order-query", "Sender01", "order-query-reply-sender01")]
+        [InlineData("order-query", "My_Service 1!", "order-query-reply-my-service-1-")]
+        [InlineData("order-query", "api-node-2", "order-query-reply-api-node-2")]
+        public void KebabCase_NormalizesInstanceName(string callQueueName, string instanceName, string expected)
+        {
+            var resolver = new KebabCaseTopologyNameResolver();
+
+            var result = resolver.ResolveReplyQueueName(callQueueName, instanceName);
+
+            Assert.Equal(expected, result);
+        }
+
+        [Theory]
+        [InlineData("order.query", "My_Service.1", "order.query.reply.my.service.1")]
+        public void DotCase_NormalizesInstanceName(string callQueueName, string instanceName, string expected)
+        {
+            var resolver = new DotCaseTopologyNameResolver();
+
+            var result = resolver.ResolveReplyQueueName(callQueueName, instanceName);
+
+            Assert.Equal(expected, result);
+        }
+    }
+
     [QueueName("explicit-queue")]
     private record ExplicitQueueMessage;
 

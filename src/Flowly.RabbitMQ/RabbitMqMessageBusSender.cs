@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -9,12 +10,16 @@ namespace Flowly.RabbitMQ;
 
 internal class RabbitMqMessageBusSender(string queueName, IChannel channel, long? maxMessageSizeBytes, StreamQueueManifest? streamQueueManifest = null) : IMessageBusSender, IAsyncDisposable
 {
+    private static readonly IDictionary<string, object?> EmptyHeaders = FrozenDictionary<string, object?>.Empty;
+
     private readonly SemaphoreSlim _semaphore = new(1, 1);
     private readonly PartitionRoundRobin _roundRobin = new();
+    private string? _retryRoutingKey;
+    private string[]? _partitionRoutingKeys;
 
     public async Task SendMessage<TMessage>(TMessage message, MessageProperties messageProperties, CancellationToken cancellationToken = default)
     {
-        var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message));
+        var body = JsonSerializer.SerializeToUtf8Bytes(message);
         await CommonSend(body, messageProperties, cancellationToken);
     }
 
@@ -25,22 +30,28 @@ internal class RabbitMqMessageBusSender(string queueName, IChannel channel, long
 
     public async Task SendRawMessage(string rawBody, IReadOnlyDictionary<string, object> applicationProperties, CancellationToken cancellationToken = default)
     {
-        var body = Encoding.UTF8.GetBytes(rawBody);
+        ValidateMessageSize(Encoding.UTF8.GetByteCount(rawBody));
 
-        ValidateMessageSize(body.Length);
+        var body = Encoding.UTF8.GetBytes(rawBody);
+        var headers = new Dictionary<string, object?>(applicationProperties.Count + 2);
+
+        foreach (var (key, value) in applicationProperties)
+        {
+            headers[key] = value;
+        }
+
+        if (Activity.Current?.Id is { } traceparent)
+            headers["traceparent"] = traceparent;
+
+        if (Activity.Current?.TraceStateString is { Length: > 0 } tracestate)
+            headers["tracestate"] = tracestate;
 
         var props = new BasicProperties
         {
             DeliveryMode = DeliveryModes.Persistent,
             MessageId = Guid.NewGuid().ToString(),
-            Headers = applicationProperties.ToDictionary(k => k.Key, v => (object?)v.Value)
+            Headers = headers
         };
-
-        if (Activity.Current?.Id is { } traceparent)
-            props.Headers["traceparent"] = traceparent;
-
-        if (Activity.Current?.TraceStateString is { Length: > 0 } tracestate)
-            props.Headers["tracestate"] = tracestate;
 
         await _semaphore.WaitAsync(cancellationToken);
         try
@@ -63,41 +74,46 @@ internal class RabbitMqMessageBusSender(string queueName, IChannel channel, long
     {
         ValidateMessageSize(body.Length);
 
+        Dictionary<string, object?>? headers = null;
+
+        if (messageProperties.CustomProperties.Count > 0)
+        {
+            headers = new Dictionary<string, object?>(messageProperties.CustomProperties.Count + 4);
+            foreach (var (key, value) in messageProperties.CustomProperties)
+            {
+                headers[key] = value;
+            }
+        }
+
+        if (messageProperties.RetryCount > 0)
+            (headers ??= new Dictionary<string, object?>())[FlowlyMessageProperties.RetryCount] = messageProperties.RetryCount;
+
+        if (messageProperties.StartBefore is { } startBefore)
+            (headers ??= new Dictionary<string, object?>())[FlowlyMessageProperties.StartBefore] = StartBeforeProperty.ToValue(startBefore);
+
+        if (messageProperties.SubmittedBy is { } submittedBy)
+            (headers ??= new Dictionary<string, object?>())[FlowlyMessageProperties.SubmittedBy] = submittedBy;
+
+        if (Activity.Current?.Id is { } traceparent)
+            (headers ??= new Dictionary<string, object?>())["traceparent"] = traceparent;
+
+        if (Activity.Current?.TraceStateString is { Length: > 0 } tracestate)
+            (headers ??= new Dictionary<string, object?>())["tracestate"] = tracestate;
+
         var props = new BasicProperties
         {
             DeliveryMode = DeliveryModes.Persistent,
-            Headers = new Dictionary<string, object?>()
+            Headers = headers ?? EmptyHeaders,
+            MessageId = !string.IsNullOrEmpty(messageProperties.MessageId)
+                ? messageProperties.MessageId
+                : Guid.NewGuid().ToString()
         };
-
-        foreach (var (key, value) in messageProperties.CustomProperties)
-        {
-            props.Headers[key] = value;
-        }
-
-        props.MessageId = !string.IsNullOrEmpty(messageProperties.MessageId)
-            ? messageProperties.MessageId
-            : Guid.NewGuid().ToString();
 
         if (!string.IsNullOrEmpty(messageProperties.CorrelationId))
             props.CorrelationId = messageProperties.CorrelationId;
 
         if (!string.IsNullOrEmpty(messageProperties.ReplyTo))
             props.ReplyTo = messageProperties.ReplyTo;
-
-        if (messageProperties.RetryCount > 0)
-            props.Headers[FlowlyMessageProperties.RetryCount] = messageProperties.RetryCount;
-
-        if (messageProperties.StartBefore is { } startBefore)
-            props.Headers[FlowlyMessageProperties.StartBefore] = StartBeforeProperty.ToValue(startBefore);
-
-        if (messageProperties.SubmittedBy is { } submittedBy)
-            props.Headers[FlowlyMessageProperties.SubmittedBy] = submittedBy;
-
-        if (Activity.Current?.Id is { } traceparent)
-            props.Headers["traceparent"] = traceparent;
-
-        if (Activity.Current?.TraceStateString is { Length: > 0 } tracestate)
-            props.Headers["tracestate"] = tracestate;
 
         string exchange;
         string routingKey;
@@ -106,7 +122,7 @@ internal class RabbitMqMessageBusSender(string queueName, IChannel channel, long
         if (partitionCount is { } count)
         {
             exchange = queueName;
-            routingKey = ResolvePartition(messageProperties.PartitionKey, count).ToString();
+            routingKey = GetPartitionRoutingKey(ResolvePartition(messageProperties.PartitionKey, count), count);
         }
         else if (messageProperties.ScheduledEnqueueTime.HasValue)
         {
@@ -114,7 +130,7 @@ internal class RabbitMqMessageBusSender(string queueName, IChannel channel, long
             var delayMs = Math.Max(1L, (long)delay.TotalMilliseconds);
             props.Expiration = delayMs.ToString();
             exchange = "";
-            routingKey = $"{queueName}.retry";
+            routingKey = _retryRoutingKey ??= $"{queueName}.retry";
         }
         else if (!string.IsNullOrEmpty(messageProperties.SessionId))
         {
@@ -142,6 +158,23 @@ internal class RabbitMqMessageBusSender(string queueName, IChannel channel, long
         {
             _semaphore.Release();
         }
+    }
+
+    private string GetPartitionRoutingKey(int partition, int partitionCount)
+    {
+        var keys = _partitionRoutingKeys;
+        if (keys is null || keys.Length != partitionCount)
+        {
+            keys = new string[partitionCount];
+            for (var i = 0; i < partitionCount; i++)
+            {
+                keys[i] = i.ToString();
+            }
+
+            _partitionRoutingKeys = keys;
+        }
+
+        return keys[partition];
     }
 
     private int ResolvePartition(string? partitionKey, int partitionCount)

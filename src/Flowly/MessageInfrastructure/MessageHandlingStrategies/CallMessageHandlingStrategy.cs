@@ -30,13 +30,20 @@ internal class CallMessageHandlingStrategy<TMessage, TReturn>(
         var handler = serviceProvider.GetRequiredService<CallHandler<TMessage, TReturn>>();
 
         TReturn? returnMessage = null;
-        await handlerStepRunner.Run(
-            receivedMessage.Body,
-            receivedMessage.Properties,
-            handler.GetType(),
-            serviceProvider,
-            cancellationToken,
-            async () => returnMessage = await handler.InvokeHandle(new MessageContext<TMessage>(receivedMessage.Body, cancellationToken, receivedMessage.Properties)));
+        if (!handlerStepRunner.HasMatchingSteps(receivedMessage.Body))
+        {
+            returnMessage = await handler.InvokeHandle(new MessageContext<TMessage>(receivedMessage.Body, cancellationToken, receivedMessage.Properties));
+        }
+        else
+        {
+            await handlerStepRunner.Run(
+                receivedMessage.Body,
+                receivedMessage.Properties,
+                handler.GetType(),
+                serviceProvider,
+                cancellationToken,
+                async () => returnMessage = await handler.InvokeHandle(new MessageContext<TMessage>(receivedMessage.Body, cancellationToken, receivedMessage.Properties)));
+        }
 
         if (returnMessage is null)
         {
@@ -49,7 +56,7 @@ internal class CallMessageHandlingStrategy<TMessage, TReturn>(
         var client = clientRegistry.GetClient(handlerSettings.ProviderName);
         var sender = await client.CreateMessageBusSender(replyTo);
         var messageId = Guid.NewGuid().ToString();
-        var sw = Stopwatch.StartNew();
+        var startTimestamp = Stopwatch.GetTimestamp();
 
         using var activity = handlerInstrumentation.StartSendingResponse(
             handlerSettings.QueueName, replyTo, client.MessagingSystem,
@@ -65,7 +72,7 @@ internal class CallMessageHandlingStrategy<TMessage, TReturn>(
                 cancellationToken);
 
             activity.MarkSucceeded();
-            handlerInstrumentation.RecordResponseSent(handlerSettings.QueueName, sw.Elapsed.TotalMilliseconds);
+            handlerInstrumentation.RecordResponseSent(handlerSettings.QueueName, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
         }
         catch
         {

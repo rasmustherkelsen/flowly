@@ -59,35 +59,39 @@ internal sealed class HandlerInstrumentation : IHandlerInstrumentation, IDisposa
 
     /// <inheritdoc />
     public Activity? StartHandling(string handlerName, string queueName, string messagingSystem, MessageProperties messageProperties, ActivityContext parentContext = default)
-        => FlowlyInstrumentationConstants.ActivitySource.StartActivity(
-            $"flowly.handle {queueName}",
-            ActivityKind.Consumer,
-            parentContext,
-            [
-                new KeyValuePair<string, object?>("handler", handlerName),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, queueName),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "process"),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageProperties.MessageId),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageConversationId, messageProperties.CorrelationId),
-            ]);
+        => !FlowlyInstrumentationConstants.ActivitySource.HasListeners()
+            ? null
+            : FlowlyInstrumentationConstants.ActivitySource.StartActivity(
+                $"flowly.handle {queueName}",
+                ActivityKind.Consumer,
+                parentContext,
+                [
+                    new KeyValuePair<string, object?>("handler", handlerName),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, queueName),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "process"),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageProperties.MessageId),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageConversationId, messageProperties.CorrelationId),
+                ]);
 
     /// <inheritdoc />
     public Activity? StartHandling(string handlerName, string queueName, string messagingSystem, MessageProperties messageProperties, IEnumerable<ActivityLink> links)
-        => FlowlyInstrumentationConstants.ActivitySource.StartActivity(
-            $"flowly.handle {queueName}",
-            ActivityKind.Consumer,
-            parentContext: default,
-            tags:
-            [
-                new KeyValuePair<string, object?>("handler", handlerName),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, queueName),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "process"),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageProperties.MessageId),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageConversationId, messageProperties.CorrelationId),
-            ],
-            links: links);
+        => !FlowlyInstrumentationConstants.ActivitySource.HasListeners()
+            ? null
+            : FlowlyInstrumentationConstants.ActivitySource.StartActivity(
+                $"flowly.handle {queueName}",
+                ActivityKind.Consumer,
+                parentContext: default,
+                tags:
+                [
+                    new KeyValuePair<string, object?>("handler", handlerName),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, queueName),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "process"),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageProperties.MessageId),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageConversationId, messageProperties.CorrelationId),
+                ],
+                links: links);
 
     /// <inheritdoc />
     public void RecordReceived(string handlerName, string queueName, long count = 1)
@@ -187,16 +191,18 @@ internal sealed class HandlerInstrumentation : IHandlerInstrumentation, IDisposa
 
     /// <inheritdoc />
     public Activity? StartSendingResponse(string callQueueName, string replyQueueName, string messagingSystem, string messageId, string correlationId)
-        => FlowlyInstrumentationConstants.StartProducerActivity(
-            $"flowly.call.reply {callQueueName}",
-            ActivityKind.Producer,
-            [
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, replyQueueName),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "publish"),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageId),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageConversationId, correlationId),
-            ]);
+        => !FlowlyInstrumentationConstants.ActivitySource.HasListeners()
+            ? null
+            : FlowlyInstrumentationConstants.StartProducerActivity(
+                $"flowly.call.reply {callQueueName}",
+                ActivityKind.Producer,
+                [
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, replyQueueName),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "publish"),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageId),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageConversationId, correlationId),
+                ]);
 
     /// <inheritdoc />
     public void RecordResponseSent(string callQueueName, double durationMs)

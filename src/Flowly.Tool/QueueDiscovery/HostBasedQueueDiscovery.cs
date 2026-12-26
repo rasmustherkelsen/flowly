@@ -11,6 +11,7 @@ internal static class HostBasedQueueDiscovery
 
     private static readonly TimeSpan DefaultMessageTimeToLive = TimeSpan.FromDays(1);
     private static readonly TimeSpan DefaultLockDuration = TimeSpan.FromMinutes(5);
+    private static readonly JsonSerializerOptions DiscoveryJsonOptions = new() { PropertyNameCaseInsensitive = true };
     private const bool DefaultDeadLetterOnMessageExpiration = true;
 
     public static (IReadOnlyList<QueueDiscoveryQueue> Queues, IReadOnlyList<QueueDiscoveryEvent> Events) Discover(string assemblyPath, string workingDirectory, string? providerNameFilter = null)
@@ -76,9 +77,8 @@ internal static class HostBasedQueueDiscovery
 
     internal static (IReadOnlyList<QueueDiscoveryQueue> Queues, IReadOnlyList<QueueDiscoveryEvent> Events) ParseOutput(string outputFile, string? providerNameFilter)
     {
-        var json = File.ReadAllText(outputFile);
-        var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-        var output = JsonSerializer.Deserialize<HostDiscoveryOutput>(json, options)
+        using var stream = File.OpenRead(outputFile);
+        var output = JsonSerializer.Deserialize<HostDiscoveryOutput>(stream, DiscoveryJsonOptions)
             ?? new HostDiscoveryOutput([], []);
 
         var queues = ParseQueues(output.Queues ?? [], providerNameFilter);

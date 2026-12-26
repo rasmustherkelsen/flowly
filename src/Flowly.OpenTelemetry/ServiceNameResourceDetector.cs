@@ -35,12 +35,14 @@ internal sealed class ServiceNameResourceDetector(string serviceName, IConfigura
             return false;
         }
 
-        foreach (var pair in resourceAttributes.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        var span = resourceAttributes.AsSpan();
+        foreach (var range in span.Split(','))
         {
+            var pair = span[range];
             var separator = pair.IndexOf('=');
             if (separator > 0
-                && pair[..separator].Trim() == ServiceNameAttribute
-                && !string.IsNullOrWhiteSpace(pair[(separator + 1)..]))
+                && pair[..separator].Trim().Equals(ServiceNameAttribute, StringComparison.Ordinal)
+                && !pair[(separator + 1)..].IsWhiteSpace())
             {
                 return true;
             }

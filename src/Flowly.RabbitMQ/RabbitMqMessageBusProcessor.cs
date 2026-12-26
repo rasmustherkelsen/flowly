@@ -13,49 +13,19 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
 {
     private readonly RabbitMqConsumerChannelRecovery _recovery = new(channel, queueName, recoverySettings);
     private readonly RabbitMqHandlerConcurrencyLimit _concurrencyLimit = new(streamResumeOffset is null ? options.MaxConcurrentCalls : 1);
-    private readonly List<Func<ErrorDetails, Task>> _processErrorHandlers = [];
-    private readonly Lock _processErrorLock = new();
-    private readonly List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> _processMessageHandlers = [];
-    private readonly Lock _processMessageLock = new();
+    private readonly AsyncEventHandlerList<Func<ErrorDetails, Task>> _processErrorHandlers = new();
+    private readonly AsyncEventHandlerList<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> _processMessageHandlers = new();
 
     public event Func<IReceivedMessage<TMessage>, CancellationToken, Task>? ProcessMessage
     {
-        add
-        {
-            if (value != null)
-                lock (_processMessageLock)
-                {
-                    _processMessageHandlers.Add(value);
-                }
-        }
-        remove
-        {
-            if (value != null)
-                lock (_processMessageLock)
-                {
-                    _processMessageHandlers.Remove(value);
-                }
-        }
+        add => _processMessageHandlers.Add(value);
+        remove => _processMessageHandlers.Remove(value);
     }
 
     public event Func<ErrorDetails, Task>? ProcessError
     {
-        add
-        {
-            if (value != null)
-                lock (_processErrorLock)
-                {
-                    _processErrorHandlers.Add(value);
-                }
-        }
-        remove
-        {
-            if (value != null)
-                lock (_processErrorLock)
-                {
-                    _processErrorHandlers.Remove(value);
-                }
-        }
+        add => _processErrorHandlers.Add(value);
+        remove => _processErrorHandlers.Remove(value);
     }
 
     public Task StartProcessingMessages(CancellationToken cancellationToken = default)
@@ -101,15 +71,12 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
         consumer.ShutdownAsync += async (_, args) =>
         {
             if (args.ReplyCode == 200) return;
-            List<Func<ErrorDetails, Task>> handlers;
-            lock (_processErrorLock)
-            {
-                handlers = [.._processErrorHandlers];
-            }
 
             var error = new ErrorDetails(new Exception($"Consumer shutdown: {args.ReplyText}"), queueName);
-            foreach (var handler in handlers)
+            foreach (var handler in _processErrorHandlers.Snapshot)
+            {
                 await handler(error).ConfigureAwait(false);
+            }
         };
 
         return await consumingChannel.BasicConsumeAsync(
@@ -168,13 +135,7 @@ internal class RabbitMqMessageBusProcessor<TMessage>(
 
     private async Task HandOver(IReceivedMessage<TMessage> received, CancellationToken cancellationToken)
     {
-        List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> handlers;
-        lock (_processMessageLock)
-        {
-            handlers = [.._processMessageHandlers];
-        }
-
-        foreach (var handler in handlers)
+        foreach (var handler in _processMessageHandlers.Snapshot)
         {
             await handler(received, cancellationToken).ConfigureAwait(false);
         }

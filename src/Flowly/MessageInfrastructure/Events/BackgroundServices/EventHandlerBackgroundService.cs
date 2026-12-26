@@ -50,7 +50,7 @@ internal class EventHandlerBackgroundService<TEvent, THandler>(
     private async Task OnProcessMessage(IReceivedMessage<TEvent> receivedMessage, CancellationToken cancellationToken)
     {
         instrumentation.RecordReceived(settings.HandlerName, settings.TopicName);
-        var sw = Stopwatch.StartNew();
+        var startTimestamp = Stopwatch.GetTimestamp();
         var parentContext = ParseParentContext(receivedMessage.Properties);
         using var activity = instrumentation.StartHandling(settings.HandlerName, settings.TopicName, _messagingSystem, receivedMessage.Properties, parentContext);
 
@@ -86,13 +86,20 @@ internal class EventHandlerBackgroundService<TEvent, THandler>(
                 DateTimeOffset.UtcNow,
                 receivedMessage.Properties);
 
-            await handlerStepRunner.Run(
-                receivedMessage.Body,
-                receivedMessage.Properties,
-                typeof(THandler),
-                scope.ServiceProvider,
-                cancellationToken,
-                () => handler.Handle(context, cancellationToken));
+            if (!handlerStepRunner.HasMatchingSteps(receivedMessage.Body))
+            {
+                await handler.Handle(context, cancellationToken);
+            }
+            else
+            {
+                await handlerStepRunner.Run(
+                    receivedMessage.Body,
+                    receivedMessage.Properties,
+                    typeof(THandler),
+                    scope.ServiceProvider,
+                    cancellationToken,
+                    () => handler.Handle(context, cancellationToken));
+            }
         }
         catch (Exception ex)
         {
@@ -102,7 +109,7 @@ internal class EventHandlerBackgroundService<TEvent, THandler>(
         if (handlingException == null)
         {
             activity.MarkSucceeded();
-            instrumentation.RecordSucceeded(settings.HandlerName, settings.TopicName, sw.Elapsed.TotalMilliseconds);
+            instrumentation.RecordSucceeded(settings.HandlerName, settings.TopicName, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
             logger.LogInformation("{HandlerName} handled event", settings.HandlerName);
             await receivedMessage.Complete(cancellationToken);
             return;

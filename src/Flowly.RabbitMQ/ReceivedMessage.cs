@@ -64,7 +64,7 @@ internal class RabbitMqReceivedMessage<TMessage>(IChannel channel, BasicDeliverE
         {
             int i => i,
             long l => (int)l,
-            byte[] b => int.TryParse(Encoding.UTF8.GetString(b), out var parsed) ? parsed : 0,
+            byte[] b => Utf8HeaderParser.TryParseInt32(b, out var parsed) ? parsed : 0,
             _ => 0
         };
     }

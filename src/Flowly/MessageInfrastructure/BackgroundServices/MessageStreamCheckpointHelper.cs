@@ -88,12 +88,12 @@ internal static class MessageStreamCheckpointHelper
         var checkpoint = scope.ServiceProvider.GetService<MessageStreamCheckpoint<TMessage>>();
         if (checkpoint is null) return;
 
-        var stopwatch = Stopwatch.StartNew();
+        var startTimestamp = Stopwatch.GetTimestamp();
 
         try
         {
             await checkpoint.SaveStreamPosition(new MessageStreamCheckpointSaveContext(consumerName, partition, position), cancellationToken);
-            handlerInstrumentation.RecordCheckpointSaved(handlerName, queueName, stopwatch.Elapsed.TotalMilliseconds);
+            handlerInstrumentation.RecordCheckpointSaved(handlerName, queueName, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
         }
         catch
         {

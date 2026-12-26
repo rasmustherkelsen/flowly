@@ -8,7 +8,18 @@ internal class ServiceBusDeadLetterReceiver(ServiceBusReceiver receiver) : IDead
     public async Task<IReadOnlyCollection<IDeadLetterMessage>> ReceiveMessages(int maxMessages, TimeSpan maxWaitTime, CancellationToken cancellationToken = default)
     {
         var messages = await receiver.ReceiveMessagesAsync(maxMessages, maxWaitTime, cancellationToken);
-        return messages.Select(m => (IDeadLetterMessage)new DeadLetterReceivedMessage(m)).ToList();
+        if (messages.Count == 0)
+        {
+            return [];
+        }
+
+        var result = new IDeadLetterMessage[messages.Count];
+        for (var i = 0; i < messages.Count; i++)
+        {
+            result[i] = new DeadLetterReceivedMessage(messages[i]);
+        }
+
+        return result;
     }
 
     public Task CompleteMessage(IDeadLetterMessage message, CancellationToken cancellationToken = default)

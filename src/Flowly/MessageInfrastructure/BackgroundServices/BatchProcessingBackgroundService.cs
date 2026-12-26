@@ -28,6 +28,7 @@ internal class BatchProcessingBackgroundService<TMessage>(
         await using var receiver = await client.CreateReceiver(handlerSettings.QueueName);
 
         while (!stoppingToken.IsCancellationRequested)
+        {
             try
             {
                 var receivedMessages = await receiver.ReceiveMessages<TMessage>(handlerSettings.MaxMessagesBeforeProcessing, handlerSettings.MaxWaitTime, stoppingToken);
@@ -40,19 +41,15 @@ internal class BatchProcessingBackgroundService<TMessage>(
 
                 handlerInstrumentation.RecordReceived(handlerName, handlerSettings.QueueName, receivedMessages.Count);
                 logger.LogInformation("{MessageHandlerName} received {ReceivedMessagesCount} messages", handlerName, receivedMessages.Count);
-                var links = receivedMessages
-                    .Select(m => ActivityContextParser.Parse(m.Properties))
-                    .Where(ctx => ctx != default)
-                    .Select(ctx => new ActivityLink(ctx))
-                    .ToList();
+                var links = handlerInstrumentation.IsEnabled ? BuildActivityLinks(receivedMessages) : [];
 
-                var sw = Stopwatch.StartNew();
-                using var activity = handlerInstrumentation.StartHandling(handlerName, handlerSettings.QueueName, messagingSystem, receivedMessages.First().Properties, links);
+                var startTimestamp = Stopwatch.GetTimestamp();
+                using var activity = handlerInstrumentation.StartHandling(handlerName, handlerSettings.QueueName, messagingSystem, GetFirstProperties(receivedMessages), links);
 
                 if (handlerSettings.MaxRetries == 0)
-                    await HandleAtMostOnce(messageHandler, handlerName, receivedMessages, receiver, activity, sw, stoppingToken);
+                    await HandleAtMostOnce(messageHandler, handlerName, receivedMessages, receiver, activity, startTimestamp, stoppingToken);
                 else
-                    await HandleWithRetry(messageHandler, handlerName, receivedMessages, receiver, activity, sw, stoppingToken);
+                    await HandleWithRetry(messageHandler, handlerName, receivedMessages, receiver, activity, startTimestamp, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -62,6 +59,7 @@ internal class BatchProcessingBackgroundService<TMessage>(
             {
                 logger.LogError(e, "Unexpected error in batch message processing loop for queue '{QueueName}'", handlerSettings.QueueName);
             }
+        }
     }
 
     private async Task HandleAtMostOnce(
@@ -70,16 +68,16 @@ internal class BatchProcessingBackgroundService<TMessage>(
         IReadOnlyCollection<IReceivedMessage<TMessage>> receivedMessages,
         IMessageBusReceiver receiver,
         Activity? activity,
-        Stopwatch sw,
+        long startTimestamp,
         CancellationToken cancellationToken)
     {
         await receiver.CompleteMessages(receivedMessages, cancellationToken);
 
         try
         {
-            await messageHandler.Handle(new BatchMessageContext<TMessage>(receivedMessages.Select(rm => rm.Body).ToList(), cancellationToken, receivedMessages.Select(rm => rm.Properties).ToList()));
+            await messageHandler.Handle(CreateBatchContext(receivedMessages, cancellationToken));
             activity.MarkSucceeded();
-            handlerInstrumentation.RecordSucceeded(handlerName, handlerSettings.QueueName, sw.Elapsed.TotalMilliseconds, receivedMessages.Count);
+            handlerInstrumentation.RecordSucceeded(handlerName, handlerSettings.QueueName, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds, receivedMessages.Count);
             logger.LogInformation("{MessageHandlerName} completed {ReceivedMessagesCount} messages", handlerName, receivedMessages.Count);
         }
         catch (Exception e)
@@ -96,20 +94,20 @@ internal class BatchProcessingBackgroundService<TMessage>(
         IReadOnlyCollection<IReceivedMessage<TMessage>> receivedMessages,
         IMessageBusReceiver receiver,
         Activity? activity,
-        Stopwatch sw,
+        long startTimestamp,
         CancellationToken cancellationToken)
     {
         try
         {
-            await messageHandler.Handle(new BatchMessageContext<TMessage>(receivedMessages.Select(rm => rm.Body).ToList(), cancellationToken, receivedMessages.Select(rm => rm.Properties).ToList()));
+            await messageHandler.Handle(CreateBatchContext(receivedMessages, cancellationToken));
             await receiver.CompleteMessages(receivedMessages, cancellationToken);
             activity.MarkSucceeded();
-            handlerInstrumentation.RecordSucceeded(handlerName, handlerSettings.QueueName, sw.Elapsed.TotalMilliseconds, receivedMessages.Count);
+            handlerInstrumentation.RecordSucceeded(handlerName, handlerSettings.QueueName, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds, receivedMessages.Count);
             logger.LogInformation("{MessageHandlerName} completed {ReceivedMessagesCount} messages", handlerName, receivedMessages.Count);
         }
         catch (Exception e)
         {
-            var currentRetry = receivedMessages.Max(m => m.Properties.RetryCount);
+            var currentRetry = GetMaxRetryCount(receivedMessages);
 
             if (currentRetry < handlerSettings.MaxRetries)
             {
@@ -136,11 +134,82 @@ internal class BatchProcessingBackgroundService<TMessage>(
         var scheduledTime = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(handlerSettings.RetryDelaySeconds);
         var client = clientRegistry.GetClient(handlerSettings.ProviderName);
         var sender = await client.CreateMessageBusSender(handlerSettings.QueueName);
+        var sendTasks = new Task[messages.Count];
+        var index = 0;
 
-        await Task.WhenAll(messages.Select(msg =>
+        foreach (var message in messages)
         {
-            var props = msg.Properties with { RetryCount = retryCount, ScheduledEnqueueTime = scheduledTime };
-            return sender.SendMessage(msg.Body, props, cancellationToken);
-        }));
+            sendTasks[index++] = sender.SendMessage(
+                message.Body,
+                message.Properties with { RetryCount = retryCount, ScheduledEnqueueTime = scheduledTime },
+                cancellationToken);
+        }
+
+        await Task.WhenAll(sendTasks);
+    }
+
+    private static BatchMessageContext<TMessage> CreateBatchContext(IReadOnlyCollection<IReceivedMessage<TMessage>> receivedMessages, CancellationToken cancellationToken)
+    {
+        var bodies = new TMessage[receivedMessages.Count];
+        var properties = new MessageProperties[receivedMessages.Count];
+        var index = 0;
+
+        foreach (var receivedMessage in receivedMessages)
+        {
+            bodies[index] = receivedMessage.Body;
+            properties[index] = receivedMessage.Properties;
+            index++;
+        }
+
+        return new BatchMessageContext<TMessage>(bodies, cancellationToken, properties);
+    }
+
+    private static IReadOnlyList<ActivityLink> BuildActivityLinks(IReadOnlyCollection<IReceivedMessage<TMessage>> receivedMessages)
+    {
+        List<ActivityLink>? links = null;
+
+        foreach (var receivedMessage in receivedMessages)
+        {
+            var context = ActivityContextParser.Parse(receivedMessage.Properties);
+            if (context == default)
+            {
+                continue;
+            }
+
+            links ??= new List<ActivityLink>(receivedMessages.Count);
+            links.Add(new ActivityLink(context));
+        }
+
+        return links ?? (IReadOnlyList<ActivityLink>)[];
+    }
+
+    private static int GetMaxRetryCount(IReadOnlyCollection<IReceivedMessage<TMessage>> receivedMessages)
+    {
+        var maxRetry = 0;
+
+        foreach (var receivedMessage in receivedMessages)
+        {
+            if (receivedMessage.Properties.RetryCount > maxRetry)
+            {
+                maxRetry = receivedMessage.Properties.RetryCount;
+            }
+        }
+
+        return maxRetry;
+    }
+
+    private static MessageProperties GetFirstProperties(IReadOnlyCollection<IReceivedMessage<TMessage>> receivedMessages)
+    {
+        if (receivedMessages is IReadOnlyList<IReceivedMessage<TMessage>> list)
+        {
+            return list[0].Properties;
+        }
+
+        foreach (var receivedMessage in receivedMessages)
+        {
+            return receivedMessage.Properties;
+        }
+
+        return MessageProperties.Empty;
     }
 }

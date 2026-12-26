@@ -93,6 +93,22 @@ public static class CustomMessageProperties
             return Empty;
         }
 
+        if (nativeProperties is Dictionary<string, object?> nullableDictionary)
+        {
+            return ReadDictionary(nullableDictionary);
+        }
+
+        if (nativeProperties is Dictionary<string, object> dictionary)
+        {
+            return ReadDictionary(dictionary);
+        }
+
+        if (nativeProperties is IReadOnlyCollection<KeyValuePair<string, object?>> { Count: 0 }
+            or ICollection<KeyValuePair<string, object?>> { Count: 0 })
+        {
+            return Empty;
+        }
+
         Dictionary<string, string>? customProperties = null;
 
         foreach (var (key, value) in nativeProperties)
@@ -109,10 +125,33 @@ public static class CustomMessageProperties
         return customProperties ?? Empty;
     }
 
-    private static string? ToText(object? value) => value switch
+    internal static string? ToText(object? value) => value switch
     {
         string text => text,
         byte[] bytes => Encoding.UTF8.GetString(bytes),
         _ => null
     };
+
+    private static IReadOnlyDictionary<string, string> ReadDictionary<TValue>(Dictionary<string, TValue> nativeProperties)
+    {
+        if (nativeProperties.Count == 0)
+        {
+            return Empty;
+        }
+
+        Dictionary<string, string>? customProperties = null;
+
+        foreach (var (key, value) in nativeProperties)
+        {
+            if (IsReserved(key) || ToText(value) is not { } text)
+            {
+                continue;
+            }
+
+            customProperties ??= new Dictionary<string, string>();
+            customProperties[key] = text;
+        }
+
+        return customProperties ?? Empty;
+    }
 }

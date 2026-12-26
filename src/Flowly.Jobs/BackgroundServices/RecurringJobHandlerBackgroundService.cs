@@ -95,7 +95,7 @@ internal class RecurringJobHandlerBackgroundService<TRecurringJobHandler> : Back
         _logger.LogInformation("Running scheduled job '{RecurringJobHandlerName}'", _handlerName);
 
         _handlerInstrumentation.RecordReceived(_handlerName, _recurringJobQueueName);
-        var sw = Stopwatch.StartNew();
+        var startTimestamp = Stopwatch.GetTimestamp();
         var parentContext = ActivityContextParser.Parse(receivedMessage.Properties);
         using var activity = _handlerInstrumentation.StartHandling(_handlerName, _recurringJobQueueName, _messagingSystem, receivedMessage.Properties, parentContext);
 
@@ -127,7 +127,7 @@ internal class RecurringJobHandlerBackgroundService<TRecurringJobHandler> : Back
         }
 
         activity.MarkSucceeded();
-        _handlerInstrumentation.RecordSucceeded(_handlerName, _recurringJobQueueName, sw.Elapsed.TotalMilliseconds);
+        _handlerInstrumentation.RecordSucceeded(_handlerName, _recurringJobQueueName, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
     }
 
     private async Task OnHandleError(ErrorDetails errorDetails)

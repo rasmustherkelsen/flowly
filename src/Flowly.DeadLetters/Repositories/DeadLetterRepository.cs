@@ -221,35 +221,53 @@ internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> con
 
     private async Task PersistBatch(IReadOnlyCollection<IDeadLetterMessage> messages, string providerName, string queueName, string? subscriptionName, CancellationToken cancellationToken)
     {
+        if (messages.Count == 0)
+        {
+            return;
+        }
+
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
 
-        var resolvedMessages = messages
-            .Select(m => (MessageId: ResolveMessageId(m.MessageId), Message: m))
-            .ToList();
+        var uniqueMessages = new List<(string MessageId, IDeadLetterMessage Message)>(messages.Count);
+        var incomingIds = new HashSet<string>(messages.Count);
 
-        var incomingIds = resolvedMessages.Select(m => m.MessageId).ToHashSet();
+        foreach (var message in messages)
+        {
+            var messageId = ResolveMessageId(message.MessageId);
+            if (incomingIds.Add(messageId))
+            {
+                uniqueMessages.Add((messageId, message));
+            }
+        }
+
         var existingIds = await context.DeadLetters
             .AsNoTracking()
             .Where(d => incomingIds.Contains(d.MessageId))
             .Select(d => d.MessageId)
             .ToHashSetAsync(cancellationToken);
 
-        var newDeadLetters = resolvedMessages
-            .DistinctBy(m => m.MessageId)
-            .Where(m => !existingIds.Contains(m.MessageId))
-            .Select(entry => new DeadLetter
+        var newDeadLetters = new List<DeadLetter>(Math.Max(0, uniqueMessages.Count - existingIds.Count));
+
+        foreach (var (messageId, message) in uniqueMessages)
+        {
+            if (existingIds.Contains(messageId))
             {
-                MessageId = entry.MessageId,
+                continue;
+            }
+
+            newDeadLetters.Add(new DeadLetter
+            {
+                MessageId = messageId,
                 ProviderName = providerName,
                 QueueName = queueName,
                 SubscriptionName = subscriptionName,
-                MessageBody = entry.Message.RawBody,
-                MessageProperties = JsonSerializer.Serialize(entry.Message.ApplicationProperties),
-                DeadLetteredAt = entry.Message.EnqueuedTime,
-                DeadLetterReason = entry.Message.DeadLetterReason,
-                DeadLetterErrorDescription = entry.Message.DeadLetterErrorDescription
-            })
-            .ToList();
+                MessageBody = message.RawBody,
+                MessageProperties = JsonSerializer.Serialize(message.ApplicationProperties),
+                DeadLetteredAt = message.EnqueuedTime,
+                DeadLetterReason = message.DeadLetterReason,
+                DeadLetterErrorDescription = message.DeadLetterErrorDescription
+            });
+        }
 
         if (newDeadLetters.Count > 0)
         {

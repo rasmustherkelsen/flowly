@@ -57,13 +57,20 @@ internal class JobMessageHandlingStrategy<TMessage>(
                 cancellationToken,
                 receivedMessage.Properties);
 
-            await handlerStepRunner.Run(
-                receivedMessage.Body,
-                receivedMessage.Properties,
-                jobHandler.GetType(),
-                serviceProvider,
-                cancellationToken,
-                () => jobHandler.Handle(context));
+            if (!handlerStepRunner.HasMatchingSteps(receivedMessage.Body))
+            {
+                await jobHandler.Handle(context);
+            }
+            else
+            {
+                await handlerStepRunner.Run(
+                    receivedMessage.Body,
+                    receivedMessage.Properties,
+                    jobHandler.GetType(),
+                    serviceProvider,
+                    cancellationToken,
+                    () => jobHandler.Handle(context));
+            }
         }
         catch (Exception ex)
         {

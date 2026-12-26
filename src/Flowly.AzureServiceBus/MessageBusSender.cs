@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
 using Flowly.Transport;
@@ -9,7 +10,9 @@ internal class MessageBusSender(ServiceBusSender serviceBusSender, long? maxMess
 {
     public async Task SendMessage<TMessage>(TMessage message, MessageProperties messageProperties, CancellationToken cancellationToken = default)
     {
-        await CommonSend(new ServiceBusMessage(JsonSerializer.Serialize(message)), messageProperties, cancellationToken);
+        var body = JsonSerializer.SerializeToUtf8Bytes(message);
+        ValidateMessageSize(body.Length);
+        await CommonSend(new ServiceBusMessage(body), messageProperties, cancellationToken, sizeAlreadyValidated: true);
     }
 
     public async Task SendEmptyMessage(MessageProperties messageProperties, CancellationToken cancellationToken = default)
@@ -19,6 +22,8 @@ internal class MessageBusSender(ServiceBusSender serviceBusSender, long? maxMess
 
     public async Task SendRawMessage(string rawBody, IReadOnlyDictionary<string, object> applicationProperties, CancellationToken cancellationToken = default)
     {
+        ValidateMessageSize(Encoding.UTF8.GetByteCount(rawBody));
+
         var message = new ServiceBusMessage(BinaryData.FromString(rawBody))
         {
             MessageId = Guid.NewGuid().ToString()
@@ -50,12 +55,10 @@ internal class MessageBusSender(ServiceBusSender serviceBusSender, long? maxMess
             }
         }
 
-        ValidateMessageSize(message);
-
         await serviceBusSender.SendMessageAsync(message, cancellationToken);
     }
 
-    private async Task CommonSend(ServiceBusMessage serviceBusMessage, MessageProperties messageProperties, CancellationToken cancellationToken)
+    private async Task CommonSend(ServiceBusMessage serviceBusMessage, MessageProperties messageProperties, CancellationToken cancellationToken, bool sizeAlreadyValidated = false)
     {
         foreach (var (key, value) in messageProperties.CustomProperties)
         {
@@ -96,19 +99,15 @@ internal class MessageBusSender(ServiceBusSender serviceBusSender, long? maxMess
             foreach (var (key, value) in extraApplicationProperties)
                 serviceBusMessage.ApplicationProperties[key] = value;
 
-        ValidateMessageSize(serviceBusMessage);
+        if (!sizeAlreadyValidated)
+            ValidateMessageSize(serviceBusMessage.Body?.ToMemory().Length ?? 0);
 
         await serviceBusSender.SendMessageAsync(serviceBusMessage, cancellationToken);
     }
 
-    private void ValidateMessageSize(ServiceBusMessage serviceBusMessage)
+    private void ValidateMessageSize(long bodySize)
     {
-        if (!maxMessageSizeBytes.HasValue)
-            return;
-
-        var bodySize = serviceBusMessage.Body?.ToMemory().Length ?? 0;
-
-        if (bodySize > maxMessageSizeBytes.Value)
+        if (maxMessageSizeBytes.HasValue && bodySize > maxMessageSizeBytes.Value)
             throw new MessageTooLargeException(serviceBusSender.EntityPath, bodySize, maxMessageSizeBytes.Value);
     }
 

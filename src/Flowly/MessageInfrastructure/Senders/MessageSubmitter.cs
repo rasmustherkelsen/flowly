@@ -22,12 +22,14 @@ internal class MessageSubmitter<TMessage>(
     {
         CustomMessageProperties.Validate(customProperties, nameof(customProperties));
 
-        return sendStepRunner.Run(message!, cancellationToken, () => SubmitCore(message, cancellationToken, partitionKey, customProperties));
+        return sendStepRunner.HasMatchingSteps(message!)
+            ? sendStepRunner.Run(message!, cancellationToken, () => SubmitCore(message, cancellationToken, partitionKey, customProperties))
+            : SubmitCore(message, cancellationToken, partitionKey, customProperties);
     }
 
     private async Task SubmitCore(TMessage message, CancellationToken cancellationToken, string? partitionKey, IReadOnlyDictionary<string, string>? customProperties)
     {
-        var sw = Stopwatch.StartNew();
+        var startTimestamp = Stopwatch.GetTimestamp();
         var client = clientRegistry.GetTransportClient(providerName);
         var messageId = Guid.NewGuid().ToString();
         using var activity = submitterInstrumentation.StartSending(queueName, client.MessagingSystem, messageId);
@@ -40,7 +42,7 @@ internal class MessageSubmitter<TMessage>(
             await sender.SendMessage(message, new MessageProperties(messageId, string.Empty, PartitionKey: partitionKey) { CustomProperties = customProperties ?? CustomMessageProperties.Empty },
                 cancellationToken);
             activity.MarkSucceeded();
-            submitterInstrumentation.RecordSent(queueName, sw.Elapsed.TotalMilliseconds);
+            submitterInstrumentation.RecordSent(queueName, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
         }
         catch
         {

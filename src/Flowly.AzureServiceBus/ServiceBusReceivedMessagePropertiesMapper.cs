@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Text;
 using Azure.Messaging.ServiceBus;
 using Flowly.Transport;
 
@@ -37,18 +36,9 @@ internal static class ServiceBusReceivedMessagePropertiesMapper
     }
 
     private static DateTimeOffset? GetStartBefore(IReadOnlyDictionary<string, object> applicationProperties)
-    {
-        if (!applicationProperties.TryGetValue(FlowlyMessageProperties.StartBefore, out var value)) return null;
-
-        return value switch
-        {
-            long l => DateTimeOffset.FromUnixTimeMilliseconds(l),
-            int i => DateTimeOffset.FromUnixTimeMilliseconds(i),
-            byte[] b when long.TryParse(Encoding.UTF8.GetString(b), out var parsed) => DateTimeOffset.FromUnixTimeMilliseconds(parsed),
-            string s when long.TryParse(s, out var parsed) => DateTimeOffset.FromUnixTimeMilliseconds(parsed),
-            _ => null
-        };
-    }
+        => applicationProperties.TryGetValue(FlowlyMessageProperties.StartBefore, out var value)
+            ? StartBeforeProperty.Read(value)
+            : null;
 
     private static string? GetStringProperty(IReadOnlyDictionary<string, object> applicationProperties, string key)
         => applicationProperties.TryGetValue(key, out var value) ? value as string : null;

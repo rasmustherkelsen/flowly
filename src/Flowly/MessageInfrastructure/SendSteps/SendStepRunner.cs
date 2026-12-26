@@ -11,9 +11,14 @@ internal sealed class SendStepRunner(IEnumerable<SendStepRegistration> registrat
     private readonly ConcurrentDictionary<Type, Type[]> _stepTypesByMessageType = new();
     private Func<Type, Type[]>? _findMatchingStepTypes;
 
+    public bool HasMatchingSteps(object message)
+        => _registrations.Length > 0
+           && message is not IFlowlySystemMessage
+           && _stepTypesByMessageType.GetOrAdd(message.GetType(), _findMatchingStepTypes ??= FindMatchingStepTypes).Length > 0;
+
     public Task Run(object message, CancellationToken cancellationToken, SendStepDelegate send)
     {
-        if (message is IFlowlySystemMessage)
+        if (_registrations.Length == 0 || message is IFlowlySystemMessage)
         {
             return send();
         }

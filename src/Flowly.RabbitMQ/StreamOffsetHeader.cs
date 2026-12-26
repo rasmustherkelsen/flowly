@@ -1,4 +1,4 @@
-using System.Text;
+using Flowly.Transport;
 using RabbitMQ.Client;
 
 namespace Flowly.RabbitMQ;
@@ -16,7 +16,7 @@ internal static class StreamOffsetHeader
         {
             long l => l,
             int i => i,
-            byte[] b => long.TryParse(Encoding.UTF8.GetString(b), out var parsed) ? parsed : null,
+            byte[] b => Utf8HeaderParser.TryParseInt64(b, out var parsed) ? parsed : null,
             _ => null
         };
     }

@@ -7,6 +7,8 @@ internal sealed class InMemoryStreamLog(StreamRetentionSettings retention, bool 
 {
     private readonly Lock _lock = new();
     private readonly List<InMemoryEnvelope> _entries = [];
+    private readonly bool _trackRetainedBytes = !referencePassingEnabled && retention.MaxLengthBytes is not null;
+    private int _head;
     private long _baseOffset;
     private long _retainedBytes;
     private TaskCompletionSource _appendSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -28,7 +30,7 @@ internal sealed class InMemoryStreamLog(StreamRetentionSettings retention, bool 
         {
             lock (_lock)
             {
-                return _baseOffset + _entries.Count;
+                return _baseOffset + LiveCountLocked;
             }
         }
     }
@@ -40,9 +42,13 @@ internal sealed class InMemoryStreamLog(StreamRetentionSettings retention, bool 
 
         lock (_lock)
         {
-            offset = _baseOffset + _entries.Count;
+            offset = _baseOffset + LiveCountLocked;
             _entries.Add(envelope);
-            _retainedBytes += Encoding.UTF8.GetByteCount(envelope.RawBody);
+            if (_trackRetainedBytes)
+            {
+                _retainedBytes += Encoding.UTF8.GetByteCount(envelope.RawBody);
+            }
+
             TrimLocked();
 
             signalToRelease = _appendSignal;
@@ -59,7 +65,7 @@ internal sealed class InMemoryStreamLog(StreamRetentionSettings retention, bool 
         {
             return startPosition.Match(
                 first: () => _baseOffset,
-                last: () => _baseOffset + _entries.Count,
+                last: () => _baseOffset + LiveCountLocked,
                 offset: n => Math.Max(n, _baseOffset),
                 timestamp: ResolveTimestampOffsetLocked);
         }
@@ -90,19 +96,22 @@ internal sealed class InMemoryStreamLog(StreamRetentionSettings retention, bool 
         }
     }
 
-    private List<InMemoryEnvelope> ReadFromLocked(long offset, out long nextOffset)
+    private int LiveCountLocked => _entries.Count - _head;
+
+    private IReadOnlyList<InMemoryEnvelope> ReadFromLocked(long offset, out long nextOffset)
     {
         var effectiveOffset = Math.Max(offset, _baseOffset);
-        var startIndex = (int)(effectiveOffset - _baseOffset);
+        var liveCount = LiveCountLocked;
+        var relativeStart = (int)(effectiveOffset - _baseOffset);
 
-        if (startIndex >= _entries.Count)
+        if (relativeStart >= liveCount)
         {
             nextOffset = effectiveOffset;
             return [];
         }
 
-        nextOffset = _baseOffset + _entries.Count;
-        return _entries.GetRange(startIndex, _entries.Count - startIndex);
+        nextOffset = _baseOffset + liveCount;
+        return _entries.GetRange(_head + relativeStart, liveCount - relativeStart);
     }
 
     public void TrimRetention()
@@ -117,13 +126,13 @@ internal sealed class InMemoryStreamLog(StreamRetentionSettings retention, bool 
     {
         var target = ToDateTimeOffset(timestamp);
 
-        for (var i = 0; i < _entries.Count; i++)
+        for (var i = _head; i < _entries.Count; i++)
         {
             if (_entries[i].EnqueuedTime >= target)
-                return _baseOffset + i;
+                return _baseOffset + (i - _head);
         }
 
-        return _baseOffset + _entries.Count;
+        return _baseOffset + LiveCountLocked;
     }
 
     private static DateTimeOffset ToDateTimeOffset(DateTime timestamp)
@@ -141,19 +150,51 @@ internal sealed class InMemoryStreamLog(StreamRetentionSettings retention, bool 
         {
             var cutoff = DateTimeOffset.UtcNow - TimeSpan.FromSeconds(maxAgeSeconds);
 
-            while (_entries.Count > 0 && _entries[0].EnqueuedTime < cutoff)
+            while (LiveCountLocked > 0 && _entries[_head].EnqueuedTime < cutoff)
+            {
                 RemoveOldestLocked();
+            }
         }
 
-        if (!referencePassingEnabled && retention.MaxLengthBytes is { } maxLengthBytes)
-            while (_retainedBytes > maxLengthBytes && _entries.Count > 0)
+        if (_trackRetainedBytes && retention.MaxLengthBytes is { } maxLengthBytes)
+        {
+            while (_retainedBytes > maxLengthBytes && LiveCountLocked > 0)
+            {
                 RemoveOldestLocked();
+            }
+        }
+
+        CompactIfNeededLocked();
     }
 
     private void RemoveOldestLocked()
     {
-        _retainedBytes -= Encoding.UTF8.GetByteCount(_entries[0].RawBody);
-        _entries.RemoveAt(0);
+        if (_trackRetainedBytes)
+        {
+            _retainedBytes -= Encoding.UTF8.GetByteCount(_entries[_head].RawBody);
+        }
+
+        _entries[_head] = null!;
+        _head++;
         _baseOffset++;
+    }
+
+    private void CompactIfNeededLocked()
+    {
+        if (_head == 0)
+        {
+            return;
+        }
+
+        if (_head == _entries.Count)
+        {
+            _entries.Clear();
+            _head = 0;
+        }
+        else if (_head >= 64 && _head * 2 >= _entries.Count)
+        {
+            _entries.RemoveRange(0, _head);
+            _head = 0;
+        }
     }
 }
