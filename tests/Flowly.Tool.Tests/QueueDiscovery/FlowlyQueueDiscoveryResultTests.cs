@@ -73,6 +73,22 @@ public class FlowlyQueueDiscoveryResultTests
             Assert.Equal(TimeSpan.FromDays(3), queueDiscoveryQueue.DefaultMessageTimeToLive);
             Assert.True(queueDiscoveryQueue.DeadLetterOnMessageExpiration);
             Assert.Equal(TimeSpan.FromMinutes(5), queueDiscoveryQueue.LockDuration);
+            Assert.False(queueDiscoveryQueue.IsReplyQueue);
+        }
+
+        [Fact]
+        public void WithIsReplyQueueTrue_SetsIsReplyQueue()
+        {
+            var queueDiscoveryQueue = new QueueDiscoveryQueue(
+                Name: "my-reply-sender",
+                ProviderName: "azure-service-bus",
+                RequiresSession: false,
+                DefaultMessageTimeToLive: TimeSpan.FromDays(1),
+                DeadLetterOnMessageExpiration: true,
+                LockDuration: TimeSpan.FromMinutes(5),
+                IsReplyQueue: true);
+
+            Assert.True(queueDiscoveryQueue.IsReplyQueue);
         }
     }
 

@@ -9,6 +9,7 @@ namespace Flowly.Tool.Generation;
 internal static class AzureServiceBusOutputGenerator
 {
     private static readonly TimeSpan EmulatorMaxMessageTimeToLive = TimeSpan.FromHours(1);
+    private static readonly TimeSpan EmulatorDefaultLockDuration = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan EmulatorMaxDuplicateDetectionHistoryTimeWindow = TimeSpan.FromMinutes(5);
     private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
 
@@ -69,13 +70,22 @@ internal static class AzureServiceBusOutputGenerator
             var queueName = queueDefinition.Name;
             sb.AppendLine($"resource queue_{ToIdentifier(queueName)} 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = {{");
             sb.AppendLine($"  name: '${{{namespaceIdentifier}.name}}/{queueName}'");
-            sb.AppendLine("  properties: {");
-            sb.AppendLine("    maxDeliveryCount: 10");
-            sb.AppendLine($"    deadLetteringOnMessageExpiration: {queueDefinition.DeadLetterOnMessageExpiration.ToString().ToLowerInvariant()}");
-            sb.AppendLine($"    defaultMessageTimeToLive: '{ToIso8601Duration(queueDefinition.DefaultMessageTimeToLive)}'");
-            sb.AppendLine($"    lockDuration: '{ToIso8601Duration(queueDefinition.LockDuration)}'");
-            sb.AppendLine($"    requiresSession: {queueDefinition.RequiresSession.ToString().ToLowerInvariant()}");
-            sb.AppendLine("  }");
+
+            if (queueDefinition.IsReplyQueue)
+            {
+                sb.AppendLine("  properties: {}");
+            }
+            else
+            {
+                sb.AppendLine("  properties: {");
+                sb.AppendLine("    maxDeliveryCount: 10");
+                sb.AppendLine($"    deadLetteringOnMessageExpiration: {queueDefinition.DeadLetterOnMessageExpiration.ToString().ToLowerInvariant()}");
+                sb.AppendLine($"    defaultMessageTimeToLive: '{ToIso8601Duration(queueDefinition.DefaultMessageTimeToLive)}'");
+                sb.AppendLine($"    lockDuration: '{ToIso8601Duration(queueDefinition.LockDuration)}'");
+                sb.AppendLine($"    requiresSession: {queueDefinition.RequiresSession.ToString().ToLowerInvariant()}");
+                sb.AppendLine("  }");
+            }
+
             sb.AppendLine("}");
             sb.AppendLine();
         }
@@ -152,6 +162,26 @@ internal static class AzureServiceBusOutputGenerator
 
     private static object CreateEmulatorQueue(QueueDiscoveryQueue queueDefinition)
     {
+        if (queueDefinition.IsReplyQueue)
+        {
+            return new
+            {
+                queueDefinition.Name,
+                Properties = new
+                {
+                    DeadLetteringOnMessageExpiration = false,
+                    DefaultMessageTimeToLive = ToIso8601Duration(EmulatorMaxMessageTimeToLive),
+                    DuplicateDetectionHistoryTimeWindow = ToIso8601Duration(EmulatorMaxDuplicateDetectionHistoryTimeWindow),
+                    ForwardDeadLetteredMessagesTo = string.Empty,
+                    ForwardTo = string.Empty,
+                    LockDuration = ToIso8601Duration(EmulatorDefaultLockDuration),
+                    MaxDeliveryCount = 10,
+                    RequiresDuplicateDetection = false,
+                    RequiresSession = false
+                }
+            };
+        }
+
         return new
         {
             queueDefinition.Name,

@@ -35,7 +35,8 @@ internal class CommandLineParserHostedService(IEnumerable<ProviderQueueManifest>
                 r.RequiresSession,
                 r.DefaultMessageTimeToLive?.ToString("c"),
                 r.DeadLetterOnMessageExpiration,
-                r.LockDuration?.ToString("c"))))
+                r.LockDuration?.ToString("c"),
+                r.IsReplyQueue)))
             .ToArray();
 
         var eventEntries = manifests
@@ -77,7 +78,8 @@ internal class CommandLineParserHostedService(IEnumerable<ProviderQueueManifest>
         bool RequiresSession,
         string? DefaultMessageTimeToLive,
         bool? DeadLetterOnMessageExpiration,
-        string? LockDuration);
+        string? LockDuration,
+        bool IsReplyQueue);
 
     private sealed record EventDiscoveryEntry(
         string TopicName,

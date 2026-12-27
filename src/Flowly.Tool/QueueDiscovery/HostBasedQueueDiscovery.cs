@@ -118,13 +118,20 @@ internal static class HostBasedQueueDiscovery
                     first.QueueName,
                     nameof(HostDiscoveredQueue.LockDuration));
 
+                var isReplyQueue = ResolveConsistentValue(
+                    group.Select(e => (bool?)e.IsReplyQueue),
+                    false,
+                    first.QueueName,
+                    nameof(HostDiscoveredQueue.IsReplyQueue));
+
                 return new QueueDiscoveryQueue(
                     first.QueueName,
                     first.ProviderName,
                     group.Any(e => e.RequiresSession),
                     defaultMessageTimeToLive,
                     deadLetterOnMessageExpiration,
-                    lockDuration);
+                    lockDuration,
+                    isReplyQueue);
             })
             .OrderBy(q => q.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -197,7 +204,8 @@ internal static class HostBasedQueueDiscovery
         bool RequiresSession,
         string? DefaultMessageTimeToLive,
         bool? DeadLetterOnMessageExpiration,
-        string? LockDuration);
+        string? LockDuration,
+        bool IsReplyQueue = false);
 
     private sealed record HostDiscoveredEvent(
         string TopicName,

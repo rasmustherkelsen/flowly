@@ -60,7 +60,8 @@ public static class FlowlyAzureServiceBusExtensions
     ///     <para>
     ///         Queues, topics, and subscriptions get the time to live configured in Flowly
     ///         (<see cref="DefaultMessageTimeToLiveAttribute" />, 1 day by default), and subscriptions are configured with
-    ///         Flowly's targeted SQL filter rule. When the Service Bus resource runs as the emulator (<c>RunAsEmulator</c>,
+    ///         Flowly's targeted SQL filter rule. Call reply queues are registered without Flowly's queue property overrides
+    ///         so they keep the broker defaults. When the Service Bus resource runs as the emulator (<c>RunAsEmulator</c>,
     ///         whether called before or after this method), a time to live longer than one hour is capped at one hour when the
     ///         application starts, because the emulator does not accept a longer one. A real Azure Service Bus namespace keeps
     ///         the configured value.
@@ -118,14 +119,18 @@ public static class FlowlyAzureServiceBusExtensions
                 continue;
 
             var queueBuilder = serviceBus
-                .AddServiceBusQueue(CreateResourceName(serviceBus, QueueKind, queue.QueueName), queueName: queue.QueueName)
-                .WithProperties(q =>
+                .AddServiceBusQueue(CreateResourceName(serviceBus, QueueKind, queue.QueueName), queueName: queue.QueueName);
+
+            if (!queue.IsReplyQueue)
+            {
+                queueBuilder.WithProperties(q =>
                 {
                     q.LockDuration = queue.LockDuration ?? TimeSpan.FromMinutes(5);
                     q.DefaultMessageTimeToLive = queue.DefaultMessageTimeToLive ?? TimeSpan.FromDays(1);
                     q.DeadLetteringOnMessageExpiration = queue.DeadLetterOnMessageExpiration ?? true;
                     q.RequiresSession = queue.RequiresSession;
                 });
+            }
 
             annotation.Add(queueBuilder);
         }

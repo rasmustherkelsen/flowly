@@ -6,7 +6,8 @@ internal sealed record QueueDiscoveryQueue(
     bool RequiresSession,
     TimeSpan DefaultMessageTimeToLive,
     bool DeadLetterOnMessageExpiration,
-    TimeSpan LockDuration);
+    TimeSpan LockDuration,
+    bool IsReplyQueue = false);
 
 internal sealed record QueueDiscoveryEvent(
     string TopicName,

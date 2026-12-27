@@ -69,6 +69,33 @@ public class CommandLineParserHostedServiceTests
                 Assert.Equal("test-provider", queues[0].GetProperty("ProviderName").GetString());
                 Assert.True(queues[0].GetProperty("IsPrimary").GetBoolean());
                 Assert.True(queues[0].GetProperty("RequiresSession").GetBoolean());
+                Assert.False(queues[0].GetProperty("IsReplyQueue").GetBoolean());
+            }
+            finally
+            {
+                if (File.Exists(outputPath)) File.Delete(outputPath);
+            }
+        }
+
+        [Fact]
+        public async Task WithReplyQueue_WritesIsReplyQueueTrue()
+        {
+            var outputPath = Path.Combine(Path.GetTempPath(), $"flowly-discovery-{Guid.NewGuid():N}.json");
+            using var environmentSwitch = TemporaryEnvironmentVariable.Set(outputPath);
+            var lifetime = new RecordingHostApplicationLifetime();
+            var manifest = new ProviderQueueManifest("test-provider", true, "Stub");
+            manifest.Add(new DeferredQueueRegistration("my-reply-sender", IsReplyQueue: true));
+            var commandLineParserHostedService = new CommandLineParserHostedService([manifest], lifetime);
+
+            try
+            {
+                await commandLineParserHostedService.StartingAsync(CancellationToken.None);
+
+                using var document = JsonDocument.Parse(await File.ReadAllTextAsync(outputPath));
+                var queue = document.RootElement.GetProperty("Queues")[0];
+
+                Assert.Equal("my-reply-sender", queue.GetProperty("QueueName").GetString());
+                Assert.True(queue.GetProperty("IsReplyQueue").GetBoolean());
             }
             finally
             {

@@ -151,7 +151,8 @@ internal sealed class FlowlyQueueDiscovery
                     r.RequiresSession,
                     r.DefaultMessageTimeToLive ?? TimeSpan.FromDays(1),
                     r.DeadLetterOnMessageExpiration ?? true,
-                    r.LockDuration ?? TimeSpan.FromMinutes(5))))
+                    r.LockDuration ?? TimeSpan.FromMinutes(5),
+                    r.IsReplyQueue)))
                 .GroupBy(q => q.Name, StringComparer.OrdinalIgnoreCase)
                 .Select(g => g.First())
                 .OrderBy(q => q.Name, StringComparer.OrdinalIgnoreCase)

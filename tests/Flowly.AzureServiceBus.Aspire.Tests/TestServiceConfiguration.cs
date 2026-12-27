@@ -5,6 +5,8 @@ public class TestServiceConfiguration : FlowlyDesignTimeFactory, IFlowlyConfigur
     public const string EdgeCasesProviderName = "edge-cases";
     public const string LongQueueName = "extremely-long-service-bus-queue-name-that-exceeds-the-sixty-four-character-aspire-limit";
 
+    public override string? InstanceName => "caller";
+
     public void Configure(IFlowlyBuilder builder)
     {
         builder
@@ -13,6 +15,7 @@ public class TestServiceConfiguration : FlowlyDesignTimeFactory, IFlowlyConfigur
             .AddMessageHandler<LongLivedMessage, LongLivedHandler>()
             .AddMessageHandler<DefaultLivedMessage, DefaultLivedHandler>()
             .AddMessageHandler<ShortLivedMessage, ShortLivedHandler>()
+            .AddCallSubmitter<PingCallMessage>()
             .AddEventHandler<ParcelShippedEvent, ParcelShippedHandler>()
             .AddMessageHandler<DottedOrderCreatedMessage, DottedOrderCreatedHandler>()
             .AddMessageHandler<CollidingEntityMessage, CollidingEntityHandler>()
@@ -29,6 +32,10 @@ public class TestServiceConfiguration : FlowlyDesignTimeFactory, IFlowlyConfigur
     public record DefaultLivedMessage;
 
     public record ShortLivedMessage;
+
+    public record PingCallMessage : IReturns<PingCallReply>;
+
+    public record PingCallReply;
 
     public record ParcelShippedEvent;
 
