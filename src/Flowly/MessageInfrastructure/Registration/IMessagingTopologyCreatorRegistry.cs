@@ -4,8 +4,8 @@ namespace Flowly.MessageInfrastructure.Registration;
 
 /// <summary>
 ///     Registry for <see cref="IMessagingTopologyCreator" /> instances, keyed by provider name. Transport providers
-///     register their topology creator here so that the queue manager can call the correct creator for each provider
-///     at startup. Called from transport-specific setup extensions (e.g. <c>UseAzureServiceBus</c>,
+///     register their topology creator here so that the topology creation hosted service can call the correct creator
+///     for each provider at startup. Called from transport-specific setup extensions (e.g. <c>UseAzureServiceBus</c>,
 ///     <c>UseRabbitMq</c>). A provider is not required to register one: a stream-only transport that creates no queues
 ///     leaves it out, and queue topology creation is then skipped for that provider.
 /// </summary>

@@ -163,7 +163,7 @@ Annotate with `[RecurringJob("description", "0 2 * * *")]`, inherit `RecurringJo
 
 ### Queue Topology
 
-All handler registrations collect `DeferredQueueRegistration` singletons. `QueueManager` batches them and `IMessagingTopologyCreator` creates queues once at startup (providers without one, such as stream-only transports, are skipped). Conflicting settings for the same queue name throw `InvalidOperationException`.
+All handler and submitter registrations add `DeferredQueueRegistration` entries to their provider's `ProviderQueueManifest` (merging duplicates per provider; conflicting settings for the same queue name throw `InvalidOperationException`). At startup, `QueueRegistrarHostedService` validates cross-provider conflicts, resolves queue descriptions from each manifest, and invokes `IMessagingTopologyCreator` once per provider (providers without one, such as stream-only transports, are skipped).
 
 ## Testing Conventions
 
