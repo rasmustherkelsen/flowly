@@ -135,7 +135,7 @@ internal class RabbitMqMessageBusSender(string queueName, IChannel channel, long
         else if (!string.IsNullOrEmpty(messageProperties.SessionId))
         {
             exchange = "";
-            routingKey = $"{queueName}.lane.{messageProperties.SessionId}";
+            routingKey = RabbitMqExecutionLaneQueueName.Build(queueName, messageProperties.SessionId);
         }
         else
         {

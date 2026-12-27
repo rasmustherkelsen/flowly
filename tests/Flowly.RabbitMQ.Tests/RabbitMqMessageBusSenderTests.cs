@@ -105,6 +105,33 @@ public class RabbitMqMessageBusSenderTests
 
             Assert.False(string.IsNullOrEmpty(recordingChannel.LastBasicProperties!.MessageId));
         }
+
+        [Fact]
+        public async Task WithSessionId_PublishesToExecutionLaneQueueOnDefaultExchange()
+        {
+            var recordingChannel = new RecordingChannel();
+            var sender = new RabbitMqMessageBusSender("test-queue", recordingChannel, null);
+
+            await sender.SendMessage(new TestMessage("hello"), new MessageProperties("m", "c", SessionId: "session-a"));
+
+            Assert.Equal("", recordingChannel.LastExchange);
+            Assert.Equal("test-queue.lane.session-a", recordingChannel.LastRoutingKey);
+        }
+    }
+
+    public class SendEmptyMessage
+    {
+        [Fact]
+        public async Task WithSessionId_PublishesToExecutionLaneQueueOnDefaultExchange()
+        {
+            var recordingChannel = new RecordingChannel();
+            var sender = new RabbitMqMessageBusSender("recurring-jobs", recordingChannel, null);
+
+            await sender.SendEmptyMessage(new MessageProperties("m", "", SessionId: "session-a"));
+
+            Assert.Equal("", recordingChannel.LastExchange);
+            Assert.Equal("recurring-jobs.lane.session-a", recordingChannel.LastRoutingKey);
+        }
     }
 
     public class SendRawMessage

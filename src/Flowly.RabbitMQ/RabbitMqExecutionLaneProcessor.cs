@@ -21,7 +21,7 @@ internal class RabbitMqExecutionLaneProcessor(
         string laneFilter,
         MessageBusProcessorOptions options,
         RabbitMqChannelRecoverySettings? recoverySettings = null)
-        : this(channel, $"{queueName}.lane.{laneFilter}", options, recoverySettings)
+        : this(channel, RabbitMqExecutionLaneQueueName.Build(queueName, laneFilter), options, recoverySettings)
     {
     }
 
