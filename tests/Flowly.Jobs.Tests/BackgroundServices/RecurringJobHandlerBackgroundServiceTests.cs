@@ -229,6 +229,40 @@ public class RecurringJobHandlerBackgroundServiceTests
             Assert.Single(instrumentation.SucceededCalls);
         }
 
+        [Fact]
+        public async Task WhenHandlerThrows_RecordsFailedInstrumentation()
+        {
+            var instrumentation = new FakeHandlerInstrumentation();
+            var (recurringJobHandlerBackgroundService, processor, _, handler) = BuildServiceWithProcessor(instrumentation);
+            handler.ExceptionToThrow = new InvalidOperationException("handler failed");
+            await recurringJobHandlerBackgroundService.ExecuteAsync(CancellationToken.None);
+
+            await Assert.ThrowsAsync<JobException>(() => processor.SimulateMessage(MakeReceivedMessage(Guid.NewGuid())));
+
+            Assert.Single(instrumentation.ReceivedCalls);
+            Assert.Empty(instrumentation.SucceededCalls);
+            Assert.Single(instrumentation.FailedCalls);
+        }
+
+        [Theory]
+        [InlineData(JobState.Started)]
+        [InlineData(JobState.Completed)]
+        public async Task WhenSendingJobStateThrows_RecordsFailedInstrumentation(JobState failingState)
+        {
+            var instrumentation = new FakeHandlerInstrumentation();
+            var (recurringJobHandlerBackgroundService, processor, messageSender, _) = BuildServiceWithProcessor(instrumentation);
+            messageSender.ExceptionFor = message => message is FlowlysysUpdateJobStateMessage update && update.JobState == failingState
+                ? new InvalidOperationException("broker unavailable")
+                : null;
+            await recurringJobHandlerBackgroundService.ExecuteAsync(CancellationToken.None);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => processor.SimulateMessage(MakeReceivedMessage(Guid.NewGuid())));
+
+            Assert.Single(instrumentation.ReceivedCalls);
+            Assert.Empty(instrumentation.SucceededCalls);
+            Assert.Single(instrumentation.FailedCalls);
+        }
+
         [Theory]
         [InlineData(SpanAvailability.Started)]
         [InlineData(SpanAvailability.NoListener)]
@@ -328,16 +362,16 @@ public class RecurringJobHandlerBackgroundServiceTests
         }
 
         [Fact]
-        public async Task WhenJobException_RecordsFailedInstrumentation()
+        public async Task WhenJobException_DoesNotRecordFailedInstrumentation()
         {
             var instrumentation = new FakeHandlerInstrumentation();
-            var (service, processor, _) = BuildServiceWithProcessor(instrumentation);
-            await service.ExecuteAsync(CancellationToken.None);
+            var (recurringJobHandlerBackgroundService, processor, _) = BuildServiceWithProcessor(instrumentation);
+            await recurringJobHandlerBackgroundService.ExecuteAsync(CancellationToken.None);
 
             var jobId = new JobId(Guid.NewGuid());
             await processor.SimulateError(new ErrorDetails(new JobException(jobId, new Exception("cause")), "endpoint"));
 
-            Assert.Single(instrumentation.FailedCalls);
+            Assert.Empty(instrumentation.FailedCalls);
         }
 
         [Fact]
@@ -349,6 +383,18 @@ public class RecurringJobHandlerBackgroundServiceTests
             await processor.SimulateError(new ErrorDetails(new Exception("transport error"), "endpoint"));
 
             Assert.Empty(messageSender.SentMessages.OfType<FlowlysysJobFailedMessage>());
+        }
+
+        [Fact]
+        public async Task WhenNotJobException_DoesNotRecordFailedInstrumentation()
+        {
+            var instrumentation = new FakeHandlerInstrumentation();
+            var (recurringJobHandlerBackgroundService, processor, _) = BuildServiceWithProcessor(instrumentation);
+            await recurringJobHandlerBackgroundService.ExecuteAsync(CancellationToken.None);
+
+            await processor.SimulateError(new ErrorDetails(new Exception("transport error"), "endpoint"));
+
+            Assert.Empty(instrumentation.FailedCalls);
         }
 
         [Theory]

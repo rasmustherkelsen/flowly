@@ -123,6 +123,7 @@ internal class RecurringJobHandlerBackgroundService<TRecurringJobHandler> : Back
         catch
         {
             activity.MarkFailed();
+            _handlerInstrumentation.RecordFailed(_handlerName, _recurringJobQueueName);
             throw;
         }
 
@@ -134,8 +135,6 @@ internal class RecurringJobHandlerBackgroundService<TRecurringJobHandler> : Back
     {
         if (errorDetails.Exception is JobException jobException)
         {
-            _handlerInstrumentation.RecordFailed(_handlerName, _recurringJobQueueName);
-
             await using var scope = _serviceScopeFactory.CreateAsyncScope();
             var messageSender = scope.ServiceProvider.GetRequiredService<IMessageSender>();
             await messageSender.Send(new FlowlysysJobFailedMessage(
