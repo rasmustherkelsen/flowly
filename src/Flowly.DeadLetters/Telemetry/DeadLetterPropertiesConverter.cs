@@ -7,9 +7,31 @@ internal static class DeadLetterPropertiesConverter
 {
     public static ActivityContext ParseActivityContext(string messagePropertiesJson)
     {
-        var rawProperties = JsonSerializer.Deserialize<Dictionary<string, object>>(messagePropertiesJson) ?? [];
+        using var document = JsonDocument.Parse(messagePropertiesJson);
 
-        return ParseActivityContext(ConvertProperties(rawProperties));
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            return default;
+        }
+
+        if (!document.RootElement.TryGetProperty("traceparent", out var traceparentElement)
+            || traceparentElement.ValueKind != JsonValueKind.String)
+        {
+            return default;
+        }
+
+        var traceparent = traceparentElement.GetString();
+        if (traceparent is null)
+        {
+            return default;
+        }
+
+        var tracestate = document.RootElement.TryGetProperty("tracestate", out var tracestateElement)
+                         && tracestateElement.ValueKind == JsonValueKind.String
+            ? tracestateElement.GetString()
+            : null;
+
+        return ActivityContext.TryParse(traceparent, tracestate, isRemote: true, out var context) ? context : default;
     }
 
     public static ActivityContext ParseActivityContext(Dictionary<string, object> applicationProperties)
@@ -22,25 +44,50 @@ internal static class DeadLetterPropertiesConverter
         return ActivityContext.TryParse(traceparent, tracestate, isRemote: true, out var context) ? context : default;
     }
 
+    public static Dictionary<string, object> DeserializeProperties(string messagePropertiesJson)
+    {
+        using var document = JsonDocument.Parse(messagePropertiesJson);
+
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            return new Dictionary<string, object>();
+        }
+
+        var converted = new Dictionary<string, object>();
+
+        foreach (var property in document.RootElement.EnumerateObject())
+        {
+            converted[property.Name] = property.Value.ValueKind == JsonValueKind.Null
+                ? null!
+                : ConvertJsonElement(property.Value);
+        }
+
+        return converted;
+    }
+
     public static Dictionary<string, object> ConvertProperties(Dictionary<string, object> rawProperties)
     {
-        return rawProperties.ToDictionary(kvp => kvp.Key, kvp => ConvertJsonElement(kvp.Value));
-    }
+        var converted = new Dictionary<string, object>(rawProperties.Count);
 
-    private static object ConvertJsonElement(object value)
-    {
-        if (value is not JsonElement element)
-            return value;
-
-        return element.ValueKind switch
+        foreach (var (key, value) in rawProperties)
         {
-            JsonValueKind.String => element.GetString() ?? string.Empty,
-            JsonValueKind.Number when element.TryGetInt32(out var i) => i,
-            JsonValueKind.Number when element.TryGetInt64(out var l) => l,
-            JsonValueKind.Number => element.GetDouble(),
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            _ => element.ToString()
-        };
+            converted[key] = ConvertPropertyValue(value);
+        }
+
+        return converted;
     }
+
+    private static object ConvertPropertyValue(object value)
+        => value is JsonElement element ? ConvertJsonElement(element) : value;
+
+    private static object ConvertJsonElement(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.String => element.GetString() ?? string.Empty,
+        JsonValueKind.Number when element.TryGetInt32(out var i) => i,
+        JsonValueKind.Number when element.TryGetInt64(out var l) => l,
+        JsonValueKind.Number => element.GetDouble(),
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => element.ToString()
+    };
 }

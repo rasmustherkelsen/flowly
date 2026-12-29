@@ -26,15 +26,17 @@ internal sealed class CallerInstrumentation : ICallerInstrumentation, IDisposabl
 
     /// <inheritdoc />
     public Activity? StartCalling(string callQueueName, string messagingSystem, string messageId, string correlationId)
-        => FlowlyInstrumentationConstants.StartProducerActivity(
-            $"flowly.call {callQueueName}",
-            ActivityKind.Client,
-            [
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, callQueueName),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageId),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageConversationId, correlationId),
-            ]);
+        => !FlowlyInstrumentationConstants.ActivitySource.HasListeners()
+            ? null
+            : FlowlyInstrumentationConstants.StartProducerActivity(
+                $"flowly.call {callQueueName}",
+                ActivityKind.Client,
+                [
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, callQueueName),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageId),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageConversationId, correlationId),
+                ]);
 
     /// <inheritdoc />
     public void RecordSucceeded(string callQueueName, double durationMs)
@@ -51,17 +53,19 @@ internal sealed class CallerInstrumentation : ICallerInstrumentation, IDisposabl
 
     /// <inheritdoc />
     public Activity? StartReceivingResponse(string replyQueueName, string messagingSystem, ActivityContext parentContext, string messageId, string correlationId)
-        => FlowlyInstrumentationConstants.ActivitySource.StartActivity(
-            $"flowly.call.response {replyQueueName}",
-            ActivityKind.Consumer,
-            parentContext,
-            [
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, replyQueueName),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "receive"),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageId),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageConversationId, correlationId),
-            ]);
+        => !FlowlyInstrumentationConstants.ActivitySource.HasListeners()
+            ? null
+            : FlowlyInstrumentationConstants.ActivitySource.StartActivity(
+                $"flowly.call.response {replyQueueName}",
+                ActivityKind.Consumer,
+                parentContext,
+                [
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, replyQueueName),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "receive"),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageId),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageConversationId, correlationId),
+                ]);
 
     /// <summary>Disposes the underlying OTel <see cref="Meter" />.</summary>
     public void Dispose() => _meter.Dispose();

@@ -7,47 +7,22 @@ internal sealed class EventHubsPartitionProcessor<TMessage>(string eventHubName)
 {
     private const long NothingDispatched = long.MinValue;
 
-    private readonly List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> _messageHandlers = [];
-    private readonly List<Func<ErrorDetails, Task>> _errorHandlers = [];
-    private readonly Lock _handlersLock = new();
+    private readonly AsyncEventHandlerList<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> _messageHandlers = new();
+    private readonly AsyncEventHandlerList<Func<ErrorDetails, Task>> _errorHandlers = new();
     private readonly CancellationTokenSource _released = new();
     private long _lastDispatchedSequenceNumber = NothingDispatched;
     private volatile bool _stopped;
 
     public event Func<IReceivedMessage<TMessage>, CancellationToken, Task> ProcessMessage
     {
-        add
-        {
-            lock (_handlersLock)
-            {
-                _messageHandlers.Add(value);
-            }
-        }
-        remove
-        {
-            lock (_handlersLock)
-            {
-                _messageHandlers.Remove(value);
-            }
-        }
+        add => _messageHandlers.Add(value);
+        remove => _messageHandlers.Remove(value);
     }
 
     public event Func<ErrorDetails, Task> ProcessError
     {
-        add
-        {
-            lock (_handlersLock)
-            {
-                _errorHandlers.Add(value);
-            }
-        }
-        remove
-        {
-            lock (_handlersLock)
-            {
-                _errorHandlers.Remove(value);
-            }
-        }
+        add => _errorHandlers.Add(value);
+        remove => _errorHandlers.Remove(value);
     }
 
     public long? LastDispatchedSequenceNumber => Interlocked.Read(ref _lastDispatchedSequenceNumber) is var sequenceNumber && sequenceNumber != NothingDispatched ? sequenceNumber : null;
@@ -87,14 +62,8 @@ internal sealed class EventHubsPartitionProcessor<TMessage>(string eventHubName)
 
     public async Task RaiseError(Exception exception)
     {
-        List<Func<ErrorDetails, Task>> handlers;
-        lock (_handlersLock)
-        {
-            handlers = [.. _errorHandlers];
-        }
-
         var errorDetails = new ErrorDetails(exception, eventHubName);
-        foreach (var handler in handlers)
+        foreach (var handler in _errorHandlers.Snapshot)
         {
             await handler(errorDetails);
         }
@@ -102,16 +71,10 @@ internal sealed class EventHubsPartitionProcessor<TMessage>(string eventHubName)
 
     private async Task DispatchEvent(EventData eventData, CancellationToken cancellationToken)
     {
-        List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> handlers;
-        lock (_handlersLock)
-        {
-            handlers = [.. _messageHandlers];
-        }
-
         try
         {
             var receivedMessage = new EventHubsReceivedMessage<TMessage>(eventData);
-            foreach (var handler in handlers)
+            foreach (var handler in _messageHandlers.Snapshot)
             {
                 await handler(receivedMessage, cancellationToken);
             }

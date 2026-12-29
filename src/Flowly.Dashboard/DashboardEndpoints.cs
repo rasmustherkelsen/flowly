@@ -137,10 +137,7 @@ internal static class DashboardEndpoints
     {
         var dispatcher = ctx.RequestServices.GetRequiredService<SubmitterDispatcher>();
 
-        using var reader = new StreamReader(ctx.Request.Body);
-        var body = await reader.ReadToEndAsync(ct);
-
-        var doc = System.Text.Json.JsonDocument.Parse(body);
+        using var doc = await System.Text.Json.JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ct);
 
         if (!doc.RootElement.TryGetProperty("type", out var typeEl) ||
             !doc.RootElement.TryGetProperty("payload", out var payloadEl))

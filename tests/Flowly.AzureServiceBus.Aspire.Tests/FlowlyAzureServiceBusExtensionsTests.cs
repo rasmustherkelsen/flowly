@@ -24,6 +24,50 @@ public class FlowlyAzureServiceBusExtensionsTests
         }
 
         [Fact]
+        public async Task OnRealNamespace_RegistersReplyQueueWithoutPropertyOverrides()
+        {
+            var builder = CreateBuilder();
+            var serviceBus = builder.AddAzureServiceBus("service-bus");
+
+            serviceBus.AddFlowly(AddTestProject(builder));
+            await PublishBeforeStart(builder);
+
+            var replyQueue = GetQueue(builder, "ping-call-reply-caller");
+            Assert.Null(replyQueue.DefaultMessageTimeToLive);
+            Assert.Null(replyQueue.DeadLetteringOnMessageExpiration);
+            Assert.Null(replyQueue.LockDuration);
+            Assert.Null(replyQueue.RequiresSession);
+            Assert.Null(replyQueue.MaxDeliveryCount);
+
+            var callQueue = GetQueue(builder, "ping-call");
+            Assert.Equal(TimeSpan.FromDays(1), callQueue.DefaultMessageTimeToLive);
+            Assert.Equal(true, callQueue.DeadLetteringOnMessageExpiration);
+            Assert.Equal(TimeSpan.FromMinutes(5), callQueue.LockDuration);
+        }
+
+        [Fact]
+        public async Task OnEmulator_RegistersReplyQueueWithoutFlowlyOverrides()
+        {
+            var builder = CreateBuilder();
+            var serviceBus = builder.AddAzureServiceBus("service-bus").RunAsEmulator();
+
+            serviceBus.AddFlowly(AddTestProject(builder));
+            var emulatorConfig = await PublishBeforeStartAndGenerateEmulatorConfig(builder, serviceBus);
+
+            var replyQueue = GetQueue(builder, "ping-call-reply-caller");
+            Assert.Null(replyQueue.DefaultMessageTimeToLive);
+            Assert.Null(replyQueue.DeadLetteringOnMessageExpiration);
+            Assert.Null(replyQueue.LockDuration);
+            Assert.Null(replyQueue.RequiresSession);
+
+            using var document = JsonDocument.Parse(emulatorConfig);
+            var replyQueueJson = GetEmulatorQueue(document, "ping-call-reply-caller");
+            var properties = replyQueueJson.GetProperty("Properties");
+            Assert.False(properties.TryGetProperty("DeadLetteringOnMessageExpiration", out var dlq) && dlq.GetBoolean());
+            Assert.False(properties.TryGetProperty("LockDuration", out var lockDuration) && lockDuration.GetString() == "PT5M");
+        }
+
+        [Fact]
         public async Task OnRealNamespace_KeepsConfiguredTopicTimeToLive()
         {
             var builder = CreateBuilder();
@@ -356,6 +400,14 @@ public class FlowlyAzureServiceBusExtensionsTests
         => builder.Resources
             .OfType<AzureServiceBusSubscriptionResource>()
             .Single(s => s.Parent.TopicName == topicName && s.SubscriptionName == subscriptionName);
+
+    private static JsonElement GetEmulatorQueue(JsonDocument document, string queueName)
+        => document.RootElement
+            .GetProperty("UserConfig")
+            .GetProperty("Namespaces")[0]
+            .GetProperty("Queues")
+            .EnumerateArray()
+            .Single(q => q.GetProperty("Name").GetString() == queueName);
 
     private static JsonElement GetEmulatorSubscription(JsonDocument document, string topicName, string subscriptionName)
     {

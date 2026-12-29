@@ -1,5 +1,5 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Text;
 
 namespace Flowly.ManagementApi;
 
@@ -76,7 +76,7 @@ public sealed class ManagementApiOptions
         ArgumentException.ThrowIfNullOrWhiteSpace(readApiKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(writeApiKey);
 
-        if (CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(readApiKey), Encoding.UTF8.GetBytes(writeApiKey)))
+        if (CryptographicOperations.FixedTimeEquals(MemoryMarshal.AsBytes(readApiKey.AsSpan()), MemoryMarshal.AsBytes(writeApiKey.AsSpan())))
             throw new ArgumentException("The read and write API keys must differ, otherwise the read key grants write access.", nameof(writeApiKey));
         ReadApiKey = readApiKey;
         WriteApiKey = writeApiKey;

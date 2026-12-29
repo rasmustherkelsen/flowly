@@ -10,6 +10,18 @@ public class RabbitMqExecutionLaneProcessorTests
     public class StartProcessing
     {
         [Fact]
+        public async Task DeclaresAndConsumesTheExecutionLaneQueue()
+        {
+            var fakeChannel = new FakeChannel();
+            var processor = new RabbitMqExecutionLaneProcessor(fakeChannel, "recurring-jobs", "session-a", new MessageBusProcessorOptions(1, MessageBusReceiveMode.ReceiveAndDelete));
+
+            await processor.StartProcessing();
+
+            Assert.Equal("recurring-jobs.lane.session-a", fakeChannel.LastDeclaredQueue);
+            Assert.Equal("recurring-jobs.lane.session-a", fakeChannel.LastConsumedQueue);
+        }
+
+        [Fact]
         public async Task WithReceiveAndDelete_ConsumesWithAutoAck()
         {
             var fakeChannel = new FakeChannel();
@@ -201,6 +213,8 @@ public class RabbitMqExecutionLaneProcessorTests
 
         public bool LastAutoAck { get; private set; }
         public ushort LastPrefetchCount { get; private set; }
+        public string? LastDeclaredQueue { get; private set; }
+        public string? LastConsumedQueue { get; private set; }
         public List<ulong> AckedDeliveryTags { get; } = [];
 
         public async Task DeliverAsync(ulong deliveryTag, CancellationToken cancellationToken = default)
@@ -225,7 +239,10 @@ public class RabbitMqExecutionLaneProcessorTests
             bool passive = false,
             bool noWait = false,
             CancellationToken cancellationToken = default)
-            => Task.FromResult(new QueueDeclareOk(queue, 0, 0));
+        {
+            LastDeclaredQueue = queue;
+            return Task.FromResult(new QueueDeclareOk(queue, 0, 0));
+        }
 
         public override Task BasicQosAsync(uint prefetchSize, ushort prefetchCount, bool global, CancellationToken cancellationToken = default)
         {
@@ -243,8 +260,10 @@ public class RabbitMqExecutionLaneProcessorTests
             IAsyncBasicConsumer consumer,
             CancellationToken cancellationToken = default)
         {
+            LastConsumedQueue = queue;
             LastAutoAck = autoAck;
             _consumer = consumer;
+
             return Task.FromResult(ConsumerTag);
         }
 

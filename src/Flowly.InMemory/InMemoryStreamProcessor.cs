@@ -7,60 +7,22 @@ internal class InMemoryStreamProcessor<TMessage>(
     long startOffset,
     string endpointName) : IMessageBusProcessor<TMessage>
 {
-    private readonly List<Func<ErrorDetails, Task>> _processErrorHandlers = [];
-    private readonly Lock _processErrorLock = new();
-    private readonly List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> _processMessageHandlers = [];
-    private readonly Lock _processMessageLock = new();
+    private readonly AsyncEventHandlerList<Func<ErrorDetails, Task>> _processErrorHandlers = new();
+    private readonly AsyncEventHandlerList<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> _processMessageHandlers = new();
     private CancellationTokenSource? _cts;
     private Task? _processingTask;
     private int _disposed;
 
     public event Func<IReceivedMessage<TMessage>, CancellationToken, Task>? ProcessMessage
     {
-        add
-        {
-            if (value != null)
-            {
-                lock (_processMessageLock)
-                {
-                    _processMessageHandlers.Add(value);
-                }
-            }
-        }
-        remove
-        {
-            if (value != null)
-            {
-                lock (_processMessageLock)
-                {
-                    _processMessageHandlers.Remove(value);
-                }
-            }
-        }
+        add => _processMessageHandlers.Add(value);
+        remove => _processMessageHandlers.Remove(value);
     }
 
     public event Func<ErrorDetails, Task>? ProcessError
     {
-        add
-        {
-            if (value != null)
-            {
-                lock (_processErrorLock)
-                {
-                    _processErrorHandlers.Add(value);
-                }
-            }
-        }
-        remove
-        {
-            if (value != null)
-            {
-                lock (_processErrorLock)
-                {
-                    _processErrorHandlers.Remove(value);
-                }
-            }
-        }
+        add => _processErrorHandlers.Add(value);
+        remove => _processErrorHandlers.Remove(value);
     }
 
     public Task StartProcessingMessages(CancellationToken cancellationToken = default)
@@ -135,28 +97,19 @@ internal class InMemoryStreamProcessor<TMessage>(
         try
         {
             var received = new InMemoryStreamReceivedMessage<TMessage>(envelope, offset);
-            List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> handlers;
 
-            lock (_processMessageLock)
+            foreach (var handler in _processMessageHandlers.Snapshot)
             {
-                handlers = [.._processMessageHandlers];
-            }
-
-            foreach (var handler in handlers)
                 await handler(received, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
-            List<Func<ErrorDetails, Task>> handlers;
-
-            lock (_processErrorLock)
-            {
-                handlers = [.._processErrorHandlers];
-            }
-
             var error = new ErrorDetails(ex, endpointName);
-            foreach (var handler in handlers)
+            foreach (var handler in _processErrorHandlers.Snapshot)
+            {
                 await handler(error).ConfigureAwait(false);
+            }
         }
     }
 }

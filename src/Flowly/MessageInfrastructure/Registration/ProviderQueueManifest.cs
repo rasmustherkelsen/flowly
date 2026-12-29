@@ -3,10 +3,12 @@ using Flowly.MessageInfrastructure.Events.Registration;
 namespace Flowly.MessageInfrastructure.Registration;
 
 /// <summary>
-///     A per-provider snapshot of all queue and event registrations discovered during design-time queue discovery via
-///     <see cref="FlowlyDesignTimeFactory.DiscoverQueues" />. The Flowly CLI tool reads the list of
-///     <see cref="ProviderQueueManifest" /> instances from the DI container to generate broker configuration files,
-///     Bicep templates, and Aspire bootstrap code without starting the full application.
+///     A per-provider snapshot of all queue and event registrations accumulated during Flowly setup. At runtime, the
+///     topology creation hosted service resolves queue and event descriptions from each manifest to provision broker
+///     topology at startup. During design-time queue discovery via <see cref="FlowlyDesignTimeFactory.DiscoverQueues" />,
+///     the Flowly CLI tool and Aspire integration read the list of <see cref="ProviderQueueManifest" /> instances from
+///     the DI container to generate broker configuration files, Bicep templates, and Aspire bootstrap code without
+///     starting the full application.
 /// </summary>
 public sealed class ProviderQueueManifest
 {

@@ -206,6 +206,29 @@ public class AzureServiceBusOutputGeneratorTests
 
             Assert.Contains("deadLetteringOnMessageExpiration: false", bicep);
         }
+
+        [Fact]
+        public void WithReplyQueue_EmitsEmptyPropertiesObject()
+        {
+            var queues = new[]
+            {
+                new QueueDiscoveryQueue("my", "azure-service-bus", false, TimeSpan.FromDays(1), true, TimeSpan.FromMinutes(5)),
+                new QueueDiscoveryQueue("my-reply-sender", "azure-service-bus", true, TimeSpan.FromDays(1), true, TimeSpan.FromMinutes(5), IsReplyQueue: true)
+            };
+
+            var bicep = AzureServiceBusOutputGenerator.CreateBicepTemplate("serviceBusNamespace", "my-servicebus", queues, []);
+
+            var replyResource = string.Join(
+                Environment.NewLine,
+                "resource queue_my_reply_sender 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = {",
+                "  name: '${serviceBusNamespace.name}/my-reply-sender'",
+                "  properties: {}",
+                "}");
+
+            Assert.Contains(replyResource, bicep);
+            Assert.Contains("resource queue_my 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = {", bicep);
+            Assert.Contains("deadLetteringOnMessageExpiration: true", bicep);
+        }
     }
 
     public class CreateEmulatorConfigJson
@@ -326,6 +349,30 @@ public class AzureServiceBusOutputGeneratorTests
                 .GetString();
 
             Assert.Equal("PT30M", ttl);
+        }
+
+        [Fact]
+        public void WithReplyQueue_UsesPlainEmulatorDefaults()
+        {
+            var queues = new[]
+            {
+                new QueueDiscoveryQueue("my-reply-sender", "azure-service-bus", true, TimeSpan.FromMinutes(10), true, TimeSpan.FromMinutes(5), IsReplyQueue: true)
+            };
+
+            var json = AzureServiceBusOutputGenerator.CreateEmulatorConfigJson("testns", queues, []);
+            using var doc = JsonDocument.Parse(json);
+
+            var properties = doc.RootElement
+                .GetProperty("UserConfig")
+                .GetProperty("Namespaces")[0]
+                .GetProperty("Queues")[0]
+                .GetProperty("Properties");
+
+            Assert.False(properties.GetProperty("DeadLetteringOnMessageExpiration").GetBoolean());
+            Assert.Equal("PT1H", properties.GetProperty("DefaultMessageTimeToLive").GetString());
+            Assert.Equal("PT1M", properties.GetProperty("LockDuration").GetString());
+            Assert.Equal(10, properties.GetProperty("MaxDeliveryCount").GetInt32());
+            Assert.False(properties.GetProperty("RequiresSession").GetBoolean());
         }
 
         [Fact]

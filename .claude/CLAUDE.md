@@ -155,13 +155,15 @@ Every record carries the `ProviderName` it was dead-lettered on: ingestion is ke
 
 For event subscribers `QueueName` holds the topic/exchange name and `SubscriptionName` identifies the subscriber that dead-lettered the event. Requeuing re-publishes with `flowly-target-subscription`, so only the originating subscriber receives it.
 
+During outages, the dead letter ingestion, cleanup and health background services (and `DeadLetterBatchIngestor` / `DeadLetterIngestionHealthChecker`) log sparsely through the shared `RepeatedFailureLog` in core `Flowly`; cleanup runs its requeued and expired-pending steps independently, and health checking checks every queue and event subscription independently.
+
 ### Recurring Jobs
 
 Annotate with `[RecurringJob("description", "0 2 * * *")]`, inherit `RecurringJobHandler`. The scheduler polls every 5 seconds; execution uses session-based queues (`ExecutionLane`) to prevent parallel runs. A database or broker outage while the host runs does not end their loops or stop the host: the scheduler and `JobMaintenanceBackgroundService` log sparsely (`RepeatedFailureLog`) and continue, and the scheduler records each trigger in `Job.Triggered` with a conditional update before sending it (one trigger per due run across tracking hosts; a job with a recorded trigger younger than 5 minutes is not triggered again). Maintenance fails a `Started` run past its `MaxRunDuration` (default 30 minutes, failure kind `hung`) and a run whose first trigger (`Job.FirstTriggered`) is older than its `StartGracePeriod` (default 15 minutes, kind `missed`); both are set with `[RecurringJob(..., MaxRunMinutes, StartGraceMinutes)]` or `Configure`, and `Enabled = false` stops scheduling and failure detection for the job. `IJobTrackingService.RemoveRecurringJob` deletes an orphaned job. Details: `docs/ai/CONTEXT.md` ("Recurring Jobs").
 
 ### Queue Topology
 
-All handler registrations collect `DeferredQueueRegistration` singletons. `QueueManager` batches them and `IMessagingTopologyCreator` creates queues once at startup (providers without one, such as stream-only transports, are skipped). Conflicting settings for the same queue name throw `InvalidOperationException`.
+All handler and submitter registrations add `DeferredQueueRegistration` entries to their provider's `ProviderQueueManifest` (merging duplicates per provider; conflicting settings for the same queue name throw `InvalidOperationException`). At startup, `QueueRegistrarHostedService` validates cross-provider conflicts, resolves queue descriptions from each manifest, and invokes `IMessagingTopologyCreator` once per provider (providers without one, such as stream-only transports, are skipped).
 
 ## Testing Conventions
 

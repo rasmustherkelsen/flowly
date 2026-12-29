@@ -32,15 +32,17 @@ public sealed class SubmitterInstrumentation : ISubmitterInstrumentation, IDispo
 
     /// <inheritdoc />
     public Activity? StartSending(string queueName, string messagingSystem, string messageId)
-        => FlowlyInstrumentationConstants.StartProducerActivity(
-            $"flowly.send {queueName}",
-            ActivityKind.Producer,
-            [
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, queueName),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "publish"),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageId),
-            ]);
+        => !FlowlyInstrumentationConstants.ActivitySource.HasListeners()
+            ? null
+            : FlowlyInstrumentationConstants.StartProducerActivity(
+                $"flowly.send {queueName}",
+                ActivityKind.Producer,
+                [
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, queueName),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "publish"),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageId),
+                ]);
 
     /// <inheritdoc />
     public void RecordSent(string queueName, double durationMs)

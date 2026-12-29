@@ -7,8 +7,9 @@ namespace Flowly.Registration;
 /// <summary>
 ///     Registers queue descriptions into the DI service collection so that the topology creation and background services
 ///     can discover all queues required by the application. Transport providers and internal Flowly components call this
-///     interface when they need to ensure a queue exists at startup. The registered descriptions are later collected by
-///     the queue manager and passed to <see cref="IMessagingTopologyCreator.CreateTopology" />.
+///     interface when they need to ensure a queue exists at startup. The registered descriptions are accumulated per
+///     provider in <see cref="ProviderQueueManifest" /> and passed to
+///     <see cref="IMessagingTopologyCreator.CreateTopology" /> at startup.
 /// </summary>
 public interface IQueueRegistrar
 {

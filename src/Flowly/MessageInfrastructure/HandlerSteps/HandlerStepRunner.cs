@@ -11,6 +11,10 @@ internal sealed class HandlerStepRunner(IEnumerable<HandlerStepRegistration> reg
     private readonly ConcurrentDictionary<Type, Type[]> _stepTypesByMessageType = new();
     private Func<Type, Type[]>? _findMatchingStepTypes;
 
+    public bool HasMatchingSteps(object message)
+        => _registrations.Length > 0
+           && _stepTypesByMessageType.GetOrAdd(message.GetType(), _findMatchingStepTypes ??= FindMatchingStepTypes).Length > 0;
+
     public Task Run(
         object message,
         MessageProperties properties,
@@ -19,6 +23,11 @@ internal sealed class HandlerStepRunner(IEnumerable<HandlerStepRegistration> reg
         CancellationToken cancellationToken,
         HandlerStepDelegate handler)
     {
+        if (_registrations.Length == 0)
+        {
+            return handler();
+        }
+
         var stepTypes = _stepTypesByMessageType.GetOrAdd(message.GetType(), _findMatchingStepTypes ??= FindMatchingStepTypes);
 
         if (stepTypes.Length == 0)

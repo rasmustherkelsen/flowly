@@ -68,11 +68,14 @@ internal sealed class StreamPartitionRunner<TMessage, THandler>(
         await processor.StartProcessingMessages(stoppingToken);
         logger.LogInformation("{HandlerName} waiting for stream messages on queue '{QueueName}' partition {Partition}", handlerName, queueName, partition);
 
+        var batch = new List<IReceivedMessage<TMessage>>(Math.Min(Math.Max(1, maxMessagesBeforeProcessing), 256));
+
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                var batch = await AccumulateBatch(stoppingToken);
+                batch.Clear();
+                await AccumulateBatch(batch, stoppingToken);
                 if (batch.Count == 0) continue;
 
                 handlerInstrumentation.RecordReceived(handlerName, queueName, batch.Count);
@@ -159,12 +162,12 @@ internal sealed class StreamPartitionRunner<TMessage, THandler>(
         }
     }
 
-    private async Task<List<IReceivedMessage<TMessage>>> AccumulateBatch(CancellationToken stoppingToken)
+    private async Task AccumulateBatch(List<IReceivedMessage<TMessage>> batch, CancellationToken stoppingToken)
     {
-        var batch = new List<IReceivedMessage<TMessage>> { await _buffer.Reader.ReadAsync(stoppingToken) };
+        batch.Add(await _buffer.Reader.ReadAsync(stoppingToken));
 
         if (maxMessagesBeforeProcessing <= 1)
-            return batch;
+            return;
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         timeoutCts.CancelAfter(maxWaitTime);
@@ -172,24 +175,19 @@ internal sealed class StreamPartitionRunner<TMessage, THandler>(
         try
         {
             while (batch.Count < maxMessagesBeforeProcessing)
+            {
                 batch.Add(await _buffer.Reader.ReadAsync(timeoutCts.Token));
+            }
         }
         catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
         {
         }
-
-        return batch;
     }
 
     private async Task<Task?> ProcessBatch(IReadOnlyList<IReceivedMessage<TMessage>> batch, BatchProgress progress, CancellationToken stoppingToken)
     {
-        var links = batch
-            .Select(m => ActivityContextParser.Parse(m.Properties))
-            .Where(ctx => ctx != default)
-            .Select(ctx => new ActivityLink(ctx))
-            .ToList();
-
-        var sw = Stopwatch.StartNew();
+        var links = handlerInstrumentation.IsEnabled ? BuildActivityLinks(batch) : [];
+        var startTimestamp = Stopwatch.GetTimestamp();
         using var activity = handlerInstrumentation.StartHandling(handlerName, queueName, messagingSystem, batch[0].Properties, links);
 
         if (!progress.Handled)
@@ -207,7 +205,7 @@ internal sealed class StreamPartitionRunner<TMessage, THandler>(
         if (checkpointHalted is not null) return checkpointHalted;
 
         activity.MarkSucceeded();
-        handlerInstrumentation.RecordSucceeded(handlerName, queueName, sw.Elapsed.TotalMilliseconds, batch.Count);
+        handlerInstrumentation.RecordSucceeded(handlerName, queueName, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds, batch.Count);
         logger.LogInformation("{HandlerName} completed {Count} stream messages (partition {Partition})", handlerName, batch.Count, partition);
         return null;
     }
@@ -216,8 +214,36 @@ internal sealed class StreamPartitionRunner<TMessage, THandler>(
     {
         await using var scope = serviceScopeFactory.CreateAsyncScope();
         var messageHandler = scope.ServiceProvider.GetRequiredService<THandler>();
+        var bodies = new TMessage[batch.Count];
+        var properties = new MessageProperties[batch.Count];
 
-        await messageHandler.Handle(new MessageStreamContext<TMessage>(batch.Select(m => m.Body).ToList(), stoppingToken, partition, batch.Select(m => m.Properties).ToList()));
+        for (var i = 0; i < batch.Count; i++)
+        {
+            var item = batch[i];
+            bodies[i] = item.Body;
+            properties[i] = item.Properties;
+        }
+
+        await messageHandler.Handle(new MessageStreamContext<TMessage>(bodies, stoppingToken, partition, properties));
+    }
+
+    private static IReadOnlyList<ActivityLink> BuildActivityLinks(IReadOnlyList<IReceivedMessage<TMessage>> batch)
+    {
+        List<ActivityLink>? links = null;
+
+        for (var i = 0; i < batch.Count; i++)
+        {
+            var context = ActivityContextParser.Parse(batch[i].Properties);
+            if (context == default)
+            {
+                continue;
+            }
+
+            links ??= new List<ActivityLink>(batch.Count);
+            links.Add(new ActivityLink(context));
+        }
+
+        return links ?? (IReadOnlyList<ActivityLink>)[];
     }
 
     private async Task CompleteBatch(IReadOnlyList<IReceivedMessage<TMessage>> batch, BatchProgress progress, CancellationToken stoppingToken)

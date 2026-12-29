@@ -77,16 +77,6 @@ public class AddFlowlyExtensionTests
         }
 
         [Fact]
-        public void RegistersQueueManager()
-        {
-            var hostApplicationBuilder = new StubHostApplicationBuilder();
-
-            hostApplicationBuilder.AddFlowly<RecordingFlowlyConfiguration>();
-
-            Assert.Contains(hostApplicationBuilder.Services, s => s.ServiceType == typeof(IQueueManager));
-        }
-
-        [Fact]
         public void RegistersCrossProviderConflictValidator()
         {
             var hostApplicationBuilder = new StubHostApplicationBuilder();
@@ -406,7 +396,7 @@ public class AddFlowlyExtensionTests
             hostApplicationBuilder.AddFlowly(configureOptions: null, configure: _ => { });
 
             Assert.Contains(hostApplicationBuilder.Services, s => s.ServiceType == typeof(IMessageBusClientRegistry));
-            Assert.Contains(hostApplicationBuilder.Services, s => s.ServiceType == typeof(IQueueManager));
+            Assert.Contains(hostApplicationBuilder.Services, s => s.ServiceType == typeof(IQueueRegistrar));
         }
 
         [Fact]

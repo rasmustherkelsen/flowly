@@ -1,6 +1,6 @@
+using System.Runtime.InteropServices;
 using System.Security.Claims;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Logging;
@@ -50,7 +50,7 @@ internal sealed class ApiKeyAuthenticationHandler(
             return false;
 
         return CryptographicOperations.FixedTimeEquals(
-            Encoding.UTF8.GetBytes(providedKey),
-            Encoding.UTF8.GetBytes(configuredKey));
+            MemoryMarshal.AsBytes(providedKey.AsSpan()),
+            MemoryMarshal.AsBytes(configuredKey.AsSpan()));
     }
 }

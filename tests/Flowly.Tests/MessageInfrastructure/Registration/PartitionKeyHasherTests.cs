@@ -36,5 +36,17 @@ public class PartitionKeyHasherTests
 
             Assert.True(partitions.Count > 1);
         }
+
+        [Fact]
+        public void WithLongUnicodeKey_ReturnsDeterministicIndexWithinRange()
+        {
+            var longKey = string.Concat(Enumerable.Repeat("københavn-partition-key-", 20));
+
+            var first = PartitionKeyHasher.Resolve(longKey, 16);
+            var second = PartitionKeyHasher.Resolve(longKey, 16);
+
+            Assert.Equal(first, second);
+            Assert.InRange(first, 0, 15);
+        }
     }
 }

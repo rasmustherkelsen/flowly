@@ -11,7 +11,7 @@ internal static class JobSubmitValues
 
         ThrowIfBlankOrTooLong(correlationId, JobSubmitOptions.CorrelationIdMaxLength, "correlation id", paramName);
 
-        if (!correlationId.All(IsPrintableAscii))
+        if (!IsAllPrintableAscii(correlationId))
         {
             throw new ArgumentException("The job correlation id may only contain printable ASCII characters (space to '~').", paramName);
         }
@@ -26,7 +26,7 @@ internal static class JobSubmitValues
 
         ThrowIfBlankOrTooLong(submittedBy, JobSubmitOptions.SubmittedByMaxLength, "submitter", paramName);
 
-        if (submittedBy.Any(char.IsControl))
+        if (ContainsControlCharacter(submittedBy))
         {
             throw new ArgumentException("The job submitter may not contain control characters.", paramName);
         }
@@ -49,7 +49,7 @@ internal static class JobSubmitValues
     public static string? NullIfInvalidSubmittedBy(string? submittedBy) => submittedBy is not null && IsValidSubmittedBy(submittedBy) ? submittedBy : null;
 
     public static string? NullIfInvalidCorrelationId(string? correlationId)
-        => correlationId is not null && IsWithinLimits(correlationId, JobSubmitOptions.CorrelationIdMaxLength) && correlationId.All(IsPrintableAscii)
+        => correlationId is not null && IsWithinLimits(correlationId, JobSubmitOptions.CorrelationIdMaxLength) && IsAllPrintableAscii(correlationId)
             ? correlationId
             : null;
 
@@ -67,9 +67,33 @@ internal static class JobSubmitValues
     }
 
     private static bool IsValidSubmittedBy(string submittedBy)
-        => IsWithinLimits(submittedBy, JobSubmitOptions.SubmittedByMaxLength) && !submittedBy.Any(char.IsControl);
+        => IsWithinLimits(submittedBy, JobSubmitOptions.SubmittedByMaxLength) && !ContainsControlCharacter(submittedBy);
 
     private static bool IsWithinLimits(string value, int maxLength) => !string.IsNullOrWhiteSpace(value) && value.Length <= maxLength;
 
-    private static bool IsPrintableAscii(char character) => character is >= ' ' and <= '~';
+    private static bool IsAllPrintableAscii(string value)
+    {
+        foreach (var character in value.AsSpan())
+        {
+            if (character is < ' ' or > '~')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ContainsControlCharacter(string value)
+    {
+        foreach (var character in value.AsSpan())
+        {
+            if (char.IsControl(character))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

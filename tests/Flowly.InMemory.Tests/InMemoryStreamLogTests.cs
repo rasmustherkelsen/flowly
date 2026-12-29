@@ -243,5 +243,27 @@ public class InMemoryStreamLogTests
 
             Assert.Equal(2, log.TailOffset - log.BaseOffset);
         }
+
+        [Fact]
+        public void WithManyEvictions_CompactsInternalBufferAndPreservesOffsets()
+        {
+            var body = new string('x', 100);
+            var retention = new StreamRetentionSettings(MaxAgeSeconds: null, MaxLengthBytes: 250);
+            var log = new InMemoryStreamLog(retention, referencePassingEnabled: false);
+
+            for (var i = 0; i < 150; i++)
+            {
+                log.Append(new InMemoryEnvelope(i.ToString(), body, [], DateTimeOffset.UtcNow));
+            }
+
+            Assert.Equal(148, log.BaseOffset);
+            Assert.Equal(150, log.TailOffset);
+
+            var remaining = log.ReadFrom(0, out var nextOffset);
+            Assert.Equal(2, remaining.Count);
+            Assert.Equal("148", remaining[0].MessageId);
+            Assert.Equal("149", remaining[1].MessageId);
+            Assert.Equal(150, nextOffset);
+        }
     }
 }

@@ -30,7 +30,7 @@ backendProcessor
 
 ## Message Time to Live
 
-Queues and topics get the time to live configured in Flowly (`[DefaultMessageTimeToLive]`, 1 day by default; Flowly's internal job state queues ask for 14 days). When the Service Bus resource runs as the emulator (`RunAsEmulator`), a longer time to live is capped at 1 hour, the emulator's maximum; this happens when the AppHost starts, so `RunAsEmulator` may be called before or after `AddFlowly`. A real Azure Service Bus namespace keeps the configured value.
+Queues and topics get the time to live configured in Flowly (`[DefaultMessageTimeToLive]`, 1 day by default; Flowly's internal job state queues ask for 14 days). Call reply queues are registered without Flowly's queue property overrides so they keep the broker defaults. When the Service Bus resource runs as the emulator (`RunAsEmulator`), a longer time to live is capped at 1 hour, the emulator's maximum; this happens when the AppHost starts, so `RunAsEmulator` may be called before or after `AddFlowly`. A real Azure Service Bus namespace keeps the configured value.
 
 ## RPC Call Handlers (AddCallSubmitter)
 

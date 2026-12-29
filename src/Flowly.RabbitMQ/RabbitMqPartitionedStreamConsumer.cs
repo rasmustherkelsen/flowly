@@ -616,44 +616,19 @@ internal sealed class RabbitMqPartitionedStreamConsumer<TMessage> : IPartitioned
         string queueName,
         int partition) : IMessageBusProcessor<TMessage>
     {
-        private readonly List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> _messageHandlers = [];
-        private readonly List<Func<ErrorDetails, Task>> _errorHandlers = [];
-        private readonly Lock _handlersLock = new();
+        private readonly AsyncEventHandlerList<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> _messageHandlers = new();
+        private readonly AsyncEventHandlerList<Func<ErrorDetails, Task>> _errorHandlers = new();
 
         public event Func<IReceivedMessage<TMessage>, CancellationToken, Task> ProcessMessage
         {
-            add
-            {
-                lock (_handlersLock)
-                {
-                    _messageHandlers.Add(value);
-                }
-            }
-            remove
-            {
-                lock (_handlersLock)
-                {
-                    _messageHandlers.Remove(value);
-                }
-            }
+            add => _messageHandlers.Add(value);
+            remove => _messageHandlers.Remove(value);
         }
 
         public event Func<ErrorDetails, Task> ProcessError
         {
-            add
-            {
-                lock (_handlersLock)
-                {
-                    _errorHandlers.Add(value);
-                }
-            }
-            remove
-            {
-                lock (_handlersLock)
-                {
-                    _errorHandlers.Remove(value);
-                }
-            }
+            add => _errorHandlers.Add(value);
+            remove => _errorHandlers.Remove(value);
         }
 
         public Task StartProcessingMessages(CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -672,32 +647,24 @@ internal sealed class RabbitMqPartitionedStreamConsumer<TMessage> : IPartitioned
 
         public async Task Dispatch(Message message, long offset)
         {
-            List<Func<IReceivedMessage<TMessage>, CancellationToken, Task>> handlers;
-            lock (_handlersLock)
-            {
-                handlers = [.._messageHandlers];
-            }
-
             try
             {
                 var received = new RabbitMqPartitionedReceivedMessage(message, offset);
 
-                foreach (var handler in handlers)
+                foreach (var handler in _messageHandlers.Snapshot)
+                {
                     await handler(received, CancellationToken.None);
+                }
             }
             catch (Exception e)
             {
                 logger.LogError(e, "Error dispatching a stream message on queue '{QueueName}' partition {Partition}", queueName, partition);
 
-                List<Func<ErrorDetails, Task>> errorHandlers;
-                lock (_handlersLock)
-                {
-                    errorHandlers = [.._errorHandlers];
-                }
-
                 var error = new ErrorDetails(e, queueName);
-                foreach (var errorHandler in errorHandlers)
+                foreach (var errorHandler in _errorHandlers.Snapshot)
+                {
                     await errorHandler(error);
+                }
             }
         }
     }
@@ -733,7 +700,7 @@ internal sealed class RabbitMqPartitionedStreamConsumer<TMessage> : IPartitioned
             {
                 int i => i,
                 long l => (int)l,
-                byte[] b => int.TryParse(Encoding.UTF8.GetString(b), out var parsed) ? parsed : 0,
+                byte[] b => Utf8HeaderParser.TryParseInt32(b, out var parsed) ? parsed : 0,
                 _ => 0
             };
         }

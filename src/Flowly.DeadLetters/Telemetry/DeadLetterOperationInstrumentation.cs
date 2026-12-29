@@ -19,6 +19,11 @@ internal sealed class DeadLetterOperationInstrumentation : IDeadLetterOperationI
 
     public Activity? StartRequeue(string queueName, string messageId, ActivityContext originalContext)
     {
+        if (!FlowlyInstrumentationConstants.ActivitySource.HasListeners())
+        {
+            return null;
+        }
+
         var links = originalContext != default ? new[] { new ActivityLink(originalContext) } : null;
 
         return FlowlyInstrumentationConstants.StartProducerActivity(
@@ -33,6 +38,11 @@ internal sealed class DeadLetterOperationInstrumentation : IDeadLetterOperationI
 
     public Activity? StartDiscard(string queueName, string messageId, ActivityContext originalContext)
     {
+        if (!FlowlyInstrumentationConstants.ActivitySource.HasListeners())
+        {
+            return null;
+        }
+
         var links = originalContext != default ? new[] { new ActivityLink(originalContext) } : null;
 
         return FlowlyInstrumentationConstants.StartProducerActivity(

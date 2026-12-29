@@ -46,6 +46,15 @@ internal static class QueueDiscoveryRunner
             {
                 if (queueDefinitions.TryGetValue(queueDefinition.Name, out var existing))
                 {
+                    if (existing.IsReplyQueue != queueDefinition.IsReplyQueue)
+                    {
+                        throw new InvalidOperationException(
+                            $"Conflicting queue setting 'IsReplyQueue' for queue '{queueDefinition.Name}'.");
+                    }
+
+                    if (existing.IsReplyQueue)
+                        continue;
+
                     if (existing.DefaultMessageTimeToLive != queueDefinition.DefaultMessageTimeToLive)
                     {
                         throw new InvalidOperationException(

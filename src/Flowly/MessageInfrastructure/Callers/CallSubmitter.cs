@@ -22,6 +22,11 @@ internal class CallSubmitter<TMessage, TReturn>(
     {
         CustomMessageProperties.Validate(customProperties, nameof(customProperties));
 
+        if (!sendStepRunner.HasMatchingSteps(message))
+        {
+            return await SubmitCore(message, cancellationToken, customProperties);
+        }
+
         TReturn? response = null;
 
         await sendStepRunner.Run(message, cancellationToken, async () => response = await SubmitCore(message, cancellationToken, customProperties));
@@ -36,7 +41,7 @@ internal class CallSubmitter<TMessage, TReturn>(
         var client = clientRegistry.GetClient(providerName);
         var correlationId = Guid.NewGuid().ToString();
         var messageId = Guid.NewGuid().ToString();
-        var sw = Stopwatch.StartNew();
+        var startTimestamp = Stopwatch.GetTimestamp();
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(timeout);
@@ -58,7 +63,7 @@ internal class CallSubmitter<TMessage, TReturn>(
             var response = await responseTask;
 
             activity.MarkSucceeded();
-            callerInstrumentation.RecordSucceeded(callQueueName, sw.Elapsed.TotalMilliseconds);
+            callerInstrumentation.RecordSucceeded(callQueueName, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
 
             return response;
         }

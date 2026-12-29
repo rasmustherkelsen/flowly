@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Flowly.DeadLetters.BackgroundServices;
 using Flowly.DeadLetters.Repositories;
 using Flowly.DeadLetters.Telemetry;
@@ -40,8 +39,7 @@ internal class DeadLetterService(
             ReplacementMessageBodyValidator.Validate(deadLetter.MessageBody, replacementMessageBody);
         }
 
-        var rawProperties = JsonSerializer.Deserialize<Dictionary<string, object>>(deadLetter.MessageProperties) ?? [];
-        var applicationProperties = DeadLetterPropertiesConverter.ConvertProperties(rawProperties);
+        var applicationProperties = DeadLetterPropertiesConverter.DeserializeProperties(deadLetter.MessageProperties);
 
         applicationProperties.Remove(FlowlyMessageProperties.RetryCount);
 

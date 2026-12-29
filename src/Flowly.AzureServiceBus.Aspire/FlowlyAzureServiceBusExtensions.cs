@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
@@ -59,7 +60,8 @@ public static class FlowlyAzureServiceBusExtensions
     ///     <para>
     ///         Queues, topics, and subscriptions get the time to live configured in Flowly
     ///         (<see cref="DefaultMessageTimeToLiveAttribute" />, 1 day by default), and subscriptions are configured with
-    ///         Flowly's targeted SQL filter rule. When the Service Bus resource runs as the emulator (<c>RunAsEmulator</c>,
+    ///         Flowly's targeted SQL filter rule. Call reply queues are registered without Flowly's queue property overrides
+    ///         so they keep the broker defaults. When the Service Bus resource runs as the emulator (<c>RunAsEmulator</c>,
     ///         whether called before or after this method), a time to live longer than one hour is capped at one hour when the
     ///         application starts, because the emulator does not accept a longer one. A real Azure Service Bus namespace keeps
     ///         the configured value.
@@ -117,14 +119,18 @@ public static class FlowlyAzureServiceBusExtensions
                 continue;
 
             var queueBuilder = serviceBus
-                .AddServiceBusQueue(CreateResourceName(serviceBus, QueueKind, queue.QueueName), queueName: queue.QueueName)
-                .WithProperties(q =>
+                .AddServiceBusQueue(CreateResourceName(serviceBus, QueueKind, queue.QueueName), queueName: queue.QueueName);
+
+            if (!queue.IsReplyQueue)
+            {
+                queueBuilder.WithProperties(q =>
                 {
                     q.LockDuration = queue.LockDuration ?? TimeSpan.FromMinutes(5);
                     q.DefaultMessageTimeToLive = queue.DefaultMessageTimeToLive ?? TimeSpan.FromDays(1);
                     q.DeadLetteringOnMessageExpiration = queue.DeadLetterOnMessageExpiration ?? true;
                     q.RequiresSession = queue.RequiresSession;
                 });
+            }
 
             annotation.Add(queueBuilder);
         }
@@ -252,10 +258,36 @@ public static class FlowlyAzureServiceBusExtensions
         if (sanitizedName.Length <= MaxResourceNameLength && !alwaysAppendHash)
             return sanitizedName;
 
-        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(uniquenessKey)).AsSpan(0, ResourceNameHashByteCount));
+        Span<byte> hashBytes = stackalloc byte[SHA256.HashSizeInBytes];
+        ComputeUtf8Sha256(uniquenessKey, hashBytes);
+        var hash = Convert.ToHexStringLower(hashBytes[..ResourceNameHashByteCount]);
         var prefixLength = Math.Min(sanitizedName.Length, MaxResourceNameLength - hash.Length - 1);
 
-        return $"{sanitizedName[..prefixLength].TrimEnd('-')}-{hash}";
+        return $"{sanitizedName.AsSpan(0, prefixLength).TrimEnd('-')}-{hash}";
+    }
+
+    private static void ComputeUtf8Sha256(string value, Span<byte> destination)
+    {
+        var maxByteCount = Encoding.UTF8.GetMaxByteCount(value.Length);
+
+        if (maxByteCount <= 256)
+        {
+            Span<byte> stackBuffer = stackalloc byte[256];
+            var written = Encoding.UTF8.GetBytes(value.AsSpan(), stackBuffer);
+            SHA256.HashData(stackBuffer[..written], destination);
+            return;
+        }
+
+        var rented = ArrayPool<byte>.Shared.Rent(maxByteCount);
+        try
+        {
+            var written = Encoding.UTF8.GetBytes(value.AsSpan(), rented);
+            SHA256.HashData(rented.AsSpan(0, written), destination);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
     private static bool IsValidResourceName(string name)

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -8,11 +9,13 @@ namespace Flowly.RabbitMQ;
 
 internal class RabbitMqEventPublisher(string exchangeName, IChannel channel, long? maxMessageSizeBytes) : IMessageBusSender, IAsyncDisposable
 {
+    private static readonly IDictionary<string, object?> EmptyHeaders = FrozenDictionary<string, object?>.Empty;
+
     private readonly SemaphoreSlim _semaphore = new(1, 1);
 
     public async Task SendMessage<TMessage>(TMessage message, MessageProperties messageProperties, CancellationToken cancellationToken = default)
     {
-        var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message));
+        var body = JsonSerializer.SerializeToUtf8Bytes(message);
         await Publish(body, messageProperties, cancellationToken);
     }
 
@@ -23,21 +26,27 @@ internal class RabbitMqEventPublisher(string exchangeName, IChannel channel, lon
 
     public async Task SendRawMessage(string rawBody, IReadOnlyDictionary<string, object> applicationProperties, CancellationToken cancellationToken = default)
     {
-        var body = Encoding.UTF8.GetBytes(rawBody);
+        ValidateMessageSize(Encoding.UTF8.GetByteCount(rawBody));
 
-        ValidateMessageSize(body.Length);
+        var body = Encoding.UTF8.GetBytes(rawBody);
+        var headers = new Dictionary<string, object?>(applicationProperties.Count + 2);
+
+        foreach (var (key, value) in applicationProperties)
+        {
+            headers[key] = value;
+        }
+
+        if (Activity.Current?.Id is { } traceparent)
+            headers["traceparent"] = traceparent;
+
+        if (Activity.Current?.TraceStateString is { Length: > 0 } tracestate)
+            headers["tracestate"] = tracestate;
 
         var props = new BasicProperties
         {
             DeliveryMode = DeliveryModes.Persistent,
-            Headers = applicationProperties.ToDictionary(k => k.Key, v => (object?)v.Value)
+            Headers = headers
         };
-
-        if (Activity.Current?.Id is { } traceparent)
-            props.Headers["traceparent"] = traceparent;
-
-        if (Activity.Current?.TraceStateString is { Length: > 0 } tracestate)
-            props.Headers["tracestate"] = tracestate;
 
         await _semaphore.WaitAsync(cancellationToken);
         try
@@ -60,38 +69,43 @@ internal class RabbitMqEventPublisher(string exchangeName, IChannel channel, lon
     {
         ValidateMessageSize(body.Length);
 
-        var props = new BasicProperties
-        {
-            DeliveryMode = DeliveryModes.Persistent,
-            Headers = new Dictionary<string, object?>()
-        };
+        Dictionary<string, object?>? headers = null;
 
-        foreach (var (key, value) in messageProperties.CustomProperties)
+        if (messageProperties.CustomProperties.Count > 0)
         {
-            props.Headers[key] = value;
+            headers = new Dictionary<string, object?>(messageProperties.CustomProperties.Count + 4);
+            foreach (var (key, value) in messageProperties.CustomProperties)
+            {
+                headers[key] = value;
+            }
         }
 
-        props.MessageId = !string.IsNullOrEmpty(messageProperties.MessageId)
-            ? messageProperties.MessageId
-            : Guid.NewGuid().ToString();
-
-        if (!string.IsNullOrEmpty(messageProperties.CorrelationId))
-            props.CorrelationId = messageProperties.CorrelationId;
-
         if (messageProperties.RetryCount > 0)
-            props.Headers[FlowlyMessageProperties.RetryCount] = messageProperties.RetryCount;
+            (headers ??= new Dictionary<string, object?>())[FlowlyMessageProperties.RetryCount] = messageProperties.RetryCount;
 
         if (messageProperties.ScheduledEnqueueTime.HasValue)
         {
             var delay = messageProperties.ScheduledEnqueueTime.Value - DateTimeOffset.UtcNow;
-            props.Headers[FlowlyMessageProperties.ScheduledEnqueueTime] = (long)Math.Max(0, delay.TotalMilliseconds);
+            (headers ??= new Dictionary<string, object?>())[FlowlyMessageProperties.ScheduledEnqueueTime] = (long)Math.Max(0, delay.TotalMilliseconds);
         }
 
         if (Activity.Current?.Id is { } traceparent)
-            props.Headers["traceparent"] = traceparent;
+            (headers ??= new Dictionary<string, object?>())["traceparent"] = traceparent;
 
         if (Activity.Current?.TraceStateString is { Length: > 0 } tracestate)
-            props.Headers["tracestate"] = tracestate;
+            (headers ??= new Dictionary<string, object?>())["tracestate"] = tracestate;
+
+        var props = new BasicProperties
+        {
+            DeliveryMode = DeliveryModes.Persistent,
+            Headers = headers ?? EmptyHeaders,
+            MessageId = !string.IsNullOrEmpty(messageProperties.MessageId)
+                ? messageProperties.MessageId
+                : Guid.NewGuid().ToString()
+        };
+
+        if (!string.IsNullOrEmpty(messageProperties.CorrelationId))
+            props.CorrelationId = messageProperties.CorrelationId;
 
         await _semaphore.WaitAsync(cancellationToken);
         try

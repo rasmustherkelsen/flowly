@@ -26,18 +26,20 @@ internal sealed class EventHandlerInstrumentation : IEventHandlerInstrumentation
     public bool IsEnabled => true;
 
     public Activity? StartHandling(string handlerName, string topicName, string messagingSystem, MessageProperties messageProperties, ActivityContext parentContext = default)
-        => FlowlyInstrumentationConstants.ActivitySource.StartActivity(
-            $"flowly.event.handle {topicName}",
-            ActivityKind.Consumer,
-            parentContext,
-            [
-                new KeyValuePair<string, object?>("handler", handlerName),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, topicName),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "process"),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageProperties.MessageId),
-                new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageConversationId, messageProperties.CorrelationId),
-            ]);
+        => !FlowlyInstrumentationConstants.ActivitySource.HasListeners()
+            ? null
+            : FlowlyInstrumentationConstants.ActivitySource.StartActivity(
+                $"flowly.event.handle {topicName}",
+                ActivityKind.Consumer,
+                parentContext,
+                [
+                    new KeyValuePair<string, object?>("handler", handlerName),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingSystem, messagingSystem),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingDestinationName, topicName),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingOperationType, "process"),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageId, messageProperties.MessageId),
+                    new KeyValuePair<string, object?>(FlowlyInstrumentationConstants.MessagingMessageConversationId, messageProperties.CorrelationId),
+                ]);
 
     public void RecordReceived(string handlerName, string topicName, long count = 1)
         => _received.Add(count, new TagList { { "handler", handlerName }, { FlowlyInstrumentationConstants.MessagingDestinationName, topicName } });

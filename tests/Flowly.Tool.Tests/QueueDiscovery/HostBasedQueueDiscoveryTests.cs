@@ -101,5 +101,130 @@ public class HostBasedQueueDiscoveryTests
                 File.Delete(tempFile);
             }
         }
+
+        [Fact]
+        public void WithReplyQueueEntry_PreservesIsReplyQueueTrue()
+        {
+            var tempFile = Path.GetTempFileName();
+
+            try
+            {
+                var json = JsonSerializer.Serialize(new
+                {
+                    Queues = new[]
+                    {
+                        new
+                        {
+                            QueueName = "my-reply-sender",
+                            ProviderName = "azure-service-bus",
+                            IsPrimary = true,
+                            RequiresSession = false,
+                            DefaultMessageTimeToLive = (string?)null,
+                            DeadLetterOnMessageExpiration = (bool?)null,
+                            LockDuration = (string?)null,
+                            IsReplyQueue = true
+                        }
+                    },
+                    Events = Array.Empty<object>()
+                });
+
+                File.WriteAllText(tempFile, json);
+
+                var (queues, _) = HostBasedQueueDiscovery.ParseOutput(tempFile, null);
+
+                var queue = Assert.Single(queues);
+                Assert.Equal("my-reply-sender", queue.Name);
+                Assert.True(queue.IsReplyQueue);
+            }
+            finally
+            {
+                File.Delete(tempFile);
+            }
+        }
+
+        [Fact]
+        public void WithoutIsReplyQueueProperty_DefaultsIsReplyQueueToFalse()
+        {
+            var tempFile = Path.GetTempFileName();
+
+            try
+            {
+                var json = JsonSerializer.Serialize(new
+                {
+                    Queues = new[]
+                    {
+                        new
+                        {
+                            QueueName = "orders",
+                            ProviderName = "azure-service-bus",
+                            IsPrimary = true,
+                            RequiresSession = false,
+                            DefaultMessageTimeToLive = (string?)null,
+                            DeadLetterOnMessageExpiration = (bool?)null,
+                            LockDuration = (string?)null
+                        }
+                    },
+                    Events = Array.Empty<object>()
+                });
+
+                File.WriteAllText(tempFile, json);
+
+                var (queues, _) = HostBasedQueueDiscovery.ParseOutput(tempFile, null);
+
+                var queue = Assert.Single(queues);
+                Assert.False(queue.IsReplyQueue);
+            }
+            finally
+            {
+                File.Delete(tempFile);
+            }
+        }
+
+        [Fact]
+        public void WithConflictingIsReplyQueueEntries_ThrowsInvalidOperationException()
+        {
+            var tempFile = Path.GetTempFileName();
+
+            try
+            {
+                var json = JsonSerializer.Serialize(new
+                {
+                    Queues = new[]
+                    {
+                        new
+                        {
+                            QueueName = "shared-name",
+                            ProviderName = "azure-service-bus",
+                            IsPrimary = true,
+                            RequiresSession = false,
+                            DefaultMessageTimeToLive = (string?)null,
+                            DeadLetterOnMessageExpiration = (bool?)null,
+                            LockDuration = (string?)null,
+                            IsReplyQueue = true
+                        },
+                        new
+                        {
+                            QueueName = "shared-name",
+                            ProviderName = "azure-service-bus",
+                            IsPrimary = true,
+                            RequiresSession = false,
+                            DefaultMessageTimeToLive = (string?)null,
+                            DeadLetterOnMessageExpiration = (bool?)null,
+                            LockDuration = (string?)null,
+                            IsReplyQueue = false
+                        }
+                    },
+                    Events = Array.Empty<object>()
+                });
+
+                File.WriteAllText(tempFile, json);
+
+                Assert.Throws<InvalidOperationException>(() => HostBasedQueueDiscovery.ParseOutput(tempFile, null));
+            }
+            finally
+            {
+                File.Delete(tempFile);
+            }
+        }
     }
 }

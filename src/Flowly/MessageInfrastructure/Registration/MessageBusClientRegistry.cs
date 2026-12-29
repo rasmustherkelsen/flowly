@@ -6,9 +6,10 @@ internal sealed class MessageBusClientRegistry : IMessageBusClientRegistry
 {
     private readonly Dictionary<string, (ITransportClient Client, RegisteredTransport Transport)> _entries
         = new(ProviderNames.Comparer);
+    private readonly List<RegisteredTransport> _transports = [];
+    private string? _primaryProviderName;
 
-    public string PrimaryProviderName => _entries.Values
-                                             .FirstOrDefault(e => e.Transport.IsPrimary).Transport?.Name
+    public string PrimaryProviderName => _primaryProviderName
                                          ?? throw new InvalidOperationException(DescribeMissingPrimary());
 
     public void Register(string providerName, IMessageBusClient client, bool? createTopologyOverride)
@@ -19,8 +20,16 @@ internal sealed class MessageBusClientRegistry : IMessageBusClientRegistry
         if (_entries.TryGetValue(providerName, out var existing))
             throw new InvalidOperationException(DescribeDuplicate(providerName, existing.Transport.Name));
 
-        var isPrimary = client is IMessageBusClient && !_entries.Values.Any(e => e.Transport.IsPrimary);
-        _entries[providerName] = (client, new RegisteredTransport(providerName, isPrimary, createTopologyOverride));
+        var isPrimary = client is IMessageBusClient && _primaryProviderName is null;
+        var transport = new RegisteredTransport(providerName, isPrimary, createTopologyOverride);
+
+        _entries[providerName] = (client, transport);
+        _transports.Add(transport);
+
+        if (isPrimary)
+        {
+            _primaryProviderName = providerName;
+        }
     }
 
     public IMessageBusClient GetClient(string providerName)
@@ -43,10 +52,7 @@ internal sealed class MessageBusClientRegistry : IMessageBusClientRegistry
         return _entries.ContainsKey(providerName);
     }
 
-    public IReadOnlyList<RegisteredTransport> GetAll()
-    {
-        return _entries.Values.Select(e => e.Transport).ToList();
-    }
+    public IReadOnlyList<RegisteredTransport> GetAll() => _transports;
 
     private static string DescribeDuplicate(string providerName, string registeredName)
         => registeredName == providerName

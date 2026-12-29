@@ -60,5 +60,27 @@ public class ReplacementMessageBodyValidatorTests
         {
             Assert.Throws<InvalidReplacementMessageBodyException>(() => ReplacementMessageBodyValidator.Validate("42", "forty-two"));
         }
+
+        [Fact]
+        public void WithJsonStoredBodyAndTrailingGarbageReplacement_Throws()
+        {
+            Assert.Throws<InvalidReplacementMessageBodyException>(() => ReplacementMessageBodyValidator.Validate("""{"a":1}""", """{"a":2} extra"""));
+        }
+
+        [Fact]
+        public void WithLargeValidJsonReplacement_Succeeds()
+        {
+            var largeJson = $"{{\"data\":\"{new string('x', 4096)}\"}}";
+
+            ReplacementMessageBodyValidator.Validate("""{"a":1}""", largeJson);
+        }
+
+        [Fact]
+        public void WithLargeInvalidJsonReplacement_Throws()
+        {
+            var largeInvalidJson = $"{{\"data\":\"{new string('x', 4096)}\"";
+
+            Assert.Throws<InvalidReplacementMessageBodyException>(() => ReplacementMessageBodyValidator.Validate("""{"a":1}""", largeInvalidJson));
+        }
     }
 }

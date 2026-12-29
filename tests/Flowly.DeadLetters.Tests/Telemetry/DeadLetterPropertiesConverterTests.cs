@@ -159,4 +159,24 @@ public class DeadLetterPropertiesConverterTests
             Assert.Empty(result);
         }
     }
+
+    public class DeserializeProperties
+    {
+        [Fact]
+        public void DeserializesPrimitiveAndComplexValuesInSinglePass()
+        {
+            var json = """{"source":"orders-api","priority":42,"bigNumber":9999999999,"ratio":1.5,"isUrgent":true,"isArchived":false,"empty":null,"tags":["a","b"]}""";
+
+            var result = DeadLetterPropertiesConverter.DeserializeProperties(json);
+
+            Assert.Equal("orders-api", result["source"]);
+            Assert.Equal(42, result["priority"]);
+            Assert.Equal(9999999999L, result["bigNumber"]);
+            Assert.Equal(1.5, result["ratio"]);
+            Assert.Equal(true, result["isUrgent"]);
+            Assert.Equal(false, result["isArchived"]);
+            Assert.Null(result["empty"]);
+            Assert.Contains("a", result["tags"].ToString());
+        }
+    }
 }

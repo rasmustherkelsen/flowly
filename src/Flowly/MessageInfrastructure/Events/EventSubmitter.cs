@@ -18,12 +18,14 @@ internal class EventSubmitter<TEvent>(
     {
         CustomMessageProperties.Validate(customProperties, nameof(customProperties));
 
-        return sendStepRunner.Run(@event!, cancellationToken, () => RaiseCore(@event, cancellationToken, customProperties));
+        return sendStepRunner.HasMatchingSteps(@event!)
+            ? sendStepRunner.Run(@event!, cancellationToken, () => RaiseCore(@event, cancellationToken, customProperties))
+            : RaiseCore(@event, cancellationToken, customProperties);
     }
 
     private async Task RaiseCore(TEvent @event, CancellationToken cancellationToken, IReadOnlyDictionary<string, string>? customProperties)
     {
-        var sw = Stopwatch.StartNew();
+        var startTimestamp = Stopwatch.GetTimestamp();
         var client = clientRegistry.GetTransportClient(providerName);
         var eventCapableClient = client.Require<IEventCapableMessageBusClient>(providerName);
 
@@ -38,7 +40,7 @@ internal class EventSubmitter<TEvent>(
             await publisher.SendMessage(@event, new MessageProperties(messageId, string.Empty) { CustomProperties = customProperties ?? CustomMessageProperties.Empty },
                 cancellationToken);
             activity.MarkSucceeded();
-            publisherInstrumentation.RecordRaised(topicName, sw.Elapsed.TotalMilliseconds);
+            publisherInstrumentation.RecordRaised(topicName, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
         }
         catch
         {
