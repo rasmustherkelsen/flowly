@@ -83,6 +83,9 @@ internal class RabbitMqEventPublisher(string exchangeName, IChannel channel, lon
         if (messageProperties.RetryCount > 0)
             (headers ??= new Dictionary<string, object?>())[FlowlyMessageProperties.RetryCount] = messageProperties.RetryCount;
 
+        if (!string.IsNullOrEmpty(messageProperties.RequeuedDeadLetterId))
+            (headers ??= new Dictionary<string, object?>())[FlowlyMessageProperties.RequeuedDeadLetterId] = messageProperties.RequeuedDeadLetterId;
+
         if (messageProperties.ScheduledEnqueueTime.HasValue)
         {
             var delay = messageProperties.ScheduledEnqueueTime.Value - DateTimeOffset.UtcNow;

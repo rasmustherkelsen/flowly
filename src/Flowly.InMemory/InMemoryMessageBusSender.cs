@@ -74,6 +74,9 @@ internal class InMemoryMessageBusSender(
         if (messageProperties.SubmittedBy is { } submittedBy)
             props[FlowlyMessageProperties.SubmittedBy] = submittedBy;
 
+        if (!string.IsNullOrEmpty(messageProperties.RequeuedDeadLetterId))
+            props[FlowlyMessageProperties.RequeuedDeadLetterId] = messageProperties.RequeuedDeadLetterId;
+
         if (messageProperties.Traceparent is { } tp)
             props["traceparent"] = tp;
         else if (Activity.Current?.Id is { } actTp)

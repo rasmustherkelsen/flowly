@@ -1,16 +1,26 @@
 using Flowly.DeadLetters;
 using Flowly.DeadLetters.BackgroundServices;
 using Flowly.DeadLetters.DatabaseModel;
+using Flowly.DeadLetters.MessageHandlers;
 using Flowly.DeadLetters.Repositories;
 using Flowly.DeadLetters.Services;
 using Flowly.DeadLetters.Telemetry;
+using Flowly.MessageInfrastructure;
+using Flowly.MessageInfrastructure.BackgroundServices;
+using Flowly.MessageInfrastructure.DeadLetters;
+using Flowly.MessageInfrastructure.HandlerSteps;
+using Flowly.MessageInfrastructure.MessageHandlingStrategies;
 using Flowly.MessageInfrastructure.Model;
+using Flowly.MessageInfrastructure.Receivers;
 using Flowly.MessageInfrastructure.Registration;
+using Flowly.MessageInfrastructure.Telemetry;
+using Flowly.Registration;
 using Flowly.Transport;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Flowly;
 
@@ -54,6 +64,7 @@ public static class DeadLetterTrackingRegistrationExtensions
         flowlyBuilder.Services.AddSingleton<DeadLetterGaugeMetrics>();
         flowlyBuilder.Services.TryAddSingleton<IDeadLetterEvents, DeadLetterEvents>();
         flowlyBuilder.Services.AddHostedService<DeadLetterMetricsBackgroundService>();
+        flowlyBuilder.Services.AddScoped<MessageHandler<FlowlysysDeadLetterRequeueSucceededMessage>, DeadLetterRequeueSucceededHandler>();
 
         flowlyBuilder.Services.TryAddSingleton<IDeadLetterOperationInstrumentation>(sp =>
         {
@@ -70,6 +81,8 @@ public static class DeadLetterTrackingRegistrationExtensions
                 ? new DeadLetterCleanupInstrumentation()
                 : new NullDeadLetterCleanupInstrumentation();
         });
+
+        RegisterRequeueCompletionProcessorsForRegisteredProviders(flowlyBuilder);
 
         return flowlyBuilder;
     }
@@ -97,6 +110,7 @@ public static class DeadLetterTrackingRegistrationExtensions
             return builder;
 
         AddQueueIngestion(builder.Services, new DeadLetterIngestionSettings(queueName, providerName));
+        EnsureRequeueCompletionProcessor(builder, providerName);
 
         return builder;
     }
@@ -132,6 +146,7 @@ public static class DeadLetterTrackingRegistrationExtensions
             return builder;
 
         AddEventSubscriptionIngestion(builder.Services, new EventSubscriptionDeadLetterIngestionSettings(topicName, subscriptionName, providerName));
+        EnsureRequeueCompletionProcessor(builder, providerName);
 
         return builder;
     }
@@ -162,6 +177,7 @@ public static class DeadLetterTrackingRegistrationExtensions
             return flowlyBuilder;
 
         AddQueueIngestion(flowlyBuilder.Services, new DeadLetterIngestionSettings(queueName, providerName));
+        EnsureRequeueCompletionProcessor(flowlyBuilder, providerName);
 
         return flowlyBuilder;
     }
@@ -206,5 +222,73 @@ public static class DeadLetterTrackingRegistrationExtensions
         services.AddSingleton<IHostedService>(sp => ActivatorUtilities.CreateInstance<EventSubscriptionDeadLetterIngestionBackgroundService>(sp, settings));
     }
 
+    private static void RegisterRequeueCompletionProcessorsForRegisteredProviders(IFlowlyBuilder flowlyBuilder)
+    {
+        var registry = flowlyBuilder.Services
+            .Where(s => s.ServiceType == typeof(IMessageBusClientRegistry))
+            .Select(s => s.ImplementationInstance)
+            .OfType<IMessageBusClientRegistry>()
+            .FirstOrDefault();
+
+        if (registry is null)
+            return;
+
+        foreach (var transport in registry.GetAll())
+        {
+            if (registry.GetTransportClient(transport.Name) is IMessageBusClient)
+            {
+                EnsureRequeueCompletionProcessor(flowlyBuilder, transport.Name);
+            }
+        }
+    }
+
+    private static void EnsureRequeueCompletionProcessor(IFlowlyBuilder flowlyBuilder, string providerName)
+    {
+        var services = flowlyBuilder.Services;
+
+        if (services.Any(s =>
+                s.ServiceType == typeof(RequeueCompletionRegistration) &&
+                s.ImplementationInstance is RequeueCompletionRegistration existing &&
+                ProviderNames.AreEqual(existing.ProviderName, providerName)))
+            return;
+
+        services.AddSingleton(new RequeueCompletionRegistration(providerName));
+
+        var resolvedQueueOptions = MessageHandlerOptionsResolver.Resolve<DeadLetterRequeueSucceededHandler, FlowlysysDeadLetterRequeueSucceededMessage>(flowlyBuilder.TopologyNameResolver);
+
+        var queueRegistration = new DeferredQueueRegistration(
+            resolvedQueueOptions.QueueName,
+            false,
+            resolvedQueueOptions.DefaultMessageTimeToLive,
+            resolvedQueueOptions.DeadLetterOnMessageExpiration,
+            resolvedQueueOptions.LockDuration,
+            IsSystemQueue: true);
+
+        QueueRegistrationExtensions.TryGetManifest(services, providerName)?.Add(queueRegistration);
+
+        var handlerSettings = new HandlerSettings<FlowlysysDeadLetterRequeueSucceededMessage>(
+            resolvedQueueOptions.QueueName,
+            providerName,
+            nameof(DeadLetterRequeueSucceededHandler),
+            false,
+            resolvedQueueOptions.MaxConcurrentCalls,
+            resolvedQueueOptions.MaxRetries,
+            resolvedQueueOptions.RetryDelaySeconds,
+            resolvedQueueOptions.MaxMessagesBeforeProcessing,
+            resolvedQueueOptions.MaxWaitTime);
+
+        services.AddSingleton<IHostedService>(sp => new MessageProcessingBackgroundService<FlowlysysDeadLetterRequeueSucceededMessage>(
+            sp.GetRequiredService<IMessageBusClientRegistry>(),
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            handlerSettings,
+            sp.GetRequiredService<ILogger<MessageProcessingBackgroundService<FlowlysysDeadLetterRequeueSucceededMessage>>>(),
+            sp.GetService<IHandlerInstrumentation>() ?? new NullHandlerInstrumentation(),
+            new StandardMessageHandlingStrategy<FlowlysysDeadLetterRequeueSucceededMessage>(HandlerStepRunner.None),
+            sp.GetService<NonRetryableExceptionClassifier>() ?? new NonRetryableExceptionClassifier(sp.GetService<FlowlyOptions>() ?? new FlowlyOptions()),
+            NullRequeuedDeadLetterNotifier.Instance));
+    }
+
     private sealed class DeadLetterTrackingSentinel;
+
+    private sealed record RequeueCompletionRegistration(string ProviderName);
 }

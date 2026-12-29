@@ -1,4 +1,5 @@
 using Flowly.MessageInfrastructure;
+using Flowly.MessageInfrastructure.Events.BackgroundServices;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.Transport;
 using Microsoft.Extensions.Configuration;
@@ -36,6 +37,27 @@ public class InMemoryRegistrationTests
 
             var topologyRegistry = builder.Services.Select(service => service.ImplementationInstance).OfType<FakeMessagingTopologyCreatorRegistry>().Single();
             Assert.NotNull(topologyRegistry.Creators["in-memory"]);
+        }
+
+        [Fact]
+        public void RegistersEventTopologyCreatorForTheProvider()
+        {
+            var (builder, _) = CreateBuilder();
+
+            builder.UseInMemory();
+
+            var eventTopologyRegistry = builder.Services.Select(service => service.ImplementationInstance).OfType<FakeEventTopologyCreatorRegistry>().Single();
+            Assert.NotNull(eventTopologyRegistry.Creators["in-memory"]);
+        }
+
+        [Fact]
+        public void EnablesTopologyCreationForTheProvider()
+        {
+            var (builder, registry) = CreateBuilder();
+
+            builder.UseInMemory();
+
+            Assert.True(registry.GetAll()[0].CreateTopologyOverride);
         }
 
         [Fact]
@@ -184,6 +206,62 @@ public class InMemoryRegistrationTests
         private record TelemetryReading;
     }
 
+    public class EventTopologyPreCreation
+    {
+        [Fact]
+        public async Task EventRaisedAfterQueueRegistrarStarts_IsDeliveredWhenEventHandlerStartsLater()
+        {
+            var received = new TaskCompletionSource<OrderPlaced>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hostBuilder = Host.CreateApplicationBuilder();
+            hostBuilder.Services.AddSingleton(received);
+            hostBuilder.AddFlowly(
+                options => options.CreateTopology = false,
+                flowly =>
+                {
+                    flowly
+                        .UseInMemory()
+                        .AddEventSubmitter<OrderPlaced>()
+                        .AddEventHandler<OrderPlaced, RecordingOrderPlacedHandler>();
+                });
+
+            using var host = hostBuilder.Build();
+            var hostedServices = host.Services.GetServices<IHostedService>().ToList();
+            var queueRegistrar = hostedServices.OfType<QueueRegistrarHostedService>().Single();
+            var eventHandlerService = hostedServices.OfType<EventHandlerBackgroundService<OrderPlaced, RecordingOrderPlacedHandler>>().Single();
+
+            await queueRegistrar.StartAsync(CancellationToken.None);
+
+            await using (var sendScope = host.Services.CreateAsyncScope())
+            {
+                var eventSender = sendScope.ServiceProvider.GetRequiredService<IEventSender>();
+                await eventSender.RaiseEvent(new OrderPlaced("order-1"));
+            }
+
+            await eventHandlerService.StartAsync(CancellationToken.None);
+
+            try
+            {
+                var delivered = await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal("order-1", delivered.OrderId);
+            }
+            finally
+            {
+                await eventHandlerService.StopAsync(CancellationToken.None);
+            }
+        }
+    }
+
+    private record OrderPlaced(string OrderId);
+
+    private sealed class RecordingOrderPlacedHandler(TaskCompletionSource<OrderPlaced> received) : EventHandlerBase<OrderPlaced>
+    {
+        public override Task Handle(IEventContext<OrderPlaced> eventContext, CancellationToken cancellationToken)
+        {
+            received.TrySetResult(eventContext.Event);
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class FakeFlowlyBuilder(IServiceCollection services, IConfiguration configuration) : IFlowlyBuilder
     {
         public IServiceCollection Services => services;
@@ -225,8 +303,13 @@ public class InMemoryRegistrationTests
 
     private sealed class FakeEventTopologyCreatorRegistry : IEventTopologyCreatorRegistry
     {
-        public void Register(string providerName, IEventTopologyCreator creator) { }
+        public Dictionary<string, IEventTopologyCreator> Creators { get; } = [];
 
-        public IEventTopologyCreator? TryGetCreator(string providerName) => null;
+        public void Register(string providerName, IEventTopologyCreator creator)
+        {
+            Creators[providerName] = creator;
+        }
+
+        public IEventTopologyCreator? TryGetCreator(string providerName) => Creators.GetValueOrDefault(providerName);
     }
 }

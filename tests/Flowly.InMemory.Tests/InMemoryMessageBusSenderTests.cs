@@ -188,6 +188,17 @@ public class InMemoryMessageBusSenderTests
 
             Assert.True(broker.GetQueue("test-queue").Reader.TryRead(out _));
         }
+
+        [Fact]
+        public async Task WithRequeuedDeadLetterId_StoresHeaderInApplicationProperties()
+        {
+            var (broker, sender) = CreateQueueSender();
+
+            await sender.SendMessage(new TestMessage("x"), MessageProperties.Empty with { RequeuedDeadLetterId = "dl-789" });
+
+            Assert.True(broker.GetQueue("test-queue").Reader.TryRead(out var envelope));
+            Assert.Equal("dl-789", envelope.ApplicationProperties[FlowlyMessageProperties.RequeuedDeadLetterId]);
+        }
     }
 
     public class SendEmptyMessage

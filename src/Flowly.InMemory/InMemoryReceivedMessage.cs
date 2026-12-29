@@ -35,6 +35,7 @@ internal class InMemoryReceivedMessage<TMessage>(InMemoryEnvelope envelope, Chan
         e.ApplicationProperties.TryGetValue(InMemoryConstants.ReplyToKey, out var replyTo);
         e.ApplicationProperties.TryGetValue(FlowlyMessageProperties.StartBefore, out var startBefore);
         e.ApplicationProperties.TryGetValue(FlowlyMessageProperties.SubmittedBy, out var submittedBy);
+        e.ApplicationProperties.TryGetValue(FlowlyMessageProperties.RequeuedDeadLetterId, out var requeuedDeadLetterId);
 
         return new MessageProperties(
             e.MessageId,
@@ -48,7 +49,8 @@ internal class InMemoryReceivedMessage<TMessage>(InMemoryEnvelope envelope, Chan
         {
             CustomProperties = CustomMessageProperties.Read(e.ApplicationProperties!),
             StartBefore = StartBeforeProperty.Read(startBefore),
-            SubmittedBy = submittedBy as string
+            SubmittedBy = submittedBy as string,
+            RequeuedDeadLetterId = requeuedDeadLetterId as string
         };
     }
 

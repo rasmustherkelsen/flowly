@@ -19,6 +19,7 @@ internal static class ServiceBusReceivedMessagePropertiesMapper
         CustomProperties = CustomMessageProperties.Read(message.ApplicationProperties!),
         StartBefore = GetStartBefore(message.ApplicationProperties),
         SubmittedBy = GetStringProperty(message.ApplicationProperties, FlowlyMessageProperties.SubmittedBy),
+        RequeuedDeadLetterId = GetStringProperty(message.ApplicationProperties, FlowlyMessageProperties.RequeuedDeadLetterId),
         Redelivered = message.DeliveryCount > 1
     };
 

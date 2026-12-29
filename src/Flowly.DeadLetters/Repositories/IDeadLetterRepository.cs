@@ -26,6 +26,8 @@ internal interface IDeadLetterRepository
 
     Task<bool> DeletePending(string messageId, CancellationToken cancellationToken = default);
 
+    Task<ResolvedDeadLetter?> DeleteResolvedRequeued(string messageId, CancellationToken cancellationToken = default);
+
     Task<int> DeleteRequeuedOlderThan(TimeSpan age, CancellationToken cancellationToken = default);
 
     /// <summary>Deletes at most <paramref name="batchSize"/> pending dead letters older than <paramref name="age"/> and returns the ones this call deleted; an empty result means nothing is left to purge.</summary>

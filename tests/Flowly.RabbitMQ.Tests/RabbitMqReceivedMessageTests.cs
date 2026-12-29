@@ -230,6 +230,19 @@ public class RabbitMqReceivedMessageTests
         }
 
         [Fact]
+        public void WithRequeuedDeadLetterIdHeader_ExtractsRequeuedDeadLetterIdAndLeavesItOutOfCustomProperties()
+        {
+            var props = new BasicProperties
+            {
+                Headers = new Dictionary<string, object?> { [FlowlyMessageProperties.RequeuedDeadLetterId] = Encoding.UTF8.GetBytes("dl-456") }
+            };
+            var message = new RabbitMqReceivedMessage<TestMessage>(new ChannelStub(), BuildArgs(new TestMessage("x"), props));
+
+            Assert.Equal("dl-456", message.Properties.RequeuedDeadLetterId);
+            Assert.Empty(message.Properties.CustomProperties);
+        }
+
+        [Fact]
         public void WithNoHeaders_StreamOffsetIsNull()
         {
             var message = new RabbitMqReceivedMessage<TestMessage>(new ChannelStub(), BuildArgs(new TestMessage("x"), new BasicProperties()));

@@ -45,9 +45,9 @@ public static class InMemoryRegistration
         var streamQueueManifest = StreamQueueManifest.GetOrCreate(services);
         var broker = new InMemoryBroker(inMemoryOptions, streamQueueManifest);
         var messageBusClient = new InMemoryMessageBusClient(broker, inMemoryOptions);
-        var topologyCreator = new InMemoryTopologyCreator();
+        var topologyCreator = new InMemoryTopologyCreator(broker);
 
-        clientRegistry.Register(effectiveName, messageBusClient, false);
+        clientRegistry.Register(effectiveName, messageBusClient, true);
 
         services.AddSingleton<IHostedService>(_ => new InMemoryScheduler(broker));
 

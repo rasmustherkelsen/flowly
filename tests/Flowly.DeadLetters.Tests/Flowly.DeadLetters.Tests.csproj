@@ -17,6 +17,7 @@
             <PrivateAssets>all</PrivateAssets>
         </PackageReference>
         <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.16" />
+        <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
         <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
         <PackageReference Include="xunit" Version="2.9.3" />
         <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2">
@@ -40,6 +41,7 @@
         <ProjectReference Include="..\..\src\Flowly.DeadLetters.SqlServer\Flowly.DeadLetters.SqlServer.csproj" />
         <ProjectReference Include="..\..\src\Flowly.DeadLetters.Postgres\Flowly.DeadLetters.Postgres.csproj" />
         <ProjectReference Include="..\..\src\Flowly.DeadLetters.SQLite\Flowly.DeadLetters.SQLite.csproj" />
+        <ProjectReference Include="..\..\src\Flowly.InMemory\Flowly.InMemory.csproj" />
     </ItemGroup>
 
 </Project>

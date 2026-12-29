@@ -3,7 +3,22 @@
     "Namespaces": [
       {
         "Name": "sbemulatorns",
-        "Queues": [],
+        "Queues": [
+          {
+            "Name": "flowlysys-dead-letter-requeue-succeeded",
+            "Properties": {
+              "DeadLetteringOnMessageExpiration": true,
+              "DefaultMessageTimeToLive": "PT1H",
+              "DuplicateDetectionHistoryTimeWindow": "PT5M",
+              "ForwardDeadLetteredMessagesTo": "",
+              "ForwardTo": "",
+              "LockDuration": "PT5M",
+              "MaxDeliveryCount": 10,
+              "RequiresDuplicateDetection": false,
+              "RequiresSession": false
+            }
+          }
+        ],
         "Topics": [
           {
             "Name": "order-submitted-message",

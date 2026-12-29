@@ -66,7 +66,9 @@ public interface IDeadLetter
     /// <summary>
     ///     The current lifecycle status of this dead letter record.
     ///     Starts as <see cref="DeadLetterStatus.Pending"/> and transitions to
-    ///     <see cref="DeadLetterStatus.Requeued"/> once the message is sent back to its original queue or topic.
+    ///     <see cref="DeadLetterStatus.Requeued"/> while the republished message is in flight. Once the requeued message
+    ///     succeeds the record is removed from the store, and if it is dead-lettered again it is replaced by a new
+    ///     <see cref="DeadLetterStatus.Pending"/> record.
     /// </summary>
     DeadLetterStatus Status { get; }
 

@@ -94,6 +94,9 @@ internal class RabbitMqMessageBusSender(string queueName, IChannel channel, long
         if (messageProperties.SubmittedBy is { } submittedBy)
             (headers ??= new Dictionary<string, object?>())[FlowlyMessageProperties.SubmittedBy] = submittedBy;
 
+        if (!string.IsNullOrEmpty(messageProperties.RequeuedDeadLetterId))
+            (headers ??= new Dictionary<string, object?>())[FlowlyMessageProperties.RequeuedDeadLetterId] = messageProperties.RequeuedDeadLetterId;
+
         if (Activity.Current?.Id is { } traceparent)
             (headers ??= new Dictionary<string, object?>())["traceparent"] = traceparent;
 

@@ -111,6 +111,14 @@ public static class FlowlyInstrumentationConstants
     /// </summary>
     public const string DeadLettersRecorded = "flowly.deadletter.recorded";
 
+    /// <summary>
+    ///     Counter: number of requeued dead letters that succeeded and were removed from the tracking store, tagged with the
+    ///     source queue or <c>topic/subscription</c> (<see cref="MessagingDestinationName"/>). Each one is also logged as a
+    ///     <c>flowly.deadletter.requeue_succeeded</c> information event in the <c>Flowly.DeadLetters.Telemetry.DeadLetterEvents</c>
+    ///     log category, whether or not telemetry is enabled.
+    /// </summary>
+    public const string DeadLettersRequeueSucceeded = "flowly.deadletter.requeue_succeeded";
+
     /// <summary>Counter: number of Pending dead letters purged by the cleanup service for exceeding retention.</summary>
     public const string DeadLetterCleanupPendingPurged = "flowly.deadletter.cleanup.pending_purged";
 

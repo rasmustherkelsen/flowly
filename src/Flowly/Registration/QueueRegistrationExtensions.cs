@@ -22,11 +22,14 @@ internal static class QueueRegistrationExtensions
     }
 
     internal static ProviderQueueManifest GetManifest(IServiceCollection services, string providerName)
-        => services
-               .Select(s => s.ImplementationInstance)
-               .OfType<ProviderQueueManifest>()
-               .FirstOrDefault(manifest => ProviderNames.AreEqual(manifest.ProviderName, providerName))
+        => TryGetManifest(services, providerName)
            ?? throw new InvalidOperationException(
                $"No queue manifest found for provider '{providerName}'. " +
                $"Ensure UseAzureServiceBus() or UseRabbitMq() with name: \"{providerName}\" was called.");
+
+    internal static ProviderQueueManifest? TryGetManifest(IServiceCollection services, string providerName)
+        => services
+            .Select(s => s.ImplementationInstance)
+            .OfType<ProviderQueueManifest>()
+            .FirstOrDefault(manifest => ProviderNames.AreEqual(manifest.ProviderName, providerName));
 }

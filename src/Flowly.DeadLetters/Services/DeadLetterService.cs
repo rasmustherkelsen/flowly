@@ -42,6 +42,7 @@ internal class DeadLetterService(
         var applicationProperties = DeadLetterPropertiesConverter.DeserializeProperties(deadLetter.MessageProperties);
 
         applicationProperties.Remove(FlowlyMessageProperties.RetryCount);
+        applicationProperties[FlowlyMessageProperties.RequeuedDeadLetterId] = messageId;
 
         if (deadLetter.SubscriptionName is not null)
             applicationProperties[FlowlyMessageProperties.TargetSubscription] = deadLetter.SubscriptionName;

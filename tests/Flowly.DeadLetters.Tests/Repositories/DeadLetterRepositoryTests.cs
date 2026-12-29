@@ -95,6 +95,46 @@ public class DeadLetterRepositoryTests
         }
 
         [Fact]
+        public async Task WithRequeuedDeadLetterId_DeletesSupersededRequeuedRecord()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
+            await Seed(factory, Build("msg-1", status: DeadLetterStatus.Requeued));
+            var requeuedFailure = new FakeDeadLetterMessage
+            {
+                MessageId = "msg-2",
+                ApplicationProperties = new Dictionary<string, object> { [FlowlyMessageProperties.RequeuedDeadLetterId] = "msg-1" }
+            };
+
+            await repository.SaveBatch([requeuedFailure], "primary", "orders");
+
+            await using var context = await factory.CreateDbContextAsync();
+            var remaining = await context.DeadLetters.ToListAsync();
+            var stored = Assert.Single(remaining);
+            Assert.Equal("msg-2", stored.MessageId);
+            Assert.Equal(DeadLetterStatus.Pending, stored.Status);
+        }
+
+        [Fact]
+        public async Task WithRequeuedDeadLetterIdReferencingPendingRecord_DoesNotDeletePendingRecord()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var repository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
+            await Seed(factory, Build("msg-1", status: DeadLetterStatus.Pending));
+            var incoming = new FakeDeadLetterMessage
+            {
+                MessageId = "msg-2",
+                ApplicationProperties = new Dictionary<string, object> { [FlowlyMessageProperties.RequeuedDeadLetterId] = "msg-1" }
+            };
+
+            await repository.SaveBatch([incoming], "primary", "orders");
+
+            await using var context = await factory.CreateDbContextAsync();
+            var ids = await context.DeadLetters.Select(d => d.MessageId).OrderBy(id => id).ToListAsync();
+            Assert.Equal(["msg-1", "msg-2"], ids);
+        }
+
+        [Fact]
         public async Task PersistsNewMessages()
         {
             using var factory = new SqliteDbContextFactory();
@@ -1137,6 +1177,65 @@ public class DeadLetterRepositoryTests
             var purgedDeadLetter = purged.Single();
             Assert.Equal("orders", purgedDeadLetter.QueueName);
             Assert.Contains("orders-api", purgedDeadLetter.MessageProperties);
+        }
+    }
+
+    public class DeleteResolvedRequeued
+    {
+        [Fact]
+        public async Task DeletesExistingRecordAndReturnsMetadata()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var deadLetterRepository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
+            await Seed(factory, new DeadLetter
+            {
+                MessageId = "msg-1",
+                ProviderName = "primary",
+                QueueName = "orders",
+                SubscriptionName = "billing",
+                MessageBody = "{}",
+                MessageProperties = "{}",
+                DeadLetteredAt = Baseline,
+                Status = DeadLetterStatus.Requeued,
+                RequeuedAt = Baseline.AddMinutes(5),
+                RequeuedBy = "ops@example.com"
+            });
+
+            var resolved = await deadLetterRepository.DeleteResolvedRequeued("msg-1");
+
+            Assert.NotNull(resolved);
+            Assert.Equal("msg-1", resolved.MessageId);
+            Assert.Equal("primary", resolved.ProviderName);
+            Assert.Equal("orders", resolved.QueueName);
+            Assert.Equal("billing", resolved.SubscriptionName);
+            Assert.Equal("ops@example.com", resolved.RequeuedBy);
+            await using var context = await factory.CreateDbContextAsync();
+            Assert.False(await context.DeadLetters.AnyAsync(d => d.MessageId == "msg-1"));
+        }
+
+        [Fact]
+        public async Task WhenRecordDoesNotExist_ReturnsNull()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var deadLetterRepository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
+
+            var resolved = await deadLetterRepository.DeleteResolvedRequeued("missing");
+
+            Assert.Null(resolved);
+        }
+
+        [Fact]
+        public async Task CalledTwice_ReturnsMetadataOnlyOnce()
+        {
+            using var factory = new SqliteDbContextFactory();
+            var deadLetterRepository = new DeadLetterRepository(factory, new FakeDeadLetterEvents());
+            await Seed(factory, Build("msg-1", status: DeadLetterStatus.Requeued));
+
+            var first = await deadLetterRepository.DeleteResolvedRequeued("msg-1");
+            var second = await deadLetterRepository.DeleteResolvedRequeued("msg-1");
+
+            Assert.NotNull(first);
+            Assert.Null(second);
         }
     }
 }

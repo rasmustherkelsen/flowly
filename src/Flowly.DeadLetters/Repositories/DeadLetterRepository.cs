@@ -120,6 +120,26 @@ internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> con
         return deletedCount > 0;
     }
 
+    public async Task<ResolvedDeadLetter?> DeleteResolvedRequeued(string messageId, CancellationToken cancellationToken = default)
+    {
+        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
+
+        var deadLetter = await context.DeadLetters
+            .AsNoTracking()
+            .Where(d => d.MessageId == messageId)
+            .Select(d => new ResolvedDeadLetter(d.MessageId, d.ProviderName, d.QueueName, d.SubscriptionName, d.RequeuedBy))
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (deadLetter is null)
+            return null;
+
+        var deletedCount = await context.DeadLetters
+            .Where(d => d.MessageId == messageId)
+            .ExecuteDeleteAsync(cancellationToken);
+
+        return deletedCount > 0 ? deadLetter : null;
+    }
+
     public async Task<int> DeleteRequeuedOlderThan(TimeSpan age, CancellationToken cancellationToken = default)
     {
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
@@ -247,12 +267,21 @@ internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> con
             .ToHashSetAsync(cancellationToken);
 
         var newDeadLetters = new List<DeadLetter>(Math.Max(0, uniqueMessages.Count - existingIds.Count));
+        var newMessageIds = new HashSet<string>(Math.Max(0, uniqueMessages.Count - existingIds.Count));
+        HashSet<string>? supersededIds = null;
 
         foreach (var (messageId, message) in uniqueMessages)
         {
             if (existingIds.Contains(messageId))
             {
                 continue;
+            }
+
+            newMessageIds.Add(messageId);
+
+            if (TryReadRequeuedDeadLetterId(message.ApplicationProperties) is { } requeuedDeadLetterId)
+            {
+                (supersededIds ??= []).Add(requeuedDeadLetterId);
             }
 
             newDeadLetters.Add(new DeadLetter
@@ -271,14 +300,41 @@ internal class DeadLetterRepository(IDbContextFactory<DeadLetterDataContext> con
 
         if (newDeadLetters.Count > 0)
         {
-            await context.DeadLetters.AddRangeAsync(newDeadLetters, cancellationToken);
-            await context.SaveChangesAsync(cancellationToken);
+            supersededIds?.ExceptWith(newMessageIds);
+
+            if (supersededIds is { Count: > 0 })
+            {
+                await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+
+                await context.DeadLetters.AddRangeAsync(newDeadLetters, cancellationToken);
+                await context.SaveChangesAsync(cancellationToken);
+
+                await context.DeadLetters
+                    .Where(d => supersededIds.Contains(d.MessageId) && d.Status == DeadLetterStatus.Requeued)
+                    .ExecuteDeleteAsync(cancellationToken);
+
+                await transaction.CommitAsync(cancellationToken);
+            }
+            else
+            {
+                await context.DeadLetters.AddRangeAsync(newDeadLetters, cancellationToken);
+                await context.SaveChangesAsync(cancellationToken);
+            }
 
             foreach (var deadLetter in newDeadLetters)
             {
                 deadLetterEvents.DeadLetterRecorded(deadLetter.MessageId, providerName, queueName, subscriptionName);
             }
         }
+    }
+
+    private static string? TryReadRequeuedDeadLetterId(IReadOnlyDictionary<string, object> applicationProperties)
+    {
+        if (!applicationProperties.TryGetValue(FlowlyMessageProperties.RequeuedDeadLetterId, out var rawValue))
+            return null;
+
+        var text = CustomMessageProperties.ToText(rawValue);
+        return string.IsNullOrWhiteSpace(text) ? null : text;
     }
 
     private static string ResolveMessageId(string? messageId)

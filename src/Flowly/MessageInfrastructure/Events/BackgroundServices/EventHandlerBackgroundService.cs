@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Flowly.MessageInfrastructure.DeadLetters;
 using Flowly.MessageInfrastructure.Events.Telemetry;
 using Flowly.MessageInfrastructure.HandlerSteps;
 using Flowly.MessageInfrastructure.Registration;
@@ -17,11 +18,13 @@ internal class EventHandlerBackgroundService<TEvent, THandler>(
     ILogger<EventHandlerBackgroundService<TEvent, THandler>> logger,
     IEventHandlerInstrumentation instrumentation,
     IHandlerStepRunner handlerStepRunner,
-    NonRetryableExceptionClassifier nonRetryableExceptionClassifier)
+    NonRetryableExceptionClassifier nonRetryableExceptionClassifier,
+    IRequeuedDeadLetterNotifier? requeuedDeadLetterNotifier = null)
     : BackgroundService
     where TEvent : class
     where THandler : EventHandlerBase<TEvent>
 {
+    private readonly IRequeuedDeadLetterNotifier _requeuedDeadLetterNotifier = requeuedDeadLetterNotifier ?? NullRequeuedDeadLetterNotifier.Instance;
     private string _messagingSystem = string.Empty;
     private IMessageBusProcessor<TEvent>? _processor;
 
@@ -112,6 +115,8 @@ internal class EventHandlerBackgroundService<TEvent, THandler>(
             instrumentation.RecordSucceeded(settings.HandlerName, settings.TopicName, Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds);
             logger.LogInformation("{HandlerName} handled event", settings.HandlerName);
             await receivedMessage.Complete(cancellationToken);
+
+            await NotifyRequeuedDeadLetterSucceeded(receivedMessage.Properties, cancellationToken);
             return;
         }
 
@@ -157,6 +162,14 @@ internal class EventHandlerBackgroundService<TEvent, THandler>(
         var props = receivedMessage.Properties with { RetryCount = retryCount, ScheduledEnqueueTime = scheduledTime };
         var sender = await eventCapableClient.CreateEventRetrySender(settings.TopicName, settings.SubscriptionName);
         await sender.SendMessage(receivedMessage.Body, props, cancellationToken);
+    }
+
+    private Task NotifyRequeuedDeadLetterSucceeded(MessageProperties properties, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(properties.RequeuedDeadLetterId))
+            return Task.CompletedTask;
+
+        return _requeuedDeadLetterNotifier.NotifySucceeded(settings.ProviderName, properties.RequeuedDeadLetterId, cancellationToken);
     }
 
     private async Task OnProcessError(ErrorDetails errorDetails)

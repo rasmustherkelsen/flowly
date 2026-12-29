@@ -7,8 +7,10 @@ namespace Flowly;
 public class DeadLetterTrackingOptions
 {
     /// <summary>
-    ///     The duration after which requeued messages should be automatically deleted from the tracking store. If null,
-    ///     requeued messages will not be automatically deleted.
+    ///     The duration after which requeued messages that have not yet been removed (for example, when consumed by a
+    ///     non-Flowly or older consumer, or when a completion notification was lost) should be automatically deleted from the
+    ///     tracking store. Requeued messages handled by Flowly are removed automatically once they succeed or are
+    ///     dead-lettered again. If null, orphaned requeued records are not automatically deleted by age.
     /// </summary>
     public TimeSpan? DeleteRequeuedMessagesAfter { get; set; }
 
