@@ -26,10 +26,15 @@ namespace Flowly.MessageInfrastructure.Registration;
 ///     reply queue with the same name on one provider throws <see cref="InvalidOperationException" />.
 ///     Defaults to <see langword="false" />.
 /// </param>
+/// <param name="IsSystemQueue">
+///     When <see langword="true" />, the queue is an internal Flowly system queue registered automatically on each
+///     participating provider and does not emit cross-transport shared-name warnings. Defaults to <see langword="false" />.
+/// </param>
 public record DeferredQueueRegistration(
     string QueueName,
     bool RequiresSession = false,
     TimeSpan? DefaultMessageTimeToLive = null,
     bool? DeadLetterOnMessageExpiration = null,
     TimeSpan? LockDuration = null,
-    bool IsReplyQueue = false);
+    bool IsReplyQueue = false,
+    bool IsSystemQueue = false);

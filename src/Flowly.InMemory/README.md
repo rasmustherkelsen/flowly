@@ -60,4 +60,4 @@ builder.UseInMemory(configure: opts =>
 | Retry policy (`[RetryPolicy]`) | ✓ |
 | Dead-letter tracking | ✓ |
 | Scheduled delivery (retry delay) | ✓ (via `InMemoryScheduler` hosted service) |
-| Topology creation | No-op (channels are created lazily) |
+| Topology creation | Event subscriptions pre-created at startup; queue channels created lazily |

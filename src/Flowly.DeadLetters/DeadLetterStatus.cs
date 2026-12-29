@@ -14,7 +14,9 @@ public enum DeadLetterStatus
     Pending,
 
     /// <summary>
-    ///     The message has been requeued back to its original queue or topic subscription.
+    ///     The message has been requeued back to its original queue or topic subscription and is awaiting processing.
+    ///     The record is removed automatically once the requeued message succeeds, or replaced by a new
+    ///     <see cref="Pending"/> record if it is dead-lettered again.
     /// </summary>
     Requeued
 }

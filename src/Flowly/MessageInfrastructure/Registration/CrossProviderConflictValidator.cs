@@ -95,6 +95,9 @@ internal sealed class CrossProviderConflictValidator(ILogger<CrossProviderConfli
         string queueName,
         List<(string QueueName, ProviderQueueManifest Manifest, DeferredQueueRegistration Registration)> entries)
     {
+        if (entries.All(e => e.Registration.IsSystemQueue))
+            return;
+
         var distinctTransportTypes = entries
             .Select(e => e.Manifest.TransportType)
             .Distinct(StringComparer.OrdinalIgnoreCase)

@@ -62,4 +62,10 @@ public static class FlowlyMessageProperties
     ///     job message belongs to, as a string.
     /// </summary>
     public const string SubmittedBy = "flowly-submitted-by";
+
+    /// <summary>
+    ///     The name of the message property that carries <see cref="MessageProperties.RequeuedDeadLetterId" />, the original
+    ///     dead letter message identifier when a dead-lettered message is requeued back to its queue or topic subscription.
+    /// </summary>
+    public const string RequeuedDeadLetterId = "flowly-requeued-dead-letter-id";
 }

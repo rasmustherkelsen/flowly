@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Flowly.MessageInfrastructure.DeadLetters;
 using Flowly.MessageInfrastructure.Model;
 using Flowly.MessageInfrastructure.Registration;
 using Flowly.MessageInfrastructure.Telemetry;
@@ -24,10 +25,12 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
     ILogger<MessageProcessingBackgroundService<TMessage>> logger,
     IHandlerInstrumentation handlerInstrumentation,
     IMessageHandlingStrategy<TMessage> strategy,
-    NonRetryableExceptionClassifier nonRetryableExceptionClassifier) : MessageProcessingBackgroundServiceBase<TMessage>
+    NonRetryableExceptionClassifier nonRetryableExceptionClassifier,
+    IRequeuedDeadLetterNotifier? requeuedDeadLetterNotifier = null) : MessageProcessingBackgroundServiceBase<TMessage>
     where TMessage : class
 {
     private readonly ILogger _logger = logger;
+    private readonly IRequeuedDeadLetterNotifier _requeuedDeadLetterNotifier = requeuedDeadLetterNotifier ?? NullRequeuedDeadLetterNotifier.Instance;
     private IMessageBusProcessor<TMessage>? _messageBusProcessor;
     private string _messagingSystem = string.Empty;
 
@@ -104,6 +107,8 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
             _logger.LogInformation("{HandlerName} handled message", handlerSettings.HandlerName);
             if (!handlerSettings.ReadAndDelete)
                 await receivedMessage.Complete(cancellationToken);
+
+            await NotifyRequeuedDeadLetterSucceeded(receivedMessage.Properties, cancellationToken);
             return;
         }
 
@@ -182,6 +187,14 @@ internal sealed class MessageProcessingBackgroundService<TMessage>(
         {
             _logger.LogWarning(ex, "{HandlerName} could not deserialize a message, and the message handling strategy failed to react to it", handlerSettings.HandlerName);
         }
+    }
+
+    private Task NotifyRequeuedDeadLetterSucceeded(MessageProperties properties, CancellationToken cancellationToken)
+    {
+        if (typeof(TMessage) == typeof(FlowlysysDeadLetterRequeueSucceededMessage) || string.IsNullOrEmpty(properties.RequeuedDeadLetterId))
+            return Task.CompletedTask;
+
+        return _requeuedDeadLetterNotifier.NotifySucceeded(handlerSettings.ProviderName, properties.RequeuedDeadLetterId, cancellationToken);
     }
 
     private async Task OnProcessError(ErrorDetails errorDetails)

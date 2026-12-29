@@ -94,7 +94,8 @@ public sealed class ProviderQueueManifest
             MergeSetting(a.DefaultMessageTimeToLive, b.DefaultMessageTimeToLive, a.QueueName, nameof(DeferredQueueRegistration.DefaultMessageTimeToLive), providerName),
             MergeSetting(a.DeadLetterOnMessageExpiration, b.DeadLetterOnMessageExpiration, a.QueueName, nameof(DeferredQueueRegistration.DeadLetterOnMessageExpiration), providerName),
             MergeSetting(a.LockDuration, b.LockDuration, a.QueueName, nameof(DeferredQueueRegistration.LockDuration), providerName),
-            a.IsReplyQueue);
+            a.IsReplyQueue,
+            a.IsSystemQueue && b.IsSystemQueue);
     }
 
     private static T? MergeSetting<T>(T? a, T? b, string queueName, string settingName, string providerName) where T : struct

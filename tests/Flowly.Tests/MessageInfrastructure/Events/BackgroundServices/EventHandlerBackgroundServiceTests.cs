@@ -1,4 +1,5 @@
 using Flowly.MessageInfrastructure;
+using Flowly.MessageInfrastructure.DeadLetters;
 using Flowly.MessageInfrastructure.Events;
 using Flowly.MessageInfrastructure.Events.BackgroundServices;
 using Flowly.MessageInfrastructure.Events.Telemetry;
@@ -19,7 +20,7 @@ public class EventHandlerBackgroundServiceTests
     private static (EventHandlerBackgroundService<TestEvent, RecordingEventHandler> backgroundService,
         FakeEventCapableMessageBusClient client,
         RecordingEventHandler handler)
-        Build(int maxRetries = 0, int retryDelaySeconds = 0, FlowlyOptions? flowlyOptions = null, IEventHandlerInstrumentation? instrumentation = null)
+        Build(int maxRetries = 0, int retryDelaySeconds = 0, FlowlyOptions? flowlyOptions = null, IEventHandlerInstrumentation? instrumentation = null, IRequeuedDeadLetterNotifier? requeuedDeadLetterNotifier = null, string providerName = "azure-service-bus")
     {
         var handler = new RecordingEventHandler();
         var client = new FakeEventCapableMessageBusClient();
@@ -27,7 +28,7 @@ public class EventHandlerBackgroundServiceTests
         var settings = new EventHandlerSettings<TestEvent, RecordingEventHandler>(
             TopicName: "order-placed",
             SubscriptionName: "audit",
-            ProviderName: "azure-service-bus",
+            ProviderName: providerName,
             HandlerName: "RecordingEventHandler",
             MaxConcurrentCalls: 1,
             MaxRetries: maxRetries,
@@ -41,7 +42,8 @@ public class EventHandlerBackgroundServiceTests
             NullLogger<EventHandlerBackgroundService<TestEvent, RecordingEventHandler>>.Instance,
             instrumentation ?? new NullEventHandlerInstrumentation(),
             HandlerStepRunner.None,
-            new NonRetryableExceptionClassifier(flowlyOptions ?? new FlowlyOptions()));
+            new NonRetryableExceptionClassifier(flowlyOptions ?? new FlowlyOptions()),
+            requeuedDeadLetterNotifier);
 
         return (backgroundService, client, handler);
     }
@@ -917,6 +919,75 @@ public class EventHandlerBackgroundServiceTests
     {
         public override Task Handle(HandlerStepContext<TestEvent> context, HandlerStepDelegate next)
             => throw new InvalidOperationException("step failed");
+    }
+
+    public class RequeuedDeadLetterNotification
+    {
+        [Fact]
+        public async Task WhenEventWithRequeuedDeadLetterIdSucceeds_NotifiesWithProviderAndId()
+        {
+            var notifier = new RecordingRequeuedDeadLetterNotifier();
+            var (backgroundService, client, _) = Build(requeuedDeadLetterNotifier: notifier, providerName: "secondary");
+            await backgroundService.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            var receivedMessage = new FakeReceivedMessage<TestEvent>(
+                new TestEvent("ok"),
+                new MessageProperties("e-new", "c-1") { RequeuedDeadLetterId = "dl-event-1" });
+
+            await processor.FireProcessMessage(receivedMessage);
+            await backgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Equal([("secondary", "dl-event-1")], notifier.Notifications);
+        }
+
+        [Fact]
+        public async Task WhenEventHasNoRequeuedDeadLetterId_DoesNotNotify()
+        {
+            var notifier = new RecordingRequeuedDeadLetterNotifier();
+            var (backgroundService, client, _) = Build(requeuedDeadLetterNotifier: notifier);
+            await backgroundService.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+
+            await processor.FireProcessMessage(new FakeReceivedMessage<TestEvent>(new TestEvent("ok")));
+            await backgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Empty(notifier.Notifications);
+        }
+
+        [Fact]
+        public async Task WhenEventFailsAndRetries_DoesNotNotifyAndPreservesRequeuedDeadLetterId()
+        {
+            var notifier = new RecordingRequeuedDeadLetterNotifier();
+            var (backgroundService, client, handler) = Build(maxRetries: 2, requeuedDeadLetterNotifier: notifier);
+            handler.ThrowOnNext = new InvalidOperationException("boom");
+            await backgroundService.StartAsync(CancellationToken.None);
+            var processor = await client.ProcessorCreated;
+            await processor.Started;
+            var receivedMessage = new FakeReceivedMessage<TestEvent>(
+                new TestEvent("retry"),
+                new MessageProperties("e-new", "c-1") { RequeuedDeadLetterId = "dl-event-1" });
+
+            await processor.FireProcessMessage(receivedMessage);
+            await backgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Empty(notifier.Notifications);
+            var retrySender = Assert.Single(client.RetrySenders);
+            var retried = Assert.Single(retrySender.SentMessages);
+            Assert.Equal("dl-event-1", retried.Properties.RequeuedDeadLetterId);
+        }
+    }
+
+    private sealed class RecordingRequeuedDeadLetterNotifier : IRequeuedDeadLetterNotifier
+    {
+        public List<(string ProviderName, string DeadLetterMessageId)> Notifications { get; } = [];
+
+        public Task NotifySucceeded(string providerName, string deadLetterMessageId, CancellationToken cancellationToken = default)
+        {
+            Notifications.Add((providerName, deadLetterMessageId));
+            return Task.CompletedTask;
+        }
     }
 
     private class RecordingEventHandler : EventHandlerBase<TestEvent>

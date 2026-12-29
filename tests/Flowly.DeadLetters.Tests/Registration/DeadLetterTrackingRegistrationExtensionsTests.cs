@@ -1,11 +1,15 @@
 using Flowly.DeadLetters.BackgroundServices;
+using Flowly.DeadLetters.MessageHandlers;
 using Flowly.DeadLetters.Repositories;
 using Flowly.DeadLetters.Services;
 using Flowly.DeadLetters.Telemetry;
 using Flowly.DeadLetters.Tests.Fakes;
 using Flowly.MessageInfrastructure;
+using Flowly.MessageInfrastructure.BackgroundServices;
+using Flowly.MessageInfrastructure.DeadLetters;
 using Flowly.MessageInfrastructure.Model;
 using Flowly.MessageInfrastructure.Registration;
+using Flowly.MessageInfrastructure.Telemetry;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -469,10 +473,89 @@ public class DeadLetterTrackingRegistrationExtensionsTests
         }
     }
 
+    public class RequeueCompletionRegistration
+    {
+        [Fact]
+        public void AddDeadLetterTracking_RegistersRequeueCompletionQueueAndProcessorForQueueCapableProvidersOnly()
+        {
+            var services = new ServiceCollection();
+            var registry = new MessageBusClientRegistry();
+            registry.Register("streams", new FakeStreamOnlyClient(), null);
+            registry.Register("primary", new FakeMessageBusClient(), null);
+            registry.Register("secondary", new FakeMessageBusClient(), null);
+            var primaryManifest = new ProviderQueueManifest("primary", true, "RabbitMQ");
+            var secondaryManifest = new ProviderQueueManifest("secondary", false, "AzureServiceBus");
+            services.AddSingleton<IMessageBusClientRegistry>(registry);
+            services.AddSingleton(primaryManifest);
+            services.AddSingleton(secondaryManifest);
+            services.AddSingleton(new FlowlyOptions { EnableTelemetry = false });
+            services.AddSingleton<IHandlerInstrumentation>(new NullHandlerInstrumentation());
+            services.AddSingleton<NonRetryableExceptionClassifier>();
+            services.AddLogging();
+            var flowlyBuilder = new StubFlowlyBuilder(services);
+
+            flowlyBuilder.AddDeadLetterTracking(_ => { });
+
+            Assert.Contains(primaryManifest.Queues, q => q.QueueName == "flowlysys-dead-letter-requeue-succeeded" && q.IsSystemQueue);
+            Assert.Contains(secondaryManifest.Queues, q => q.QueueName == "flowlysys-dead-letter-requeue-succeeded" && q.IsSystemQueue);
+            using var provider = services.BuildServiceProvider();
+            var processors = provider.GetServices<IHostedService>()
+                .OfType<MessageProcessingBackgroundService<FlowlysysDeadLetterRequeueSucceededMessage>>()
+                .ToList();
+            Assert.Equal(2, processors.Count);
+        }
+
+        [Fact]
+        public void AddDeadLetterSource_DeduplicatesCompletionProcessorPerProvider()
+        {
+            var services = new ServiceCollection();
+            var registry = new MessageBusClientRegistry();
+            registry.Register("primary", new FakeMessageBusClient(), null);
+            var manifest = new ProviderQueueManifest("primary", true, "RabbitMQ");
+            services.AddSingleton<IMessageBusClientRegistry>(registry);
+            services.AddSingleton(manifest);
+            services.AddSingleton(new FlowlyOptions { EnableTelemetry = false });
+            services.AddSingleton<IHandlerInstrumentation>(new NullHandlerInstrumentation());
+            services.AddSingleton<NonRetryableExceptionClassifier>();
+            services.AddLogging();
+            var flowlyBuilder = new StubFlowlyBuilder(services);
+
+            flowlyBuilder.AddDeadLetterTracking(_ => { });
+            flowlyBuilder.AddDeadLetterSource<OrderPlaced>();
+
+            Assert.Single(manifest.Queues, q => q.QueueName == "flowlysys-dead-letter-requeue-succeeded");
+            using var provider = services.BuildServiceProvider();
+            var processors = provider.GetServices<IHostedService>()
+                .OfType<MessageProcessingBackgroundService<FlowlysysDeadLetterRequeueSucceededMessage>>()
+                .ToList();
+            Assert.Single(processors);
+        }
+
+        [Fact]
+        public void AddDeadLetterReadAccess_DoesNotRegisterCompletionQueueOrProcessor()
+        {
+            var services = new ServiceCollection();
+            var registry = new MessageBusClientRegistry();
+            registry.Register("primary", new FakeMessageBusClient(), null);
+            var manifest = new ProviderQueueManifest("primary", true, "RabbitMQ");
+            services.AddSingleton<IMessageBusClientRegistry>(registry);
+            services.AddSingleton(manifest);
+            services.AddSingleton(new FlowlyOptions { EnableTelemetry = false });
+            var flowlyBuilder = new StubFlowlyBuilder(services);
+
+            flowlyBuilder.AddDeadLetterReadAccess(_ => { });
+
+            Assert.Empty(manifest.Queues);
+            Assert.DoesNotContain(services, s => s.ServiceType == typeof(MessageHandler<FlowlysysDeadLetterRequeueSucceededMessage>));
+        }
+    }
+
     private static List<THostedService> ResolveHostedServices<THostedService>(IServiceCollection services)
     {
         services.AddLogging();
         services.AddSingleton(new FlowlyOptions { EnableTelemetry = false });
+        services.AddSingleton<IHandlerInstrumentation>(new NullHandlerInstrumentation());
+        services.AddSingleton<NonRetryableExceptionClassifier>();
         services.AddSingleton<IMessageBusClientRegistry>(new FakeMessageBusClientRegistry(new FakeMessageBusClient()));
 
         using var serviceProvider = services.BuildServiceProvider();

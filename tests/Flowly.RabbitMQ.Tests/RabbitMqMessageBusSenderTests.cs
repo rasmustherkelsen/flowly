@@ -117,6 +117,17 @@ public class RabbitMqMessageBusSenderTests
             Assert.Equal("", recordingChannel.LastExchange);
             Assert.Equal("test-queue.lane.session-a", recordingChannel.LastRoutingKey);
         }
+
+        [Fact]
+        public async Task WithRequeuedDeadLetterId_SetsHeader()
+        {
+            var recordingChannel = new RecordingChannel();
+            var sender = new RabbitMqMessageBusSender("test-queue", recordingChannel, null);
+
+            await sender.SendMessage(new TestMessage("hello"), new MessageProperties("m", "c") { RequeuedDeadLetterId = "dl-456" });
+
+            Assert.Equal("dl-456", recordingChannel.LastBasicProperties!.Headers![FlowlyMessageProperties.RequeuedDeadLetterId]);
+        }
     }
 
     public class SendEmptyMessage

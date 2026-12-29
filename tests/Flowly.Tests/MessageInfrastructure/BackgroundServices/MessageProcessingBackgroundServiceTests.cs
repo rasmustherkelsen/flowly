@@ -1,4 +1,5 @@
 using Flowly.MessageInfrastructure;
+using Flowly.MessageInfrastructure.DeadLetters;
 using Flowly.MessageInfrastructure.HandlerSteps;
 using Flowly.MessageInfrastructure.StreamPartitions;
 using System.Diagnostics;
@@ -23,11 +24,13 @@ public class MessageProcessingBackgroundServiceTests
         int maxConcurrentCalls = 1,
         RecordingMessageHandler? handler = null,
         FakeServiceScopeFactory<MessageHandler<TestMessage>>? scopeFactory = null,
-        IHandlerInstrumentation? instrumentation = null)
+        IHandlerInstrumentation? instrumentation = null,
+        IRequeuedDeadLetterNotifier? requeuedDeadLetterNotifier = null,
+        string providerName = "azure-service-bus")
     {
         var client = new FakeMessageBusClient<TestMessage>();
         var clientRegistry = new FakeMessageBusClientRegistry(client);
-        var settings = new HandlerSettings<TestMessage>(queueName, "azure-service-bus", "TestHandler", readAndDelete, maxConcurrentCalls, 0, 0, 0, TimeSpan.Zero);
+        var settings = new HandlerSettings<TestMessage>(queueName, providerName, "TestHandler", readAndDelete, maxConcurrentCalls, 0, 0, 0, TimeSpan.Zero);
         var factory = scopeFactory ?? new FakeServiceScopeFactory<MessageHandler<TestMessage>>(handler ?? new RecordingMessageHandler());
         var messageProcessingBackgroundService = new MessageProcessingBackgroundService<TestMessage>(
             clientRegistry,
@@ -36,7 +39,8 @@ public class MessageProcessingBackgroundServiceTests
             NullLogger<MessageProcessingBackgroundService<TestMessage>>.Instance,
             instrumentation ?? new NullHandlerInstrumentation(),
             new StandardMessageHandlingStrategy<TestMessage>(HandlerStepRunner.None),
-            new NonRetryableExceptionClassifier(new FlowlyOptions()));
+            new NonRetryableExceptionClassifier(new FlowlyOptions()),
+            requeuedDeadLetterNotifier);
         return (messageProcessingBackgroundService, client);
     }
 
@@ -77,7 +81,8 @@ public class MessageProcessingBackgroundServiceTests
         int maxRetries,
         int retryDelaySeconds = 0,
         bool readAndDelete = false,
-        IHandlerInstrumentation? instrumentation = null)
+        IHandlerInstrumentation? instrumentation = null,
+        IRequeuedDeadLetterNotifier? requeuedDeadLetterNotifier = null)
     {
         var client = new FakeMessageBusClient<TestMessage>();
         var messageProcessingBackgroundService = new MessageProcessingBackgroundService<TestMessage>(
@@ -87,7 +92,8 @@ public class MessageProcessingBackgroundServiceTests
             NullLogger<MessageProcessingBackgroundService<TestMessage>>.Instance,
             instrumentation ?? new NullHandlerInstrumentation(),
             strategy,
-            new NonRetryableExceptionClassifier(new FlowlyOptions()));
+            new NonRetryableExceptionClassifier(new FlowlyOptions()),
+            requeuedDeadLetterNotifier);
         return (messageProcessingBackgroundService, client);
     }
 
@@ -1078,6 +1084,87 @@ public class MessageProcessingBackgroundServiceTests
             log.Add($"step:{Activity.Current?.Id}");
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class RecordingRequeuedDeadLetterNotifier(Action? onNotify = null) : IRequeuedDeadLetterNotifier
+    {
+        public List<(string ProviderName, string DeadLetterMessageId)> Notifications { get; } = [];
+
+        public Task NotifySucceeded(string providerName, string deadLetterMessageId, CancellationToken cancellationToken = default)
+        {
+            onNotify?.Invoke();
+            Notifications.Add((providerName, deadLetterMessageId));
+            return Task.CompletedTask;
+        }
+    }
+
+    public class RequeuedDeadLetterNotification
+    {
+        [Fact]
+        public async Task WhenMessageWithRequeuedDeadLetterIdSucceeds_NotifiesAfterComplete()
+        {
+            var events = new List<string>();
+            var notifier = new RecordingRequeuedDeadLetterNotifier(() => events.Add("notify"));
+            var (messageProcessingBackgroundService, client) = Build(requeuedDeadLetterNotifier: notifier, providerName: "secondary");
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            var receivedMessage = new OrderRecordingReceivedMessage(
+                new TestMessage("ok"),
+                new MessageProperties("m-new", "c-1") { RequeuedDeadLetterId = "dl-original" },
+                () => events.Add("complete"));
+
+            await processor.FireProcessMessage(receivedMessage);
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Equal(["complete", "notify"], events);
+            Assert.Equal([("secondary", "dl-original")], notifier.Notifications);
+        }
+
+        [Fact]
+        public async Task WhenMessageHasNoRequeuedDeadLetterId_DoesNotNotify()
+        {
+            var notifier = new RecordingRequeuedDeadLetterNotifier();
+            var (messageProcessingBackgroundService, client) = Build(requeuedDeadLetterNotifier: notifier);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            var receivedMessage = new FakeReceivedMessage<TestMessage>(new TestMessage("ok"));
+
+            await processor.FireProcessMessage(receivedMessage);
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Empty(notifier.Notifications);
+        }
+
+        [Fact]
+        public async Task WhenMessageFailsAndRetries_DoesNotNotifyAndPreservesRequeuedDeadLetterId()
+        {
+            var notifier = new RecordingRequeuedDeadLetterNotifier();
+            var strategy = new RetryRecordingStrategy(new InvalidOperationException("boom"));
+            var (messageProcessingBackgroundService, client) = BuildWithStrategy(strategy, maxRetries: 2, requeuedDeadLetterNotifier: notifier);
+            var processor = await StartProcessing(messageProcessingBackgroundService, client);
+            var receivedMessage = new FakeReceivedMessage<TestMessage>(
+                new TestMessage("retry-me"),
+                new MessageProperties("m-new", "c-1") { RequeuedDeadLetterId = "dl-original" });
+
+            await processor.FireProcessMessage(receivedMessage);
+            await messageProcessingBackgroundService.StopAsync(CancellationToken.None);
+
+            Assert.Empty(notifier.Notifications);
+            var republished = Assert.Single(client.RepublishedProperties);
+            Assert.Equal("dl-original", republished.RequeuedDeadLetterId);
+        }
+    }
+
+    private sealed class OrderRecordingReceivedMessage(TestMessage body, MessageProperties properties, Action onComplete) : IReceivedMessage<TestMessage>
+    {
+        public TestMessage Body => body;
+        public MessageProperties Properties => properties;
+
+        public Task Complete(CancellationToken cancellationToken = default)
+        {
+            onComplete();
+            return Task.CompletedTask;
+        }
+
+        public Task DeadLetter(string? reason = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
     private sealed class ActivityStartingHandlerInstrumentation : IHandlerInstrumentation

@@ -86,6 +86,9 @@ internal class MessageBusSender(ServiceBusSender serviceBusSender, long? maxMess
         if (messageProperties.SubmittedBy is { } submittedBy)
             serviceBusMessage.ApplicationProperties[FlowlyMessageProperties.SubmittedBy] = submittedBy;
 
+        if (!string.IsNullOrEmpty(messageProperties.RequeuedDeadLetterId))
+            serviceBusMessage.ApplicationProperties[FlowlyMessageProperties.RequeuedDeadLetterId] = messageProperties.RequeuedDeadLetterId;
+
         if (messageProperties.ScheduledEnqueueTime.HasValue)
             serviceBusMessage.ScheduledEnqueueTime = messageProperties.ScheduledEnqueueTime.Value;
 

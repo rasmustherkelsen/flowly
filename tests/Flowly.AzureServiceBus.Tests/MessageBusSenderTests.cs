@@ -116,6 +116,28 @@ public class MessageBusSenderTests
         }
 
         [Fact]
+        public async Task WithRequeuedDeadLetterId_SetsItAsApplicationProperty()
+        {
+            var serviceBusSender = new FakeServiceBusSender();
+            var sender = new MessageBusSender(serviceBusSender, null);
+
+            await sender.SendMessage(new TestMessage("hello"), new MessageProperties("m", "c") { RequeuedDeadLetterId = "dl-123" });
+
+            Assert.Equal("dl-123", serviceBusSender.LastSentMessage!.ApplicationProperties[FlowlyMessageProperties.RequeuedDeadLetterId]);
+        }
+
+        [Fact]
+        public async Task WithoutRequeuedDeadLetterId_DoesNotSetTheApplicationProperty()
+        {
+            var serviceBusSender = new FakeServiceBusSender();
+            var sender = new MessageBusSender(serviceBusSender, null);
+
+            await sender.SendMessage(new TestMessage("hello"), MessageProperties.Empty);
+
+            Assert.False(serviceBusSender.LastSentMessage!.ApplicationProperties.ContainsKey(FlowlyMessageProperties.RequeuedDeadLetterId));
+        }
+
+        [Fact]
         public async Task WhenMessageIdIsProvided_SendsItUnchanged()
         {
             var serviceBusSender = new FakeServiceBusSender();

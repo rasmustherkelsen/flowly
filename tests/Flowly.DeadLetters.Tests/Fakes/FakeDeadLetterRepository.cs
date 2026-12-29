@@ -15,6 +15,8 @@ internal class FakeDeadLetterRepository : IDeadLetterRepository
     public Exception? FailureToThrowOnMarkAsRequeued { get; set; }
     public bool DeletePendingResult { get; set; } = true;
     public string? DeletedMessageId { get; private set; }
+    public ResolvedDeadLetter? DeleteResolvedRequeuedResult { get; set; }
+    public List<string> DeletedResolvedRequeuedMessageIds { get; } = [];
     public int RequeuedOlderThanCountToReturn { get; set; }
     public IReadOnlyCollection<PurgedDeadLetter> PendingOlderThanToReturn { get; set; } = [];
     public List<int> PendingOlderThanBatchSizes { get; } = [];
@@ -94,6 +96,12 @@ internal class FakeDeadLetterRepository : IDeadLetterRepository
 
         DeletedMessageId = messageId;
         return Task.FromResult(true);
+    }
+
+    public Task<ResolvedDeadLetter?> DeleteResolvedRequeued(string messageId, CancellationToken cancellationToken = default)
+    {
+        DeletedResolvedRequeuedMessageIds.Add(messageId);
+        return Task.FromResult(DeleteResolvedRequeuedResult);
     }
 
     public Task<int> DeleteRequeuedOlderThan(TimeSpan age, CancellationToken cancellationToken = default)

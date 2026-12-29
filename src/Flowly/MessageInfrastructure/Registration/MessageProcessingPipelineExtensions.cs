@@ -1,4 +1,5 @@
 using Flowly.MessageInfrastructure.BackgroundServices;
+using Flowly.MessageInfrastructure.DeadLetters;
 using Flowly.MessageInfrastructure.Model;
 using Flowly.MessageInfrastructure.Telemetry;
 using Flowly.Transport;
@@ -38,6 +39,7 @@ internal static class MessageProcessingPipelineExtensions
             sp.GetRequiredService<ILogger<MessageProcessingBackgroundService<TMessage>>>(),
             sp.GetRequiredService<IHandlerInstrumentation>(),
             strategyFactory(sp),
-            sp.GetRequiredService<NonRetryableExceptionClassifier>()));
+            sp.GetRequiredService<NonRetryableExceptionClassifier>(),
+            sp.GetService<IRequeuedDeadLetterNotifier>()));
     }
 }

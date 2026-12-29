@@ -94,6 +94,16 @@ public record MessageProperties(
     public string? SubmittedBy { get; init; }
 
     /// <summary>
+    ///     The identifier of the dead letter record this message was requeued from, set by Flowly when a dead-lettered message
+    ///     is requeued through <c>IDeadLetterService.Requeue</c> and carried in the reserved
+    ///     <see cref="FlowlyMessageProperties.RequeuedDeadLetterId" /> property by the RabbitMQ, Azure Service Bus and InMemory
+    ///     transports. Preserved across retries so that Flowly can remove the tracked dead letter record once the requeued
+    ///     message succeeds or replace it if the message is dead-lettered again. <see langword="null" /> for messages that were
+    ///     not requeued from a dead letter store.
+    /// </summary>
+    public string? RequeuedDeadLetterId { get; init; }
+
+    /// <summary>
     ///     <see langword="true" /> when the broker reports that it delivered this message before (the RabbitMQ
     ///     <c>redelivered</c> flag on messages received one at a time from a queue, or an Azure Service Bus
     ///     <see cref="DeliveryCount" /> above 1), for example after the receiver that held it stopped without acknowledging it.

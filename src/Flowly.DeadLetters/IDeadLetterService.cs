@@ -39,6 +39,8 @@ public interface IDeadLetterService
     /// <summary>
     ///     Requeues a dead letter message back to its original queue or topic subscription for reprocessing, on the transport provider it was
     ///     dead-lettered on (<see cref="IDeadLetter.ProviderName"/>), so a queue with the same name on two providers is requeued to the right one.
+    ///     The republished message carries the original dead letter id so Flowly removes this record once processing succeeds or replaces it if the
+    ///     republished message is dead-lettered again.
     ///     The message must have <see cref="DeadLetterStatus.Pending"/> status to be requeued.
     ///     Throws <see cref="KeyNotFoundException"/> if no message with <paramref name="messageId"/> exists,
     ///     or <see cref="DeadLetterStatusConflictException"/> if the message is not in a pending state, including when a concurrent

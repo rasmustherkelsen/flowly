@@ -184,6 +184,34 @@ public class DeadLetterServiceTests
         }
 
         [Fact]
+        public async Task StampsRequeuedDeadLetterId_OnSentMessage()
+        {
+            var repository = new FakeDeadLetterRepository();
+            repository.Add(BuildDeadLetter("msg-1", properties: """{"source":"test"}"""));
+            var messageBusClient = new FakeMessageBusClient();
+            var deadLetterService = BuildService(repository, messageBusClient);
+
+            await deadLetterService.Requeue("msg-1");
+
+            var sent = messageBusClient.GetSender("test-queue").SentRawMessages[0];
+            Assert.Equal("msg-1", sent.ApplicationProperties[FlowlyMessageProperties.RequeuedDeadLetterId]);
+        }
+
+        [Fact]
+        public async Task OverwritesPreviousRequeuedDeadLetterId_OnSentMessage()
+        {
+            var repository = new FakeDeadLetterRepository();
+            repository.Add(BuildDeadLetter("msg-2", properties: """{"flowly-requeued-dead-letter-id":"msg-1"}"""));
+            var messageBusClient = new FakeMessageBusClient();
+            var deadLetterService = BuildService(repository, messageBusClient);
+
+            await deadLetterService.Requeue("msg-2");
+
+            var sent = messageBusClient.GetSender("test-queue").SentRawMessages[0];
+            Assert.Equal("msg-2", sent.ApplicationProperties[FlowlyMessageProperties.RequeuedDeadLetterId]);
+        }
+
+        [Fact]
         public async Task DoesNotIncludeTargetSubscriptionProperty_ForQueueDeadLetter()
         {
             var repository = new FakeDeadLetterRepository();
@@ -805,7 +833,7 @@ public class DeadLetterServiceTests
         }
 
         [Fact]
-        public async Task WithEmptyPropertiesJson_SendsNoExtraProperties()
+        public async Task WithEmptyPropertiesJson_SendsOnlyRequeuedDeadLetterIdProperty()
         {
             var repository = new FakeDeadLetterRepository();
             repository.Add(BuildDeadLetter("msg-1"));
@@ -815,7 +843,9 @@ public class DeadLetterServiceTests
             await deadLetterService.Requeue("msg-1");
 
             var sent = messageBusClient.GetSender("test-queue").SentRawMessages[0];
-            Assert.Empty(sent.ApplicationProperties);
+            var property = Assert.Single(sent.ApplicationProperties);
+            Assert.Equal(FlowlyMessageProperties.RequeuedDeadLetterId, property.Key);
+            Assert.Equal("msg-1", property.Value);
         }
     }
 

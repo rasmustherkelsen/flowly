@@ -15,4 +15,14 @@ internal interface IDeadLetterEvents
     /// <param name="queueName">The queue, or topic for a subscription, the message was dead-lettered on.</param>
     /// <param name="subscriptionName">The subscription the message was dead-lettered on, or <see langword="null" /> for a queue.</param>
     void DeadLetterRecorded(string messageId, string providerName, string queueName, string? subscriptionName);
+
+    /// <summary>
+    ///     Reports a requeued dead letter that succeeded and was removed from the tracking store.
+    /// </summary>
+    /// <param name="messageId">The id of the resolved dead-lettered message.</param>
+    /// <param name="providerName">The name of the provider the dead letter belonged to, or <see langword="null" /> if unknown.</param>
+    /// <param name="queueName">The queue, or topic for a subscription, the message was dead-lettered on.</param>
+    /// <param name="subscriptionName">The subscription the message was dead-lettered on, or <see langword="null" /> for a queue.</param>
+    /// <param name="requeuedBy">The identifier of who requeued the message, or <see langword="null" /> if none was supplied.</param>
+    void DeadLetterRequeueSucceeded(string messageId, string? providerName, string queueName, string? subscriptionName, string? requeuedBy);
 }

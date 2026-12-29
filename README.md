@@ -1261,11 +1261,21 @@ builder.AddDeadLetterTrackingClient("DeadLetters");     // or the Postgres / SQL
 | `DeadLetteredAt` | When the message was dead-lettered |
 | `DeadLetterReason` | Broker-provided reason |
 | `DeadLetterErrorDescription` | Broker-provided error detail |
-| `Status` | `Pending`, `Requeued`, or `Discarded` |
-| `RequeuedAt` / `RequeuedBy` | Set when a message is requeued |
+| `Status` | `Pending` or `Requeued` (in flight; removed once processed or superseded by a new failure) |
+| `RequeuedAt` / `RequeuedBy` | Set while a requeued message is in flight |
 | `ReplacementMessageBody` | The corrected body the message was requeued with; `null` when the stored body was requeued as it was (see [Fix and requeue](#fix-and-requeue-a-dead-letter)) |
 
 The raw body is stored without deserialization — this ensures malformed messages (which may be the reason for dead-lettering) are preserved exactly as received.
+
+### Requeue lifecycle and automatic cleanup
+
+When a dead letter is requeued, its status changes from `Pending` to `Requeued` and the republished message carries a reserved `flowly-requeued-dead-letter-id` property (preserved across `[RetryPolicy]` retries):
+
+- **If the requeued message succeeds:** the receiver notifies the dead letter tracker over an internal system queue (`flowlysys-dead-letter-requeue-succeeded` with kebab-case, or `flowlysys.dead.letter.requeue.succeeded` with dot-case) on the same provider. The tracker deletes the resolved record and logs a `flowly.deadletter.requeue_succeeded` event (and increments the `flowly.deadletter.requeue_succeeded` counter when telemetry is enabled). Notification runs best-effort after the message is completed so a transient broker issue never causes the handler to re-run.
+- **If the requeued message fails and is dead-lettered again:** when the tracker ingests the new dead letter, it inserts the new `Pending` record and deletes the superseded `Requeued` record atomically in the same transaction.
+- **Orphaned in-flight records:** `DeadLetterTrackingOptions.DeleteRequeuedMessagesAfter` remains available as an optional age-based fallback cleanup for records whose completion notification never arrives (for example, messages consumed by an older Flowly version or a non-Flowly consumer).
+
+> **Azure Service Bus with `CreateTopology = false`:** provision the `flowlysys-dead-letter-requeue-succeeded` queue alongside your application queues. `flowly azure-service-bus bicep`, `flowly azure-service-bus emulator-config`, `flowly docker-compose`, and Aspire `azureServiceBus.AddFlowly(...)` discover it automatically from the project that calls `Add<Provider>DeadLetterTracking`.
 
 ### Supported handler types
 
@@ -1279,7 +1289,7 @@ A queue (or event topic and subscription) with the same name can be tracked on t
 
 ### Fix and requeue a dead letter
 
-A message that was dead-lettered because of a faulty payload can be corrected before it is requeued. `IDeadLetterService.Requeue(messageId, requeuedBy, replacementMessageBody)` republishes `replacementMessageBody` instead of the stored body, with the stored content type and application properties (event subscription dead letters are still addressed to the originating subscriber only). The republished message gets a new message id, so if it is dead-lettered again it is tracked as a separate record while the original keeps its id and its `Requeued` status. The same optional replacement is available as `messageBody` on the Management API requeue action, as `-MessageBody` on `Submit-FlowlyDeadLetter` and in the Dashboard, whose requeue dialog shows the stored body in an editable text area and only sends it when it was changed.
+A message that was dead-lettered because of a faulty payload can be corrected before it is requeued. `IDeadLetterService.Requeue(messageId, requeuedBy, replacementMessageBody)` republishes `replacementMessageBody` instead of the stored body, with the stored content type and application properties (event subscription dead letters are still addressed to the originating subscriber only). The republished message gets a new message id and carries the original dead letter id in `flowly-requeued-dead-letter-id`, so once it succeeds the `Requeued` record is removed automatically, and if it is dead-lettered again the new `Pending` record atomically replaces the old `Requeued` record. The same optional replacement is available as `messageBody` on the Management API requeue action, as `-MessageBody` on `Submit-FlowlyDeadLetter` and in the Dashboard, whose requeue dialog shows the stored body in an editable text area and only sends it when it was changed.
 
 ```csharp
 await deadLetterService.Requeue(messageId, requeuedBy: "ops@example.com", replacementMessageBody: """{"orderId":42,"amount":12.5}""");
@@ -2275,8 +2285,9 @@ All metrics use the meter name `"Flowly"` and follow the `messaging.*` semantic 
 | `flowly.deadletter.requeued` | Counter | Dead letters successfully requeued |
 | `flowly.deadletter.discarded` | Counter | Dead letters discarded |
 | `flowly.deadletter.cleanup.pending_purged` | Counter | Pending dead letters purged by retention cleanup (each purged message also gets its own `flowly.deadletter.discard` span, linked to the original trace, and increments `flowly.deadletter.discarded`) |
-| `flowly.deadletter.cleanup.requeued_purged` | Counter | Stale Requeued audit rows purged by retention cleanup |
+| `flowly.deadletter.cleanup.requeued_purged` | Counter | Orphaned Requeued rows purged by retention cleanup |
 | `flowly.deadletter.recorded` | Counter | Dead letters newly stored by dead letter tracking, tagged `messaging.destination.name` (the queue, or `topic/subscription`). See [Failure events](#failure-events) |
+| `flowly.deadletter.requeue_succeeded` | Counter | Requeued dead letters that succeeded and were automatically removed from the tracking store, tagged `messaging.destination.name` (the queue, or `topic/subscription`). See [Failure events](#failure-events) |
 | `flowly.job.failed` | Gauge | Jobs in the Failed state |
 | `flowly.job.running` | Gauge | Jobs in the Started state |
 | `flowly.job.failure_recorded` | Counter | Jobs and recurring job runs that entered the `Failed` state, tagged `flowly.job.type` and `flowly.failure.kind`. See [Failure events](#failure-events) |
@@ -2291,6 +2302,7 @@ The service that runs job state tracking or dead letter tracking reports every n
 | `flowly.job.failure_recorded` | Warning | `Flowly.Jobs.Telemetry.JobFailureEvents` | A job, or a run of a recurring job, enters the `Failed` state. A failure reported again for a job that is already `Failed` is not reported twice | `FlowlyJobId`, `FlowlyJobType`, `FlowlyFailureKind`, `FlowlyRecurring`, `FlowlyEndedAttempt` |
 | `flowly.job.hung_recovered` | Information | `Flowly.Jobs.Telemetry.JobFailureEvents` | A job failed as hung returns to `Started` on a later alive signal or completes, or an overrunning recurring run completes | `FlowlyJobId`, `FlowlyJobType`, `FlowlyRecurring` |
 | `flowly.deadletter.recorded` | Warning | `Flowly.DeadLetters.Telemetry.DeadLetterEvents` | A dead letter is stored for the first time (a message read again from the dead letter queue is not reported twice) | `FlowlyMessageId`, `FlowlyProvider`, `FlowlyDestination` |
+| `flowly.deadletter.requeue_succeeded` | Information | `Flowly.DeadLetters.Telemetry.DeadLetterEvents` | A requeued dead letter succeeds and is removed from the tracking store | `FlowlyMessageId`, `FlowlyProvider`, `FlowlyDestination`, `FlowlyRequeuedBy` |
 
 The failure kind (`FlowlyFailureKind` on the log event, `flowly.failure.kind` on the counter) says why the job failed:
 

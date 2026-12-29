@@ -155,6 +155,26 @@ public class ServiceBusReceivedMessagePropertiesMapperTests
         }
 
         [Fact]
+        public void PopulatesRequeuedDeadLetterIdFromApplicationPropertyAndLeavesItOutOfCustomProperties()
+        {
+            var serviceBusReceivedMessage = ServiceBusModelFactory.ServiceBusReceivedMessage(
+                properties: new Dictionary<string, object> { [FlowlyMessageProperties.RequeuedDeadLetterId] = "dl-123" });
+
+            var messageProperties = ServiceBusReceivedMessagePropertiesMapper.Map(serviceBusReceivedMessage);
+
+            Assert.Equal("dl-123", messageProperties.RequeuedDeadLetterId);
+            Assert.Empty(messageProperties.CustomProperties);
+        }
+
+        [Fact]
+        public void WithoutRequeuedDeadLetterIdProperty_RequeuedDeadLetterIdIsNull()
+        {
+            var messageProperties = ServiceBusReceivedMessagePropertiesMapper.Map(ServiceBusModelFactory.ServiceBusReceivedMessage());
+
+            Assert.Null(messageProperties.RequeuedDeadLetterId);
+        }
+
+        [Fact]
         public void PopulatesTraceparentAndTracestateFromApplicationProperties()
         {
             var applicationProperties = new Dictionary<string, object>

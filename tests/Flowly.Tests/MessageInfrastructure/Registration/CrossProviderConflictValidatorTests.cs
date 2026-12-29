@@ -153,6 +153,21 @@ public class CrossProviderConflictValidatorTests
             Assert.Equal(2, capturingLogger.Warnings.Count);
         }
 
+        [Fact]
+        public void DifferentTransportTypes_SameSystemQueueName_DoesNotLogWarning()
+        {
+            var capturingLogger = new CapturingLogger();
+            var validator = new CrossProviderConflictValidator(capturingLogger);
+            var asbManifest = new ProviderQueueManifest("asb", isPrimary: true, "AzureServiceBus");
+            asbManifest.Add(new DeferredQueueRegistration("flowlysys-dead-letter-requeue-succeeded", IsSystemQueue: true));
+            var rabbitManifest = new ProviderQueueManifest("rabbit", isPrimary: false, "RabbitMQ");
+            rabbitManifest.Add(new DeferredQueueRegistration("flowlysys-dead-letter-requeue-succeeded", IsSystemQueue: true));
+
+            validator.Validate([asbManifest, rabbitManifest]);
+
+            Assert.Empty(capturingLogger.Warnings);
+        }
+
         private static CrossProviderConflictValidator Validator() =>
             new(new NullLogger<CrossProviderConflictValidator>());
 

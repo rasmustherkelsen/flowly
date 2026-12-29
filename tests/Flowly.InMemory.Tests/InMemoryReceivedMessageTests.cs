@@ -112,6 +112,17 @@ public class InMemoryReceivedMessageTests
 
             Assert.Null(receivedMessage.Properties.ReplyTo);
         }
+
+        [Fact]
+        public void WithRequeuedDeadLetterId_PopulatesPropertyAndLeavesItOutOfCustomProperties()
+        {
+            var envelope = BuildEnvelope(applicationProperties: new Dictionary<string, object> { [FlowlyMessageProperties.RequeuedDeadLetterId] = "dl-789" });
+            var deadLetterChannel = Channel.CreateUnbounded<InMemoryEnvelope>();
+            var receivedMessage = new InMemoryReceivedMessage<TestPayload>(envelope, deadLetterChannel);
+
+            Assert.Equal("dl-789", receivedMessage.Properties.RequeuedDeadLetterId);
+            Assert.Empty(receivedMessage.Properties.CustomProperties);
+        }
     }
 
     private static InMemoryEnvelope BuildEnvelope(

@@ -1,5 +1,6 @@
 using System.Reflection;
 using Flowly.MessageInfrastructure;
+using Flowly.MessageInfrastructure.DeadLetters;
 using Flowly.MessageInfrastructure.Events.Telemetry;
 using Flowly.MessageInfrastructure.HandlerSteps;
 using Flowly.MessageInfrastructure.Model;
@@ -144,6 +145,7 @@ public static class AddFlowlyExtension
         services.TryAddSingleton<IQueueRegistrar, QueueRegistrar>();
         services.TryAddSingleton<IHandlerStepRunner, HandlerStepRunner>();
         services.TryAddSingleton<ISendStepRunner, SendStepRunner>();
+        services.TryAddSingleton<IRequeuedDeadLetterNotifier, RequeuedDeadLetterNotifier>();
         services.TryAddSingleton(new RegisteredHandlerMessageTypes(services));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, HandlerStepConfigurationValidator>());
 
